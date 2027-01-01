@@ -199,6 +199,11 @@ class DocDriftReport:
     """The ``SYMBOL`` findings this report speaks for; ``None`` means every one
     in ``authoritative_paths``. An incremental update re-resolves only the
     references it could have changed, and the write carries the rest forward."""
+    unanswered: frozenset[tuple[str, str]] = field(default_factory=frozenset)
+    """``(document, target)`` of each ``SYMBOL`` reference git gave no answer for.
+    The write keeps its stored finding."""
+    unanswered_names: dict[str, int] = field(default_factory=dict)
+    """The names of those the next update asks again, with their failed runs so far."""
     authoritative_paths: frozenset[str] | None = field(default=None)
     """Document paths this report may speak for; ``None`` means all of them.
     Mirrors dead code's field of the same name so an incremental re-check can

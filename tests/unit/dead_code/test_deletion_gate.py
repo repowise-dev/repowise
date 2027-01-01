@@ -14,14 +14,24 @@ import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.constants import _WEAK_RESOLVER_LANGUAGES
+from repowise.core.analysis.dead_code.decorator_rules import doubt_marked
 from repowise.core.analysis.dead_code.deletion_gate import (
     WEAK_GUESSED_SHARE,
     apply_deletion_gate,
+    deletion_verdict,
     effective_safe_to_delete,
+    is_safe,
 )
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData
+from repowise.core.analysis.dead_code.ran_veto import RAN_LINE_PREFIX
+from repowise.core.analysis.dead_code.risk_factors import (
+    DELETABLE_KINDS,
+    REVIEW_ONLY_KINDS,
+    REVIEW_ONLY_REASONS,
+)
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.open_calls import OpenCall, OpenCalls, stamp_open_calls
+from repowise.core.pipeline.incremental import build_repo_graph
 from tests.unit.dead_code._helpers import _build_graph
 
 
@@ -60,7 +70,8 @@ def _graph(
 
 
 def _gate(finding: DeadCodeFindingData, graph: nx.DiGraph | None = None, repo_root=None):
-    apply_deletion_gate([finding], graph if graph is not None else _graph(finding.file_path), repo_root)
+    graph = graph if graph is not None else _graph(finding.file_path)
+    apply_deletion_gate(doubt_marked([finding], graph, repo_root), graph, repo_root)
     return finding
 
 
@@ -91,6 +102,7 @@ def test_docs_site_snippet_tree_is_never_deletion_ready(tmp_path):
     site.mkdir(parents=True)
     (site / "writerside.cfg").write_text("<ihp/>")
     path = "documentation-website/Writerside/snippets/src/Examples.kt"
+    _write(tmp_path, path, "fun lonely() {}\n")
     finding = _gate(_finding(path), _graph(path, "kotlin"), repo_root=tmp_path)
     assert not finding.safe_to_delete
     assert _says(finding, "Documentation or example code")
@@ -118,6 +130,7 @@ def _framework_repo(tmp_path, deps: dict[str, str]):
 )
 def test_export_a_framework_loads_by_convention_is_never_deletion_ready(tmp_path, deps, path):
     repo = _framework_repo(tmp_path, deps)
+    _write(repo, path, "export const lonely = 1;\n")
     finding = _gate(_finding(path), _graph(path, "typescript"), repo_root=repo)
     assert not finding.safe_to_delete
     assert finding.confidence == 1.0
@@ -145,7 +158,7 @@ def test_review_only_kinds_are_never_deletion_ready_at_any_confidence(kind):
     """Pinned by kind, not by today's base confidence sitting under the bar."""
     finding = _gate(_finding(kind=kind, confidence=1.0))
     assert not finding.safe_to_delete
-    assert _says(finding, f"A {kind} finding is a review candidate")
+    assert _says(finding, REVIEW_ONLY_REASONS[kind])
     assert not effective_safe_to_delete(1.0, "lib/util.py", True, str(kind))
 
 
@@ -270,9 +283,9 @@ def test_gate_never_grants_or_rescores():
 
 def test_base_reason_names_the_condition():
     finding = _gate(_finding("lib/config/util.py"))
-    assert _says(finding, "runtime-load risk factor (config)")
+    assert _says(finding, "Runtime-load risk (configuration)")
     finding = _gate(_finding(confidence=0.69))
-    assert _says(finding, "Confidence 0.69 is below the deletion-ready bar 0.70")
+    assert _says(finding, "Confidence 0.69 is below 0.70")
 
 
 def test_read_time_check_shares_the_path_reasons():
@@ -280,6 +293,77 @@ def test_read_time_check_shares_the_path_reasons():
     assert not effective_safe_to_delete(1.0, "docs/snippets/util.py", True, "unused_export")
     assert not effective_safe_to_delete(1.0, "lib/util.py", True, "unreachable_file")
     assert not effective_safe_to_delete(0.69, "lib/util.py", True, "unused_export")
+
+
+def test_the_kinds_are_split_once():
+    assert set(DELETABLE_KINDS) | REVIEW_ONLY_KINDS == {str(kind) for kind in DeadCodeKind}
+    assert not DELETABLE_KINDS & REVIEW_ONLY_KINDS
+
+
+@pytest.mark.parametrize("kind", [None, "", "unused_import"])
+def test_a_row_of_no_known_kind_is_for_review(kind):
+    row = {
+        "kind": kind,
+        "file_path": "lib/util.py",
+        "confidence": 1.0,
+        "safe_to_delete": True,
+        "evidence_json": "[]",
+    }
+    assert is_safe({**row, "kind": "unused_export"})
+    assert not is_safe(row)
+    assert deletion_verdict(row).reasons == ("This kind of finding is not proven by imports",)
+
+
+def _verdict(**row):
+    return deletion_verdict(
+        {"kind": "unused_export", "file_path": "lib/util.py", "safe_to_delete": False, **row}
+    )
+
+
+def test_the_verdict_on_a_safe_finding_has_no_reason():
+    assert deletion_verdict(_finding()) == (True, ())
+
+
+def test_the_verdict_says_why_not_what_flagged_it():
+    """The first evidence line flagged it; the rest, and the columns, speak against it."""
+    evidence = ["No file imports symbol 'x'", "'x' is written in app.yaml"]
+    verdict = _verdict(confidence=0.4, evidence_json=json.dumps(evidence))
+    assert not verdict.safe
+    assert verdict.reasons == ("'x' is written in app.yaml", "Confidence 0.40 is below 0.70")
+    assert verdict == _verdict(confidence=0.4, evidence=evidence)
+
+
+def test_a_run_and_another_repository_come_before_the_other_reasons():
+    ran = f"{RAN_LINE_PREFIX}in production (x)"
+    verdict = _verdict(
+        confidence=0.3, evidence=["flagged", "a doubt", ran], cross_repo_note="web may use it"
+    )
+    assert verdict.reasons[:3] == (ran, "web may use it", "a doubt")
+
+
+@pytest.mark.parametrize("evidence_json", [None, "", "not json", "{}", "[1]"])
+def test_a_row_with_no_recorded_doubt_still_gets_a_reason(evidence_json):
+    verdict = _verdict(confidence=1.0, evidence_json=evidence_json)
+    assert verdict == (False, ("A check for a safe deletion did not pass",))
+
+
+def test_every_doubt_of_an_export_is_said(tmp_path):
+    """No export is held back in silence: each one not safe carries a line of its own."""
+    sources = {
+        "pkg/__init__.py": "",
+        "pkg/old.py": "def gone_DEPRECATED():\n    return 1\n\n\ndef used():\n    return 2\n",
+        "app.py": "from pkg.old import used\n\nused()\n",
+    }
+    for rel, text in sources.items():
+        _write(tmp_path, rel, text)
+    _parsed, source_map, builder, _s, _c = build_repo_graph(
+        tmp_path, [], collect_sources=True, read_only=True
+    )
+    report = DeadCodeAnalyzer(
+        builder.graph(), {}, source_map=source_map, repo_root=tmp_path
+    ).analyze({"min_confidence": 0.0})
+    [finding] = [f for f in report.findings if f.symbol_name == "gone_DEPRECATED"]
+    assert deletion_verdict(finding).reasons[0].startswith("Its name or a mark")
 
 
 def test_analyzer_runs_the_gate():
@@ -324,7 +408,7 @@ def _gate_source(tmp_path, files: dict[str, str], path: str, name: str) -> DeadC
     finding = _finding(
         path, symbol_name=name, start_line=node["start_line"], end_line=node["end_line"]
     )
-    apply_deletion_gate([finding], graph, tmp_path, None, source_map)
+    apply_deletion_gate(doubt_marked([finding], graph, tmp_path, source_map), graph, tmp_path)
     return finding
 
 

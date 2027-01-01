@@ -178,6 +178,9 @@ def build_signature(
     if node_type in ("method_definition", "method_signature"):
         # TypeScript/JavaScript class method
         return f"{name}{params_text}{_ret(('return_type',))}"
+    if node_type == "method_elem":
+        # A method a Go interface asks for.
+        return f"{name}{params_text}{_ret(('result',))}"
     if node_type == "method_declaration":
         recv_node = def_node.child_by_field_name("receiver")
         declared_type_fields = ("type", "returns")

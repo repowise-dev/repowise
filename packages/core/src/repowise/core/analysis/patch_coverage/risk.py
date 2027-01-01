@@ -24,6 +24,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
+from ...ingestion.languages.registry import REGISTRY
 from ..change_risk.fix_history import FixHistoryUnavailableError, fix_pressure
 from ..change_risk.service import history_ref
 
@@ -54,11 +55,15 @@ class FileRisk:
     basis: RiskBasis = "unavailable"
     risky: bool = False
     reasons: tuple[str, ...] = ()
+    #: ``package`` or ``module`` where an import names that and not the file:
+    #: ``dependents`` is then its, not the file's.
+    dependents_of: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "fix_pressure": None if self.fix_pressure is None else round(self.fix_pressure, 2),
             "dependents": self.dependents,
+            "dependents_of": self.dependents_of,
             "hotspot": self.hotspot,
             "bug_magnet": self.bug_magnet,
             "basis": self.basis,
@@ -117,6 +122,7 @@ def assess_file_risk(
             basis="index" if git is None else "git_and_index",
             risky=bool(reasons),
             reasons=reasons,
+            dependents_of=REGISTRY.import_unit(path) or None,
         )
     if git is None:
         return FileRisk()

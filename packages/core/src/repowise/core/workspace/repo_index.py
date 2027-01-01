@@ -62,7 +62,7 @@ EXTERNAL_PREFIX = "external:"
 _DECLARATION_LOOKAHEAD = 8
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class IndexedSymbol:
     """One ``wiki_symbols`` row: what ingestion parsed, without the body."""
 
@@ -87,6 +87,17 @@ class ExternalImport:
     source_file: str
     external_name: str  # the target with its ``external:`` prefix stripped
     imported_names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StoredSymbols:
+    """The symbols one :class:`RepoIndex` read, for the next one to take over."""
+
+    repo_id: str
+    #: Their number, newest write and line sums; a reader with another stamp reads again.
+    stamp: tuple[Any, ...]
+    by_file: dict[str, list[IndexedSymbol]]
+    by_name: dict[str, list[IndexedSymbol]]
 
 
 #: What separates a qualifier from the name it qualifies, across the languages
@@ -123,6 +134,7 @@ class RepoIndex:
         self._externals: list[ExternalImport] = []
         self._origins: Mapping[str, str] | None = None
         self._graph: Any = None
+        self._symbols_stamp: tuple[Any, ...] | None = None
 
     @classmethod
     def from_symbols(
@@ -174,10 +186,33 @@ class RepoIndex:
             for sym in file_symbols:
                 self._by_name.setdefault(sym.name, []).append(sym)
 
-    async def _load(self, repo_id: str) -> None:
+    async def _load(self, repo_id: str, held: StoredSymbols | None = None) -> None:
+        """Read the repo's rows; its symbols from *held* while the store still has those."""
+        from sqlalchemy import func, select
+
+        from repowise.core.persistence.models import WikiSymbol
+
+        stamp = await self._session.execute(
+            select(
+                func.count(),
+                func.max(WikiSymbol.updated_at),
+                # A server corrects lines without the update lock, and its clock may run behind.
+                func.sum(WikiSymbol.start_line),
+                func.sum(WikiSymbol.end_line),
+            ).where(WikiSymbol.repository_id == repo_id)
+        )
+        # Taken before the rows: a write in between makes the next stamp differ.
+        self._symbols_stamp = tuple(stamp.one())
+        if held is not None and (held.repo_id, held.stamp) == (repo_id, self._symbols_stamp):
+            self._by_file, self._by_name = held.by_file, held.by_name
+        else:
+            await self._load_symbols(repo_id)
+        await self._load_externals(repo_id)
+
+    async def _load_symbols(self, repo_id: str) -> None:
         from sqlalchemy import select
 
-        from repowise.core.persistence.models import GraphEdge, WikiSymbol
+        from repowise.core.persistence.models import WikiSymbol
 
         rows = await self._session.execute(
             select(
@@ -211,6 +246,11 @@ class RepoIndex:
             for row in rows
         )
 
+    async def _load_externals(self, repo_id: str) -> None:
+        from sqlalchemy import select
+
+        from repowise.core.persistence.models import GraphEdge
+
         edges = await self._session.execute(
             select(
                 GraphEdge.source_node_id,
@@ -238,6 +278,12 @@ class RepoIndex:
             )
 
     # -- Public API --------------------------------------------------------
+
+    def stored_symbols(self) -> StoredSymbols | None:
+        """What this index read, for :func:`open_repo_index`; ``None`` without a store."""
+        if self._symbols_stamp is None:
+            return None
+        return StoredSymbols(self.repo_id, self._symbols_stamp, self._by_file, self._by_name)
 
     def fingerprint(self) -> str:
         """Equal for two indexes with the same symbols and the same imports leaving the repo."""
@@ -468,8 +514,12 @@ async def checkout_repository(session: AsyncSession, repo_path: Path) -> Any:
     return repo
 
 
-async def open_repo_index(alias: str, repo_path: Path) -> RepoIndex | None:
-    """Open *repo_path*'s ``wiki.db`` read side, or None when it has no index."""
+async def open_repo_index(
+    alias: str, repo_path: Path, held: StoredSymbols | None = None
+) -> RepoIndex | None:
+    """Open *repo_path*'s ``wiki.db`` read side, or None when it has no index.
+
+    *held* is the symbols this process already read, used while the store has the same."""
     from .registry import open_repo_db, repo_db_path
 
     if not repo_db_path(repo_path).is_file():
@@ -483,7 +533,7 @@ async def open_repo_index(alias: str, repo_path: Path) -> RepoIndex | None:
         if repo is None:
             raise LookupError(f"No repository row in {repo_path}")
         index = RepoIndex(alias, repo_path, session, engine, repo_id=repo.id)
-        await index._load(repo.id)
+        await index._load(repo.id, held)
         ok = True
     finally:
         # BaseException too: a cancellation landing in _load would otherwise

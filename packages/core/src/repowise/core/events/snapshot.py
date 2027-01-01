@@ -133,7 +133,9 @@ async def collect_facts(
     found, files = await _components(session, repository_id, repo_root)
     if not files:
         return out
-    rollups = await component_rollups(session, repository_id, files, found.test_files)
+    rollups = await component_rollups(
+        session, repository_id, files, found.test_files, every_stored=True
+    )
     git_rows = await _git_rows(session, repository_id)
     recent = await _recent_commit_files(session, repository_id)
     capped = len(recent) >= MAX_RECENT_ROWS

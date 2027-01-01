@@ -67,6 +67,7 @@ from repowise.core.index_scope import (
     file_page_scope,
     withdraw_model_claim,
 )
+from repowise.core.redaction import redact_secrets
 from repowise.core.settings.model import flag
 from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
 
@@ -166,6 +167,7 @@ async def _backfill_git(
     repo_id: str,
     repo_path: Path,
     *,
+    exclude_patterns: list[str],
     commit_limit: int | None,
     follow_renames: bool,
 ) -> tuple[dict[str, dict], dict[str, Any] | None]:
@@ -182,6 +184,7 @@ async def _backfill_git(
     from repowise.core.persistence import get_session
     from repowise.core.persistence.crud import (
         clear_attribution_if_disabled,
+        delete_excluded_git_metadata,
         recompute_git_percentiles,
         upsert_git_commits_bulk,
         upsert_git_metadata_bulk,
@@ -196,6 +199,7 @@ async def _backfill_git(
         commit_limit=commit_limit,
         follow_renames=follow_renames,
         tier=GitIndexTier.FULL,
+        exclude_patterns=exclude_patterns,
         tracker_fixes=tracker_fixes,
     )
 
@@ -209,7 +213,8 @@ async def _backfill_git(
         summary, git_results = await backfill_full_tier(indexer, repo_id, job_store=job_store)
         if git_results:
             await upsert_git_metadata_bulk(session, repo_id, git_results)
-            await recompute_git_percentiles(session, repo_id)
+        await delete_excluded_git_metadata(session, repo_id, repo_path, exclude_patterns)
+        await recompute_git_percentiles(session, repo_id)
         # Persist the per-commit rows captured during the FULL-tier walk so the
         # commits/change-risk surface lands on an ESSENTIAL→FULL promotion too
         # (Foundation 1 only wrote them on the full orchestrator index).
@@ -318,6 +323,7 @@ async def _run_upgrade(
     """Drive the full upgrade and return the generated pages."""
     from repowise.core.pipeline import rehydrate_graph_builder
     from repowise.core.pipeline.persist import restore_stored_complexity
+    from repowise.core.pipeline.phases.git import label_co_change_structure
 
     engine, sf, repo_id = await _open_repository(repo_path)
 
@@ -326,6 +332,7 @@ async def _run_upgrade(
         sf,
         repo_id,
         repo_path,
+        exclude_patterns=exclude_patterns,
         commit_limit=commit_limit,
         follow_renames=follow_renames,
     )
@@ -352,10 +359,15 @@ async def _run_upgrade(
     parsed_files, source_map, repo_structure = _reparse(repo_path, exclude_patterns)
     # The health pass below reads attributes SQL does not store.
     graph_builder.restore_parse_only_attrs(parsed_files)
+    # The backfill's rows carry no label, and both the file pages and hidden
+    # coupling count only the partners the graph does not explain.
+    label_co_change_structure(graph_builder, git_meta_map)
     # Pages are written before that pass measures complexity, so they read the
     # stored values, as an update's pages do.
     async with get_session(sf) as session:
-        await restore_stored_complexity(session, repo_id, parsed_files, [])
+        await restore_stored_complexity(
+            session, repo_id, parsed_files, [], repo_path=repo_path
+        )
     console.print(
         f"Re-parsed [cyan]{len(parsed_files)}[/cyan] files for doc generation "
         "(graph reused from index — not re-resolved)."
@@ -554,8 +566,8 @@ def _upgrade_embedding(
         embedder = build_embedder(resolve_embedder(embedder_name, repo_path=repo_path), repo_path)
         vector_store = build_vector_store(repo_path, embedder, summaries=summaries)
     except Exception as exc:
-        embedding_error = str(exc)
-        console.print(f"[yellow]Embedding skipped: {exc}[/yellow]")
+        embedding_error = redact_secrets(str(exc))
+        console.print(f"[yellow]Embedding skipped: {redact_secrets(str(exc))}[/yellow]")
     return embedder, vector_store, embedding_error
 
 
@@ -700,11 +712,8 @@ async def _recompute_full_tier_health(
         )
         from repowise.core.pipeline.orchestrator import _run_health_analysis
         from repowise.core.pipeline.persist import save_scores_and_findings
-        from repowise.core.pipeline.phases.git import label_co_change_structure
         from repowise.core.workspace.update import get_head_commit
 
-        # Hidden coupling counts only the partners the graph does not explain.
-        label_co_change_structure(graph_builder, git_meta_map)
         health_report = await _run_health_analysis(
             graph_builder,
             git_meta_map,
@@ -717,9 +726,12 @@ async def _recompute_full_tier_health(
                 await upsert_git_metadata_bulk(session, repo_id, list(git_meta_map.values()))
                 await recompute_git_percentiles(session, repo_id)
                 # Before the findings: the queue composed from them reads the blame.
-                blame_rows = getattr(health_report, "function_blame_rows", None)
-                if blame_rows:
-                    await replace_git_function_blame_for_files(session, repo_id, blame_rows)
+                await replace_git_function_blame_for_files(
+                    session,
+                    repo_id,
+                    health_report.function_blame_rows,
+                    file_paths=health_report.function_blame_files,
+                )
                 saved = await save_scores_and_findings(
                     session,
                     repo_id,

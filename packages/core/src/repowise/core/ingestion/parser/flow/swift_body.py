@@ -286,10 +286,8 @@ class _Suffix:
 class SwiftBody:
     """The body of one member, its calls numbered in source order."""
 
-    def __init__(self, file: SwiftFile, symbol_id: str | None = None) -> None:
+    def __init__(self, file: SwiftFile) -> None:
         self.file = file
-        #: The symbol of the function that is read, None where it has none.
-        self._symbol_id = symbol_id
         self.sites: list[tuple[int, int]] = []
         #: The mark of the types it declares, None as long as it has none.
         self.scope: str | None = None
@@ -321,7 +319,7 @@ class SwiftBody:
             CallSite(
                 called,
                 written,
-                self._caller(line),
+                self.file.ids.around(name),
                 line,
                 count,
                 receiver_call=before,
@@ -330,11 +328,6 @@ class SwiftBody:
             )
         )
         return len(self.sites) - 1
-
-    def _caller(self, line: int) -> str | None:
-        """The symbol a call on *line* is of."""
-        ids = self.file.ids
-        return self._symbol_id if self._symbol_id is not None and line in ids.shared else ids.around(line)
 
     # -- Reading -----------------------------------------------------------
 
@@ -957,9 +950,7 @@ class SwiftBody:
     def _function_declaration(self, node: Any) -> Expr:
         member = self.file.function(node)
         self._gives.append(False)
-        around, self._symbol_id = self._symbol_id, member.symbol_id or self._symbol_id
         read = self.function(node)
-        self._symbol_id = around
         self._gives.pop()
         return ("localfn", plain(member), read)
 

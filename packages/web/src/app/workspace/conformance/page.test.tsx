@@ -4,9 +4,9 @@ import { NextIntlClientProvider, createTranslator } from "next-intl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import messages from "../../../../messages/en.json";
 
-const at = vi.hoisted(() => ({ report: {} as object }));
+const at = vi.hoisted(() => ({ report: {} as object, graph: null as object | null }));
 vi.mock("@/lib/api/workspace", () => ({
-  getWorkspaceSystemGraph: async () => null,
+  getWorkspaceSystemGraph: async () => at.graph,
   getWorkspaceArchitecture: async () => null,
   getWorkspaceConformance: async () => at.report,
 }));
@@ -35,6 +35,31 @@ async function show(report: object) {
     </NextIntlClientProvider>,
   );
 }
+
+describe("the cycles on the Conformance page", () => {
+  const cycles = [{ nodes: ["shop::src/Catalog.API", "shop::src/Basket.API"], edge_ids: [], length: 2 }];
+  afterEach(() => {
+    cleanup();
+    at.graph = null;
+  });
+
+  it("names the services, not their ids", async () => {
+    at.graph = {
+      nodes: [
+        { id: "shop::src/Catalog.API", name: "catalog", repo: "shop", kind: "service" },
+        { id: "shop::src/Basket.API", name: "Basket.API", repo: "shop", kind: "service" },
+      ],
+      edges: [],
+    };
+    await show({ cycles });
+    expect(screen.getByText("catalog → Basket.API → catalog")).toBeTruthy();
+  });
+
+  it("falls back to the id when the graph is not there", async () => {
+    await show({ cycles });
+    expect(screen.getByText("shop::src/Catalog.API → shop::src/Basket.API → shop::src/Catalog.API")).toBeTruthy();
+  });
+});
 
 const CLEAN = "Every dependency in the graph is allowed by the rules you declared.";
 

@@ -257,6 +257,8 @@ def _watch_workspace(
                                 f"  [green]\u2713[/green] {alias}: "
                                 f"{r.file_count} files, {r.symbol_count:,} symbols"
                             )
+                            if r.repair_dropped:
+                                console.print(f"  {r.repair_dropped}", style="yellow", markup=False)
                         elif r.skipped_reason == "up_to_date":
                             console.print(f"  [dim]{alias}: already up to date[/dim]")
                 except Exception as e:

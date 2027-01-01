@@ -49,7 +49,7 @@ startup_timeout_sec = 60
 hooks = true
 ```
 
-`required = true` makes Codex wait for the server before the first turn, so the Repowise tools are in the catalog from the start. It also means Codex does not start when `repowise` cannot be launched, so `command` is the bare `repowise` only when it is on PATH, and otherwise the absolute path of the install that wrote the entry. A refresh keeps an existing bare `repowise` or a live absolute path to a `repowise`/`repowise.exe` file, and replaces anything else, such as a missing path, a wrapper (`uv.exe`), or a directory. `repowise doctor` reports an entry that cannot launch, with the fix. `startup_timeout_sec` is the ceiling for a slow cold start.
+`required = true` makes Codex wait for the server before the first turn, so the Repowise tools are in the catalog from the start. It also means Codex does not start when `repowise` cannot be launched, so `command` is the bare `repowise` only when it is on PATH, and otherwise the absolute path of the install that wrote the entry. A refresh keeps an existing bare `repowise` that is on PATH or a live absolute path to a `repowise`/`repowise.exe` file, and replaces anything else, such as a bare `repowise` found only in an activated virtual or conda environment, a missing path, a wrapper (`uv.exe`), or a directory. `repowise doctor` reports an entry that cannot launch, with the fix. `startup_timeout_sec` is the ceiling for a slow cold start.
 
 `repowise agents add --target=codex` writes the entry in this shape and keeps any keys you added to the table.
 
@@ -98,6 +98,8 @@ codex exec --ephemeral --sandbox read-only --json --cd /absolute/path/to/repo -
 ```
 
 Repowise sends the prompt on stdin, reads token usage from the JSONL output, and prices `codex_cli/*` at `$0.00`, since your subscription pays. `--model` is passed to Codex only when you configure a model.
+
+A page is plain text generation, so the run gets no shell, web search, plugins, hooks or MCP servers: Repowise adds `--disable` and `--config` flags for the features and servers your Codex lists. The rest of your Codex config, such as the model, provider and proxy settings, applies as usual.
 
 | `--reasoning` | Codex `model_reasoning_effort` |
 |---|---|

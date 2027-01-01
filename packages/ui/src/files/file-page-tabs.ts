@@ -71,21 +71,23 @@ export interface FileTabDef {
  * free. They are also only rendered where there is something to say: a file
  * with no findings and no coverage carries no figures, per rule 10.
  *
- * Decisions is the one tab that disappears. A file governed by nothing has an
- * empty tab that can never fill from this page, where every other tab either
- * has data or explains how to get it.
+ * Decisions and Health are the tabs that disappear: a file governed by nothing,
+ * or one health was never read for, has an empty tab that can never fill from
+ * this page. Every other tab either has data or explains how to get it.
  */
 export function fileTabsFor(data: FileDetailResponse): FileTabDef[] {
   const repositoryMarkdown = !data.wiki_page && isMarkdownPath(data.file_path);
-  const findings = data.health.findings.length;
+  const findings = data.health?.findings.length ?? 0;
   const decisions = data.governing_decisions?.length ?? 0;
   // Same fallback the header's stat ribbon uses. Reading only `coverage` here
   // left a file whose percentage rides on the health metric showing "Coverage
   // 61%" in the ribbon above an unbadged Coverage tab — one number, two
   // sources, which is rule 20's second corollary.
-  const coveragePct = data.coverage?.line_coverage_pct ?? data.health.metric?.line_coverage_pct;
+  const coveragePct = data.coverage?.line_coverage_pct ?? data.health?.metric?.line_coverage_pct;
 
-  return FILE_PAGE_TABS.filter((id) => id !== "decisions" || decisions > 0).map((id) => {
+  return FILE_PAGE_TABS.filter(
+    (id) => (id !== "decisions" || decisions > 0) && (id !== "health" || data.health != null),
+  ).map((id) => {
     const badge =
       id === "health" && findings > 0
         ? findings

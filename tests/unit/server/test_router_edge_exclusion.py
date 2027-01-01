@@ -165,7 +165,7 @@ async def test_dead_nodes_take_no_excluded_seed_or_neighbour(
     _no_archive(body)
     by_id = {n["node_id"]: n["confidence_group"] for n in body["nodes"]}
     # src/main.py is joined only by a co-change row, which pulls in no neighbour.
-    assert by_id == {_UNUSED: "certain"}
+    assert by_id == {_UNUSED: "likely"}
 
 
 @pytest.mark.asyncio

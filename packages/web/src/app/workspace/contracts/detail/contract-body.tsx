@@ -21,6 +21,7 @@ import {
   contractLede,
   contractMetaEntries,
   contractMetaLabel,
+  contractMetaText,
   contractMetaString,
   flattenSchemaFields,
   schemaFieldConstraints,
@@ -155,7 +156,9 @@ export async function ContractBody({ detail, repoIds, testImpact, testImpactErro
         <Facts>
           {contractMetaEntries(contract.meta).map(([key, value]) => (
             <Fact key={key} label={contractMetaLabel(key)}>
-              <span className="font-mono text-xs [overflow-wrap:anywhere]">{value}</span>
+              <span className="font-mono text-xs [overflow-wrap:anywhere]">
+                {contractMetaText(key, value)}
+              </span>
             </Fact>
           ))}
           {contractMetaEntries(contract.meta).length === 0 && (

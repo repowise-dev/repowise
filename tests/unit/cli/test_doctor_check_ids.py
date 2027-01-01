@@ -62,6 +62,7 @@ PINNED_IDS = {
     "state-json",
     "store-consistency",
     "store-format",
+    "unfinished-update",
     "update-lock",
     "vector-store",
     "vector-store-sync",

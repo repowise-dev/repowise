@@ -353,12 +353,12 @@ async def test_get_dead_code_git_fields_is_empty_for_an_unknown_repo(async_sessi
 
 
 async def test_summary_uses_shared_confidence_thresholds(async_session, monkeypatch):
+    from repowise.core.analysis.dead_code.risk_factors import LIST_FLOOR
     from repowise.core.analysis.dead_code.serving import TIER_FLOORS
     from repowise.core.persistence.crud.analysis import dead_code as dead_code_crud
 
     # The summary tiers through the serving module's one table.
     monkeypatch.setitem(TIER_FLOORS, "high", 0.8)
-    monkeypatch.setitem(TIER_FLOORS, "medium", 0.3)
 
     repo = await insert_repo(async_session)
 
@@ -367,9 +367,9 @@ async def test_summary_uses_shared_confidence_thresholds(async_session, monkeypa
     medium_top_boundary = _finding("medium_top_boundary.py", "medium_top_boundary")
     medium_top_boundary["confidence"] = 0.75
     medium_bottom_boundary = _finding("medium_bottom_boundary.py", "medium_bottom_boundary")
-    medium_bottom_boundary["confidence"] = 0.3
+    medium_bottom_boundary["confidence"] = LIST_FLOOR
     low_boundary = _finding("low_boundary.py", "low_boundary")
-    low_boundary["confidence"] = 0.25
+    low_boundary["confidence"] = LIST_FLOOR - 0.01
 
     findings = [
         high_boundary,
@@ -387,6 +387,7 @@ async def test_summary_uses_shared_confidence_thresholds(async_session, monkeypa
         "medium": 2,
         "low": 1,
     }
+    assert (summary["total_findings"], summary["need_a_look"]) == (3, 1)
 
 
 async def test_get_dead_code_git_fields_returns_last_commit_at_aware(async_session):

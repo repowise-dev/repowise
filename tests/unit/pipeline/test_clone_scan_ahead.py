@@ -45,16 +45,14 @@ def _replace_worker(monkeypatch, target, *args) -> list:
     def pipe(duplex):
         receiver, sender = real.Pipe(duplex)
         # *target* never gets the sender, so it stays open here instead.
-        return receiver, SimpleNamespace(open=sender, close=lambda: None)
+        return receiver, SimpleNamespace(open=sender, send=sender.send, close=lambda: None)
 
     def process(**_kwargs):
         started.append(real.Process(target=target, args=args))
         return started[-1]
 
     context = SimpleNamespace(Pipe=pipe, Process=process)
-    monkeypatch.setattr(
-        isolation, "multiprocessing", SimpleNamespace(get_context=lambda _method: context)
-    )
+    monkeypatch.setattr(isolation, "spawn_context", lambda: context)
     return started
 
 
@@ -166,9 +164,13 @@ def _stall_after_sending(sender, *_args) -> None:
 def test_stopping_ends_a_worker_that_stalls_after_its_report(files, monkeypatch) -> None:
     reported = threading.Event()
     real = multiprocessing.get_context("spawn")
+    pipes: list = []
 
     def pipe(duplex):
         receiver, sender = real.Pipe(duplex)
+        pipes.append(receiver)
+        if len(pipes) > 1:  # the inputs
+            return receiver, sender
 
         def recv():
             answer = receiver.recv()
@@ -178,9 +180,7 @@ def test_stopping_ends_a_worker_that_stalls_after_its_report(files, monkeypatch)
         return SimpleNamespace(poll=receiver.poll, recv=recv, close=receiver.close), sender
 
     context = SimpleNamespace(Pipe=pipe, Process=real.Process)
-    monkeypatch.setattr(
-        isolation, "multiprocessing", SimpleNamespace(get_context=lambda _method: context)
-    )
+    monkeypatch.setattr(isolation, "spawn_context", lambda: context)
     monkeypatch.setattr(isolation, "_worker", _stall_after_sending)
     scan = CloneScanAhead(files, {}, None)
     assert reported.wait(60)

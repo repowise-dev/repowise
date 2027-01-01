@@ -134,8 +134,7 @@ class InitRun:
     keep_written_docs: bool = False
     total_phases: int = 4
     result: Any = None
-    # Built before indexing (decision mining calls the model) and reused by
-    # generation; None when the run calls no model.
+    # Shared by documentation and decision extraction; None when the run calls no model.
     cost_tracker: Any = None
     # PhaseTimingRecorder shared by every stage.
     recorder: Any = None
@@ -148,10 +147,15 @@ class InitRun:
     # Embedder of the template wiki, None when none was rendered.
     index_only_embedder: str | None = None
     cost_declined: bool = False
+    #: The price was shown and accepted (or was under the question's threshold).
+    spend_accepted: bool = False
+    #: The decisions indexing left for after the price (``DecisionStep``); None without a model.
+    decision_step: Any = None
     # Asked-for work a stage could not do; any entry makes init exit degraded.
     gaps: list[str] = field(default_factory=list)
     effective_index_only: bool = False
     phase_timings: dict[str, float] = field(default_factory=dict)
+    phase_cpu_seconds: dict[str, float] = field(default_factory=dict)
     scope_embedder: str | None = None
     # What the finish reported, kept for the --progress json summary.
     mcp_repointed: bool = False
@@ -168,6 +172,11 @@ class InitRun:
     onboarding: dict[str, Any] | None = None
     #: The repo report this run wrote or kept (``ui.finish_panel.FirstLook``); None when none.
     first_look: Any = None
+
+    @property
+    def decisions_read(self) -> str | None:
+        """Fingerprint of the decision input a model has read, None when it has not."""
+        return self.decision_step.read if self.decision_step is not None else None
 
     def go_on_without_model(self) -> bool:
         """Settle what happens to the documentation of a run no model writes; True when it stays."""

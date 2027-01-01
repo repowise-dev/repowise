@@ -15,7 +15,6 @@ from ..lang_helpers.anonymous_classes import is_anonymous_member
 from ..languages.receiver_types import (
     CALL_SHADOW_LANGUAGES,
     CALL_TYPED_LANGUAGES,
-    EXTERNAL_TYPE_LANGUAGES,
     IMPLICIT_FIELD_LANGUAGES,
     RANGE_LANGUAGES,
     RECEIVER_TYPE_LANGUAGES,
@@ -23,7 +22,6 @@ from ..languages.receiver_types import (
     DartCallback,
     Declaration,
     RangeScan,
-    bound_types,
     external_type_name,
     go_named_container,
     in_spans,
@@ -50,6 +48,7 @@ from ..return_types import (
     signature_parameter_count,
     signature_parameter_range,
 )
+from ..source_text import source_text
 from ..symbol_identity import (
     base_symbol_id,
     id_segment_name,
@@ -76,12 +75,12 @@ from .cpp_types import CppTypes
 from .csharp import CSharpTypeVisibility
 from .gdscript import GDScriptTypes
 from .go import GoReturnTypes
-from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parameters  # noqa: F401
+from .java import JavaTypeVisibility
 from .java_types import JavaTypes
 from .kotlin import KotlinTypes
 from .php import PhpTypes
 from .python import PythonTypes
-from .ranges import RangeVariableTypes, _is_its_own_container  # noqa: F401
+from .ranges import RangeVariableTypes
 from .rust_scope import RustScopes
 from .swift import SwiftTypes
 from .typescript import TypeScriptTypes
@@ -284,14 +283,12 @@ class ReceiverTypingMixin(
         self._csharp_namespace_spans: dict[str, list[tuple[int, int, str]]] = {}
         self._body_types: dict[tuple[str, str], dict[str, str | None]] = {}
         self._field_types: dict[str, dict[str, dict[str, str | None]]] = {}
-        # {file: {class_id: {field: type}}} for fields held through an Arc/Rc.
         self._range_scans: dict[str, RangeScan] = {}
         # Dart callbacks per file, and per body once typed from their receivers.
         self._callback_scans: dict[str, tuple[DartCallback, ...]] = {}
         self._callback_types: dict[tuple[str, str], tuple[_TypedCallback, ...]] = {}
         # {file: {class_id: {field: container spelling}}}
         self._container_fields: dict[str, dict[str, dict[str, str | None]]] = {}
-        self._module_types: dict[str, dict[str, str | None]] = {}
         # {file: {type name: [type symbol ids]}}, built once on first use.
         self._type_ids: dict[str, dict[str, list[str]]] | None = None
         # {directory: its Go files}, built once on first use, as ``_type_ids``.
@@ -401,9 +398,9 @@ class ReceiverTypingMixin(
     def _typed_receiver_language(self, file_path: str, call: CallSite) -> str | None:
         """The language receiver typing may run in here, or None to decline.
 
-        Shared by both typed strategies so the cheap refusals happen once and
-        in the same order: a receiver that names no local, a language with no
-        declaration shapes, and a method name no class in the repo declares.
+        The cheap refusals, before any source is read: a receiver that names no
+        local, a language with no declaration shapes, and a method name no
+        class in the repo declares.
         """
         receiver_name = call.receiver_name or ""
         if receiver_name in ("self", "this"):
@@ -586,8 +583,7 @@ class ReceiverTypingMixin(
 
         A local shadows a field, so the body answers first and its answer
         stands — including when that answer is "declared twice, no usable
-        type". Only a name the body never mentions reaches class scope, and
-        only a name neither binds reaches module scope. A name the body binds
+        type". Only a name the body never mentions reaches class scope. A name the body binds
         with no type it can read (`{ api -> api.m() }`) is still a local, so it
         refuses the field too. A field a repository ancestor declares is read
         in that ancestor's file. A name an anonymous class member's body
@@ -849,7 +845,7 @@ class ReceiverTypingMixin(
         sym_id = self._declares(class_id, call.target_name)
         if sym_id is None and language == "go":
             sym_id = self._go_visible_method(file_path, class_id, call.target_name)
-        if sym_id is None or self._refuses_recursion(sym_id, caller_id, call):
+        if sym_id is None or self._refuses_recursion(sym_id, caller_id):
             return None
         if tier == "same_file":
             return ResolvedCall(caller_id, sym_id, 0.93, call.line, "receiver_chain_same_file")
@@ -1259,38 +1255,6 @@ class ReceiverTypingMixin(
             )
         return self._method_name_set
 
-    def _receiver_type_is_external(self, file_path: str, call: CallSite, caller_id: str) -> bool:
-        """Is ``x.m()``'s receiver declared with a type the repository does not own?
-
-        Then the method is that type's and no name match in the repo is the
-        callee. External means a builtin (``ArrayList``, ``Map.Entry``) or a name
-        an import binds outside the repo; a type the repo also declares is
-        never external, since an unresolved import or a shadowing ``class
-        List`` may mean it. A name that merely resolves nowhere (a generic
-        parameter, a wildcard import's member) is unknown, not external.
-
-        The declared type decides, not the runtime one: ``List<E> l`` calling
-        ``l.add()`` names ``List.add`` even when a repo class implements
-        ``List``, and that override is a dispatch edge, not this call's target.
-        """
-        receiver_name = call.receiver_name or ""
-        if "." in receiver_name:
-            return False
-        language = self._typed_receiver_language(file_path, call)
-        if language not in EXTERNAL_TYPE_LANGUAGES:
-            return False
-        type_name, _, typing_file = self._receiver_type_and_scope(
-            file_path, caller_id, language, receiver_name, call.line
-        )
-        if type_name is None or "::" in type_name:
-            return False
-        builtin = external_type_name(type_name)
-        # ``Map.Entry``: the builtin head settles it, unless the repo owns the head.
-        head = type_qualifier(builtin or type_name) or builtin or type_name
-        if head in self._known_type_names:
-            return False
-        return builtin is not None or head in self._externally_bound_names(typing_file)
-
     def _externally_bound_names(self, file_path: str) -> frozenset[str]:
         """Simple names this file imports from outside the repo.
 
@@ -1449,7 +1413,8 @@ class ReceiverTypingMixin(
         """
         counts = {argument_count, signature_parameter_count(symbol.signature or "")}
         scope = (path, symbol.parent_name, symbol.extension_receiver, symbol.name)
-        return any(len(self._overload_return_types.get((*scope, n), ())) > 1 for n in counts)
+        returned = self._overload_returns_of(path)
+        return any(len(returned.get((*scope, n), ())) > 1 for n in counts)
 
     def _written_returned_class(
         self, symbol: Symbol, path: str, awaited: bool = False
@@ -1508,7 +1473,7 @@ class ReceiverTypingMixin(
             return self._class_typed_call(file_path, call, caller_id, type_id)
         # The type's own method is the target even when it is the caller (recursion).
         hit = self._package_method(type_id, call.target_name)
-        if hit is None or self._refuses_recursion(hit[1], caller_id, call):
+        if hit is None or self._refuses_recursion(hit[1], caller_id):
             return None
         method_file, sym_id = hit
         package = posixpath.dirname(self._symbol_paths_by_id[type_id])
@@ -1525,47 +1490,9 @@ class ReceiverTypingMixin(
     ) -> ResolvedCall | None:
         """``_call_typed_receiver`` for a class: no package tier."""
         hit = self._located(file_path, self._declares(type_id, call.target_name))
-        if hit is None or self._refuses_recursion(hit[1], caller_id, call):
+        if hit is None or self._refuses_recursion(hit[1], caller_id):
             return None
         return self._body_typed_call(caller_id, hit[1], hit[2], call.line)
-
-    def _module_types_in(self, file_path: str, language: str) -> dict[str, str | None]:
-        """``{name: type}`` for the declarations one file makes at module scope.
-
-        A line is at module scope when no function or type encloses it and
-        any other symbol enclosing it is the declared name itself (the
-        ``const client = …`` it sits in). That keeps an object literal's keys
-        and a type alias's members out.
-        """
-        types = self._module_types.get(file_path)
-        if types is not None:
-            return types
-        parsed = self._parsed_files.get(file_path)
-        symbols = parsed.symbols if parsed else ()
-        blocked = merge_spans(
-            (s.start_line, s.end_line)
-            for s in symbols
-            if s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS
-        )
-        owners: dict[int, str] = {}
-        for s in symbols:
-            if s.kind not in _FUNCTION_KINDS and s.kind not in _TYPE_KINDS:
-                for line in range(s.start_line, s.end_line + 1):
-                    owners[line] = s.name
-
-        def at_module_scope(line: int, name: str) -> bool:
-            return not in_spans(blocked, line) and owners.get(line, name) == name
-
-        types = bound_types(
-            (
-                d
-                for d in self._declarations_for(file_path, language)
-                if at_module_scope(d.line, d.name)
-            ),
-            (b for b in self._bindings_for(file_path, language) if at_module_scope(*b)),
-        )
-        _store_capped(self._module_types, file_path, types, _SOURCE_CACHE_FILES)
-        return types
 
     def _field_types_in(
         self,
@@ -1732,10 +1659,8 @@ class ReceiverTypingMixin(
         parsed = self._parsed_files.get(file_path)
         text = ""
         if parsed is not None:
-            try:
-                text = Path(parsed.file_info.abs_path).read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                text = ""
+            sources = getattr(self, "_source_map", None)
+            text = source_text(file_path, parsed.file_info.abs_path, sources) or ""
 
         _store_capped(self._source_text, file_path, text, _SOURCE_CACHE_FILES)
         return text

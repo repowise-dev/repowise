@@ -13,6 +13,7 @@ from repowise.core.pipeline.phases._common import _phase_done
 from repowise.core.pipeline.phases.analysis import start_clone_scan
 from repowise.core.pipeline.progress import STAGE_INGESTION, emit_stage, emit_warning
 from repowise.core.pipeline.resume import ResumePhase
+from repowise.core.pipeline.uncommitted_reads import uncommitted_files
 
 from .state import PipelineRun
 
@@ -22,6 +23,7 @@ logger = structlog.get_logger("repowise.core.pipeline.orchestrator")
 async def run_index_phase(run: PipelineRun) -> None:
     """Fill the index outputs of *run*, from a resumed checkpoint when one exists."""
     emit_stage(run.progress, STAGE_INGESTION)
+    run.uncommitted_at_start = await asyncio.to_thread(uncommitted_files, run.repo_path)
     run.skip_index = await _rehydrate_index(run)
     if not run.skip_index:
         await _compute_index(run)

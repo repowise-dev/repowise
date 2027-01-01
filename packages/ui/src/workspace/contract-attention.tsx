@@ -106,7 +106,7 @@ export const ContractAttention = memo(function ContractAttention({
             title={
               unmatchedTotal === 0
                 ? "Only calls to outside hosts are unmatched"
-                : `${formatNumber(unmatchedTotal)} ${unmatchedTotal === 1 ? "consumer matches" : "consumers match"} no provider`
+                : `${formatNumber(unmatchedTotal)} unmatched ${unmatchedTotal === 1 ? "use" : "uses"}`
             }
             body="Calls to outside hosts have their own group and are not in this count. Open a row for the call site and the next step."
           />

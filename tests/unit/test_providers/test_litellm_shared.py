@@ -18,13 +18,14 @@ from repowise.core.providers._litellm import gateway_url
 from repowise.core.providers.embedding.litellm import LiteLLMEmbedder
 from repowise.core.providers.embedding.resolve import embedder_kwargs
 from repowise.core.providers.llm.litellm import LiteLLMProvider
-from repowise.core.providers.llm.resolve import llm_provider_kwargs, resolve_llm
+from repowise.core.providers.llm.resolve import llm_provider_kwargs, resolve_llm, trust_base_url
 
 _URL_VARS = ("LITELLM_API_BASE", "LITELLM_BASE_URL")
 
 
 @pytest.fixture(autouse=True)
-def _no_gateway_vars(monkeypatch):
+def _no_gateway_vars(monkeypatch, tmp_path):
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
     for var in (*_URL_VARS, "REPOWISE_EMBEDDING_DIMS", "REPOWISE_EMBEDDING_DECLARED_DIMS"):
         monkeypatch.delenv(var, raising=False)
 
@@ -72,6 +73,7 @@ def test_an_exported_alias_beats_either_one_in_the_repo_env(tmp_path, monkeypatc
     repo = _repo(
         tmp_path, _KEY + "LITELLM_BASE_URL=http://repo-base-url\nLITELLM_API_BASE=http://repo-api-base\n"
     )
+    trust_base_url(repo, "http://repo-base-url")
     # Chat and embedder agree at each step.
     for exported, expected in (
         (None, "http://repo-base-url"),
@@ -86,6 +88,7 @@ def test_an_exported_alias_beats_either_one_in_the_repo_env(tmp_path, monkeypatc
 
 def test_the_resolver_falls_back_to_base_url(tmp_path):
     repo = _repo(tmp_path, _KEY + "LITELLM_BASE_URL=http://repo-base-url\n")
+    trust_base_url(repo, "http://repo-base-url")
     assert embedder_kwargs("litellm", repo)["base_url"] == "http://repo-base-url"
 
 

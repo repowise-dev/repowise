@@ -32,8 +32,9 @@ from ..csharp_members import CSharpMembers, last_name
 from ..csharp_mentions import NameSearch, Written, repository_texts
 from ..decorator_rules import csharp_attribute_caller
 from ..finding_helpers import _symbol_span
+from ..mentions import searchable_token
 from ..models import DeadCodeFindingData, DeadCodeKind
-from ..name_occurrences import searchable_token
+from ..risk_factors import Doubt
 from ..symbol_rules import _ENTRY_POINT_SYMBOL_NAMES
 
 if TYPE_CHECKING:
@@ -43,14 +44,21 @@ if TYPE_CHECKING:
 WRITTEN_ONCE_CONFIDENCE = 0.8
 #: The name is written elsewhere, and each place is another member or a dead method.
 EXPLAINED_CONFIDENCE = 0.65
-#: Something could still reach it: hidden unless the reader lowers the floor.
-DOUBTED_CONFIDENCE = 0.3
 
 #: ``new Handler(`` as an argument, and what puts an object into a collection of ours.
 _HANDED_OVER = re.compile(rb"[(,]\s*new (\w+)\s*\(")
 _COLLECTS = frozenset({"Add", "AddRange", "Enqueue", "Insert", "Push", "TryAdd"})
 #: A JSON-RPC target: the peer calls each public method by its name.
 _RPC_TARGET = re.compile(rb"\bAddLocalRpcTarget\b|\bJsonRpc\s*\.\s*Attach\b|\bnew JsonRpc\s*\(")
+#: An object a browser control gives to its page, whose script calls it by name, often in
+#: another casing: CefSharp, WebView2, the ``WebBrowser`` control and the older web view.
+_SCRIPT_TARGET = re.compile(
+    rb"(?:\bJavascriptObjectRepository\s*\.\s*Register|\bRegister(?:Async)?JsObject"
+    rb"|\bAddHostObjectToScript|\bAddWebAllowedObject)\s*\(\s*[^,;]+,"
+    rb"\s*(?:\w+\s*:\s*)?(?P<given>[^,;]+)"
+    rb"|\bObjectForScripting\s*=(?!=)\s*(?P<set>[^;]+)"
+)
+_CREATED = re.compile(rb"^\s*new\s+(?:\w+\.)*(\w+)")
 _IN_ATTRIBUTE = re.compile(rb"(?m)^[ \t]*\[[^\n]*?\btypeof\(\s*([\w.]+)")
 #: A string or config value that ends in a type: ``"My.App.Handler"``, ``type: app:Handler``.
 _TYPE_PATH = re.compile(rb"(?<!\w)\w{1,60}[.:]([A-Z]\w{0,80})\b(?!\.)")
@@ -63,6 +71,8 @@ _BUILT_SUFFIX = re.compile(rb"(?:\}|\+\s*\")(_\w{2,})\"")
 class _Verdict(NamedTuple):
     confidence: float
     evidence: str
+    #: *evidence* says what outside the repository may still reach it.
+    doubted: bool = False
 
 
 #: A script of a Unity package, which has no project around it.
@@ -341,7 +351,9 @@ class UnusedMethodPass:
         if written.documented and data.get("visibility") == "public":
             doubt = f"{written.documented} documents a call of '{data['name']}'"
         if doubt:
-            return _Verdict(DOUBTED_CONFIDENCE, f"May be used from outside: {doubt}")
+            return _Verdict(
+                EXPLAINED_CONFIDENCE, f"May be used from outside: {doubt}", doubted=True
+            )
         if written.count == 1:
             return _Verdict(
                 WRITTEN_ONCE_CONFIDENCE, "Its name is written once in the repository, where it is declared"
@@ -356,28 +368,77 @@ class UnusedMethodPass:
     def _finding(self, node: str, verdict: _Verdict, dead: AbstractSet[str]) -> DeadCodeFindingData:
         data = self.members.methods[node]
         name, path = data["name"], data["file_path"]
-        users = sorted({user for user in self.graph.predecessors(node) if user in dead} - {node})
-        evidence = [verdict.evidence]
-        if users:
-            listed = ", ".join(self.members.methods[user]["name"] for user in users[:3])
-            more = f" and {len(users) - 3} more" if len(users) > 3 else ""
-            evidence.append(f"Used only by unused methods: {listed}{more}")
-        return DeadCodeFindingData(
+        finding = DeadCodeFindingData(
             kind=DeadCodeKind.UNUSED_METHOD,
             file_path=path,
             symbol_name=name,
             symbol_kind="method",
             confidence=verdict.confidence,
-            reason=f"Method '{name}' of '{self._type_name(node)}' is not used in this repository",
-            evidence=evidence,
+            reason=f"Method '{name}' of '{self._type_name(node)}' {self._why_dead(node, dead)}",
+            evidence=[verdict.evidence],
             safe_to_delete=False,
             **_symbol_span(data),
             **self.ctx._git_fields(path),
         )
+        if verdict.doubted:
+            finding.doubt(Doubt.OUTSIDE_USE)
+        return finding
+
+    def _why_dead(self, node: str, dead: AbstractSet[str]) -> str:
+        """What the reason says after the method's name: which unused methods go with it."""
+        family = self._family(node)
+        users = {
+            user
+            for user, _, edge in self.graph.in_edges(node, data=True)
+            if user in dead and edge.get("edge_type") not in NON_DEPENDENCY_EDGE_TYPES
+        } - {node}
+        why = "is not used in this repository"
+        if users - family:
+            why = f"is used only by unused methods: {self._listed(users - family)}"
+        if not family:
+            return why
+        both = "both" if len(family) == 1 else "all"
+        return f"{why}. It is one member with {self._listed(family)}: remove {both}"
+
+    def _family(self, node: str) -> set[str]:
+        """What compiles only together with *node*: each member it implements or overrides,
+        each that implements or overrides it, and theirs in turn."""
+        found, stack = {node}, [node]
+        while stack:
+            one = stack.pop()
+            for other in self._keeps.get(one, set()) - found:
+                if self._answers(one, other) or self._answers(other, one):
+                    found.add(other)
+                    stack.append(other)
+        return found - {node}
+
+    def _answers(self, node: str, base: str) -> bool:
+        """Whether *node* implements or overrides *base*. ``CSharpMembers.bases`` goes by name,
+        so a namesake with other parameters, or one that only hides the base's, is left out."""
+        methods = self.members.methods
+        if base not in self.members.bases(node) or _parameters(methods[node]) != _parameters(
+            methods[base]
+        ):
+            return False
+        owner = self.graph.nodes[self.members.owner(base)]
+        return owner.get("kind") == "interface" or "override" in (methods[node].get("modifiers") or ())
+
+    def _listed(self, nodes: AbstractSet[str]) -> str:
+        names = sorted({f"{self._type_name(n)}.{self.members.methods[n]['name']}" for n in nodes})
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+        return ", ".join(names[:3]) + more
+
+
+def _parameters(data: dict) -> list[str]:
+    """The parameter types a method's signature writes, without their names and defaults."""
+    written = (data.get("signature") or "").partition("(")[2].rpartition(")")[0]
+    # A comma inside ``Dictionary<K, V>`` splits it the same way on both sides.
+    return [part.partition("=")[0].rpartition(" ")[0].strip() for part in written.split(",")]
 
 
 class _TypeUses(NamedTuple):
-    #: Types whose members something calls by name: in an attribute, as a JSON-RPC target.
+    #: Types whose members something calls by name: in an attribute, as a JSON-RPC target,
+    #: from the script of a page.
     called_by_name: frozenset[str]
     #: ``type -> why its members may be used from outside``.
     doubts: dict[str, str]
@@ -387,7 +448,28 @@ def _called_types(blob: bytes, types: set[str]) -> set[str]:
     """Which of *types*, all named in this C# file, something calls the members of by name."""
     if _RPC_TARGET.search(blob):
         return types
-    return types & {m.rpartition(b".")[2].decode() for m in _IN_ATTRIBUTE.findall(blob)}
+    scripted = _script_targets(blob, types)
+    return scripted | (types & {m.rpartition(b".")[2].decode() for m in _IN_ATTRIBUTE.findall(blob)})
+
+
+def _script_targets(blob: bytes, types: set[str]) -> set[str]:
+    """Which of *types* a C# file gives to the script of a page: the type it creates, or
+    declares the given variable with. Every one the file names when it does not show that."""
+    found: set[str] = set()
+    for match in _SCRIPT_TARGET.finditer(blob):
+        given = (match["given"] or match["set"]).strip()
+        created = _CREATED.match(given)
+        names = {created.group(1).decode()} if created else _declared_types(blob, given)
+        found |= types & names if names else types
+    return found
+
+
+def _declared_types(blob: bytes, variable: bytes) -> set[str]:
+    """Each type *blob* declares *variable* with or creates for it."""
+    name = re.escape(variable.removeprefix(b"this.").rstrip(b") \t\r\n"))
+    declared = re.findall(rb"\b(\w+)\??\s+" + name + rb"\s*[;=,){]", blob)
+    created = re.findall(rb"\b" + name + rb"\s*=\s*new\s+(?:\w+\.)*(\w+)", blob)
+    return {found.decode() for found in (*declared, *created)} - {"var", "return"}
 
 
 def _named_by_path(path: str, blob: bytes, types: set[str]) -> Iterator[tuple[str, str]]:

@@ -37,6 +37,7 @@ from sqlalchemy import select
 
 from repowise.core.analysis.health.effort import effort_bucket
 from repowise.core.analysis.health.grading import format_score
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.report.first_look.model import (
     Item,
     Link,
@@ -44,6 +45,7 @@ from repowise.core.report.first_look.model import (
     Member,
     PromptRef,
     dead_code_ref,
+    fix_members,
 )
 from repowise.core.report.model import ReportContext
 
@@ -211,7 +213,9 @@ class _Collector:
             if found.commits_90d:
                 lines.append(f"{found.commits_90d} commit(s) in 90 days")
             if found.dependents:
-                lines.append(f"{found.dependents} file(s) depend on it")
+                unit = REGISTRY.import_unit(path)
+                what = f"its {unit}" if unit else "it"
+                lines.append(f"{found.dependents} file(s) depend on {what}")
         return lines
 
     def tests(self, path: str) -> dict[str, Any]:
@@ -639,17 +643,6 @@ def _lead_plan_id(details_json: Any) -> str | None:
     )
 
 
-def _fix_members(fix: Any) -> tuple[Member, ...]:
-    if fix.kind == "perf_fix":
-        ref = fix.source.opportunity_id
-        return (Member("performance", ref),) if ref else ()
-    if fix.kind == "refactor" and fix.source.opportunity_id:
-        return (Member("refactoring_opportunity", fix.source.opportunity_id),)
-    if fix.kind == "refactor":
-        return tuple(Member("refactoring_plan", p) for p in fix.source.plan_ids)
-    return tuple(Member("health_finding", f) for f in fix.source.finding_ids)
-
-
 def _fix_unit(c: _Collector, fix: Any, theme: str, kind: str, layer: str, **fields: Any) -> None:
     t = fix.target
     # The lines Fix first sized the item from; the target's span where it has none.
@@ -657,7 +650,7 @@ def _fix_unit(c: _Collector, fix: Any, theme: str, kind: str, layer: str, **fiel
     path = t.file_path
     first = fix.action.steps[0].text if fix.action.steps else fix.action.summary or None
     c.add(
-        _fix_members(fix),
+        fix_members(fix),
         theme=theme,
         kind=kind,
         layer=layer,
@@ -842,8 +835,11 @@ def _dead_candidate(c: _Collector, f: Any, excluded: frozenset[str]) -> bool:
 
 
 async def _dead_code(c: _Collector) -> None:
-    """High-tier ``unused_export`` and ``unreachable_file`` with no runtime contradiction."""
-    from repowise.core.analysis.dead_code.serving import is_safe
+    """High-tier unused exports with no runtime contradiction.
+
+    No whole file: it is a candidate to check, not work to order.
+    """
+    from repowise.core.analysis.dead_code.deletion_gate import deletion_verdict
     from repowise.core.analysis.finding_registry import excluded_types
 
     excluded = excluded_types()
@@ -853,10 +849,9 @@ async def _dead_code(c: _Collector) -> None:
         path, kind, symbol = f.file_path, f.kind, f.symbol_name
         if not c.sells("dead-code", "dead_code", kind, language_of(path), path=path, symbol=symbol):
             continue
-        safe = bool(f.safe_to_delete) and is_safe(f)
+        verdict = deletion_verdict(f)
         lines = int(f.lines or 0)
         ref = dead_code_ref(kind, symbol, path)
-        what = f"{symbol} in {path}" if symbol else path
         c.add(
             (Member("dead_code", ref),),
             theme="dead-code",
@@ -864,20 +859,20 @@ async def _dead_code(c: _Collector) -> None:
             rule=kind,
             layer="dead_code",
             identity=ref,
-            title=("Delete " if safe else "Verify, then delete ") + what,
+            title=f"{'Delete' if verdict.safe else 'Check whether anything uses'} {symbol} in {path}",
             path=path,
             locations=[_location(path, symbol, f.start_line, f.end_line)],
             facts=c.facts(path, lines_removed=lines, confidence=float(f.confidence)),
             basis="inferred",
             confidence="high",
             size=size("lines_removed", lines),
-            safe_to_delete=safe,
-            first_step=None if safe else "Check for dynamic or reflective use before deleting.",
+            safe_to_delete=verdict.safe,
+            first_step=None if verdict.safe else f"For review: {verdict.reasons[0]}.",
         )
 
 
 async def _dead_rows(c: _Collector) -> list[Any]:
-    """Open ``unused_export`` and ``unreachable_file`` rows as every surface serves them."""
+    """Open ``unused_export`` rows as every surface serves them."""
     from repowise.core.analysis.dead_code.serving import serve_findings
     from repowise.core.persistence.crud.analysis.index_presence import finding_in_index
     from repowise.core.persistence.models import DeadCodeFinding as D
@@ -889,14 +884,14 @@ async def _dead_rows(c: _Collector) -> list[Any]:
                     D.repository_id == c.report.repository_id,
                     D.status.in_(_UNRESOLVED),
                     finding_in_index(D),
-                    D.kind.in_(("unused_export", "unreachable_file")),
+                    D.kind == "unused_export",
                 )
             )
         ).scalars()
     )
     cut = c.report.cross_repo or {}
     served = serve_findings(rows, cut.get("lookup"), cut.get("alias"))
-    return sorted(served, key=lambda f: (f.file_path, f.kind, f.symbol_name or ""))
+    return sorted(served, key=lambda f: (f.file_path, f.symbol_name or ""))
 
 
 # ---------------------------------------------------------------------------

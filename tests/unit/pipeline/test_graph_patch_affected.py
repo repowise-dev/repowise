@@ -10,7 +10,9 @@ tree. A Java tree shows the languages outside the set still fall back.
 
 from __future__ import annotations
 
+import copy
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -350,6 +352,66 @@ _DISPATCH = {
 }
 
 
+def test_a_patch_leaves_the_snapshot_it_was_seeded_with_alone(tmp_path: Path, monkeypatch) -> None:
+    """A registration edge outlives a body-only patch, so a call line it gains joins its
+    seeded list. The planner refreshes such a file, so the plan is made body-only here."""
+    from repowise.core.pipeline.incremental import surface
+
+    plan = surface.plan_patch
+    monkeypatch.setattr(
+        surface, "plan_patch", lambda **facts: replace(plan(**facts), refresh=False)
+    )
+    source = (
+        "KNOWN = []\n\n\ndef register(f):\n    KNOWN.append(f)\n{calls}    return f\n\n\n"
+        "@register\ndef home():\n    return 1\n"
+    )
+    ends = ("app.py::register", "app.py::home")
+    tree, seed = _index(tmp_path, {"app.py": source.format(calls="")})
+    for count in (1, 2):
+        before = copy.deepcopy(seed)
+        _write(tree, {"app.py": source.format(calls="    home()\n" * count)})
+        patched = _patch(tree, seed)
+        assert patched.patch_plan.eligible and not patched.patch_plan.refresh
+        assert patched.graph().edges[ends]["call_lines"] == [6, 7][:count]
+        assert seed == before
+        seed = _seed(patched)
+
+
+def test_a_registrar_that_gains_or_loses_a_use_of_what_it_registers(tmp_path: Path) -> None:
+    """The pair has one edge: the call or mention while there is one, else the registration."""
+    source = (
+        "KNOWN = []\n\n\ndef register(f):\n    KNOWN.append(f)\n{body}    return f\n\n\n"
+        "@register\ndef home():\n    return 1\n"
+    )
+    call = "    home()\n"
+    mention = "    KNOWN.append(home)\n"
+    # Gained, a second line, one moved down, one gone, all gone; then only a mention.
+    bodies = (call, call * 2, "    f = f\n" + call * 2, call, "", mention, "")
+    tree, seed = _index(tmp_path, {"app.py": source.format(body="")})
+    for step, body in enumerate(bodies):
+        _write(tree, {"app.py": source.format(body=body)})
+        patched = _patch(tree, seed)
+        assert patched.patch_plan.eligible
+        _assert_equals_full(tree, patched, tmp_path / str(step))
+        seed = _seed(patched)
+
+
+def test_a_registrar_whose_receiver_changes_type(tmp_path: Path) -> None:
+    """The name called stays, and only one of the two types has the registered method."""
+    source = (
+        "KNOWN = []\n\n\ndef register(f):\n    KNOWN.append(f)\n    obj: {kind} = f\n    obj.home()\n"
+        "    return f\n\n\nclass A:\n    @register\n    def home(self):\n        return 1\n\n\n"
+        "class B:\n    def home(self):\n        return 2\n"
+    )
+    tree, seed = _index(tmp_path, {"app.py": source.format(kind="B")})
+    for step, kind in enumerate("AB"):
+        _write(tree, {"app.py": source.format(kind=kind)})
+        patched = _patch(tree, seed)
+        assert patched.patch_plan.eligible
+        _assert_equals_full(tree, patched, tmp_path / str(step))
+        seed = _seed(patched)
+
+
 def test_unlinked_nodes_a_full_build_keeps_survive_a_patch(tmp_path: Path) -> None:
     """The TypeScript warmup adds an ``.mdx`` file's packages as nodes no edge reaches."""
     files = {**_TS, "docs/intro.mdx": "import Tabs from '@theme/Tabs'\n\n# Intro\n"}
@@ -656,18 +718,29 @@ def test_scripts_a_refreshing_patch_reaches_are_re_resolved(tmp_path: Path, edit
 
 
 @pytest.mark.parametrize(
-    ("edit", "reason"),
+    "edit",
     [
         pytest.param(
-            _sh("scripts/lib.sh", "helper() {", "farewell() {\n  echo bye\n}\nhelper() {"),
-            "scripts/lib.sh: its dependency surface changed",
-            id="sh-function-added",
+            _sh("scripts/lib.sh", "helper() {", "farewell() {\n  echo bye\n}\nhelper() {"), id="sh-function-added"
         ),
-        pytest.param(
-            _sh("scripts/run.sh", "source ./lib.sh", "source ./other.sh"),
-            "scripts/run.sh: its dependency surface changed",
-            id="sh-source-changed",
-        ),
+        pytest.param(_sh("scripts/run.sh", "source ./lib.sh", "source ./other.sh"), id="sh-source-changed"),
+        pytest.param(_edit(scripts__new_DOT_sh="#!/bin/sh\ngreet\n"), id="sh-added"),
+        pytest.param(_edit(scripts__solo_DOT_sh=None), id="sh-removed"),
+    ],
+)
+def test_shell_surface_changes_patch(tmp_path: Path, edit: Any) -> None:
+    tree, seed = _index(tmp_path, _SH)
+    edit(tree)
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    _assert_equals_full(tree, patched, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
         pytest.param(
             _sh("docker/Dockerfile", "FROM python:3.12-slim", "FROM python:3.13-slim"),
             "docker/Dockerfile: its dependency surface changed",
@@ -678,11 +751,9 @@ def test_scripts_a_refreshing_patch_reaches_are_re_resolved(tmp_path: Path, edit
             "docker/Dockerfile: its dependency surface changed",
             id="dockerfile-expose",
         ),
-        pytest.param(_edit(scripts__new_DOT_sh="#!/bin/sh\ngreet\n"), "scripts/new.sh: file added", id="sh-added"),
-        pytest.param(_edit(scripts__solo_DOT_sh=None), "scripts/solo.sh: file removed", id="sh-removed"),
     ],
 )
-def test_shell_and_dockerfile_surface_changes_fall_back(tmp_path: Path, edit: Any, reason: str) -> None:
+def test_dockerfile_surface_changes_fall_back(tmp_path: Path, edit: Any, reason: str) -> None:
     tree, seed = _index(tmp_path, _SH)
     edit(tree)
 
@@ -837,7 +908,10 @@ def test_the_limit_in_a_mixed_repository_follows_the_files_to_redo(
 
     assert not wrong, "\n".join(wrong)
     assert plan.eligible is patched, plan.reason
-    assert (len(plan.scope) if patched else plan.reason) == (13 if patched else "the edit reaches 13 of 39 files")
+    if patched:
+        assert len(plan.scope) == 13
+    else:
+        assert plan.reason == "the edit reaches 13 of 39 files, widest: declared name, 12"
 
 
 def test_a_refused_edit_names_the_word_that_widened_it_most(tmp_path: Path) -> None:
@@ -854,8 +928,33 @@ def test_a_refused_edit_names_the_word_that_widened_it_most(tmp_path: Path) -> N
     decision = _graph_update_decision(enabled=True, seed_edges=seed, patch_plan=plan)
 
     assert plan.reason.startswith("the edit reaches ")
-    assert "clean" not in decision["reason"]
+    assert decision["reason"].endswith(", widest: spelled names, 50")
     assert decision["widest_name"] == "clean"
+
+
+def test_a_refused_edit_says_which_kind_of_read_widened_it() -> None:
+    """The kind and the count: the names and paths stay out of a reason that is stored."""
+    from repowise.core.ingestion.type_engine.stored_reads import pack_rows
+    from repowise.core.pipeline.incremental.affected import _widest_kind
+
+    secret = ("type", "SecretPlan")
+    rows = {f"src/f{i}.ts": [secret, ("callable", "run")] if i < 5 else [secret] for i in range(9)}
+    scope = {f"src/f{i}.ts" for i in range(8)}
+
+    said = _widest_kind(
+        {"importers": {"src/f1.ts", "src/f2.ts"}}, pack_rows(rows), {secret, ("callable", "run")}, scope
+    )
+
+    assert said == ", widest: type name, 8"
+    assert _widest_kind({"importers": {"src/f1.ts"}}, None, {secret}, scope) == ", widest: importers, 1"
+    # Two types, each read by other files, count together.
+    rows = {f"src/f{i}.ts": [secret if i < 5 else ("type", "OtherPlan")] for i in range(8)}
+    kinds = {"importers": {f"src/f{i}.ts" for i in range(6)}}
+    assert _widest_kind(kinds, pack_rows(rows), {secret, ("type", "OtherPlan")}, scope) == ", widest: type name, 8"
+    # A tie goes by alphabet, whatever order the kinds come in.
+    for kinds in (["spelled names", "importers"], ["importers", "spelled names"]):
+        tied = {kind: {"src/f1.ts"} for kind in kinds}
+        assert _widest_kind(tied, None, (), scope) == ", widest: importers, 1"
 
 
 def test_a_planner_failure_falls_back_to_the_full_build(

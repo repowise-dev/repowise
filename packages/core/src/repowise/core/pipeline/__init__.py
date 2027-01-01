@@ -19,7 +19,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-from .phase_timing import PhaseTimingRecorder, PhaseTimings, timed
+from .phase_timing import PhaseTimingRecorder, PhaseTimings, stamp_timings, timed
 
 #: Lazily exported name -> (submodule, attribute in it).
 _LAZY = {
@@ -64,6 +64,7 @@ __all__ = [
     "reparse_repo",
     "run_generation",
     "run_pipeline",
+    "stamp_timings",
     "sweep_stale_generated_pages",
     "timed",
     "tombstone_absent_file_pages",

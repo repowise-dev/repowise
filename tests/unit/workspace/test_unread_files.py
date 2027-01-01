@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gc
 import sys
+import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -545,3 +547,37 @@ def test_the_warning_says_what_is_missing_and_why(
         f"{version}, which runs repowise, cannot parse them: newer.py",
         "Some database queries in 1 file(s) may be missing, because reading them failed: bad.py",
     ]
+
+
+@pytest.mark.parametrize("chained", [False, True])
+def test_a_read_that_starts_again_frees_the_trees_of_the_one_that_failed(chained: bool) -> None:
+    class Tree:
+        def __init__(self) -> None:
+            self.parent = self  # a cycle, as a module and its functions are
+
+    def raise_from(held: Tree) -> None:
+        try:
+            raise KeyError(held.parent is held)
+        except KeyError as exc:
+            raise ValueError from exc
+
+    unread = UnreadFiles({"app/a.py"})
+    trees: list[weakref.ref[Tree]] = []
+    collecting: list[bool] = []
+
+    def read() -> None:
+        collecting.append(gc.isenabled())
+        gc.collect()
+        assert all(tree() is None for tree in trees)
+        tree = Tree()
+        trees.append(weakref.ref(tree))
+        if "app/a.py" not in unread:
+            with unread.reading("app/a.py"):
+                if chained:
+                    raise_from(tree)
+                raise ValueError(tree.parent is tree)
+
+    unread.read(read)
+    assert len(trees) == 2
+    assert collecting == [False, True]
+    assert gc.isenabled()

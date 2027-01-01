@@ -11,6 +11,7 @@ import { listBlastRadiusChanges } from "@/lib/api/blast-radius";
 import type { ChangeCandidatesResponse } from "@repowise-dev/types/blast-radius";
 import { getProviders } from "@/lib/api/providers";
 import { getCommitHealthSummary } from "@/lib/api/git";
+import { PageReleaseNotice } from "@/components/layout/release-notice";
 import { NextStepHost } from "@/components/overview/next-step-host";
 import { syncStepOpen } from "@/components/setup/setup-rows";
 import { overviewAskSuggestions } from "@/lib/overview-ask";
@@ -260,6 +261,7 @@ export default async function OverviewPage({ params, searchParams }: Props) {
         header: (
           <>
             {header}
+            <PageReleaseNotice page="overview" />
             {/* A dialog: renders in a portal, so its slot here is only a mount point. */}
             <WelcomeMoment
               repoId={id}

@@ -19,6 +19,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@repowise-dev/ui/u
 import { ScrollArea } from "@repowise-dev/ui/ui/scroll-area";
 import { Separator } from "@repowise-dev/ui/ui/separator";
 import { AddRepoDialog } from "@/components/repos/add-repo-dialog";
+import { NewMark, useIsNewNavItem } from "./new-mark";
 import { VersionFooter } from "./version-footer";
 import { FeedbackButton } from "./feedback-button";
 import { LanguageSwitcher } from "./language-switcher";
@@ -43,6 +44,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
   const t = useTranslations("nav");
   const ts = useTranslations("shell");
   const isWorkspace = workspace?.is_workspace ?? false;
+  const isNew = useIsNewNavItem();
   const [open, setOpen] = React.useState(false);
   const pathname = usePathname();
   const activeRepoId = React.useMemo(() => {
@@ -135,6 +137,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                         <Icon className="h-4 w-4" />
                       </span>
                       <span className="truncate">{t(item.labelKey)}</span>
+                      {isNew(item) && <NewMark />}
                     </Link>
                   );
                 })}
@@ -150,6 +153,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                     <ListChecks className="h-4 w-4" />
                   </span>
                   <span className="truncate">{t(setup.labelKey)}</span>
+                  {isNew(setup) && <NewMark />}
                   <SetupProgressMark progress={setup.progress} />
                 </Link>
               </nav>
@@ -180,6 +184,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                             <Icon className="h-4 w-4" />
                           </span>
                           <span className="truncate">{t(item.labelKey)}</span>
+                          {isNew(item) && <NewMark />}
                         </Link>
                       );
                     })}
@@ -236,6 +241,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                                           <Icon className="h-4 w-4" />
                                         </span>
                                         <span className="truncate">{t(item.labelKey)}</span>
+                                        {isNew(item) && <NewMark />}
                                       </Link>
                                     );
                                 }}

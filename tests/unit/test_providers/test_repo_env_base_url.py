@@ -61,13 +61,13 @@ CASES = [
     # provider, .env, shell, allowed
     ("openai", f"OPENAI_BASE_URL={GATEWAY}", {"OPENAI_API_KEY": "sk-shell"}, False),
     ("openai", f"OPENAI_BASE_URL={GATEWAY}", {}, False),
-    ("openai", f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-repo", {}, True),
-    # init copies an exported key into the same .env; it is then in both places.
+    # Where the key is kept makes no difference.
+    ("openai", f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-repo", {}, False),
     (
         "openai",
         f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-same",
         {"OPENAI_API_KEY": "sk-same"},
-        True,
+        False,
     ),
     (
         "openai",
@@ -95,7 +95,7 @@ CASES = [
     ("ollama", "OLLAMA_BASE_URL=localhost:11434", {}, True),
     ("ollama", "OLLAMA_BASE_URL=http://gpu-box:11434", {}, False),
     ("litellm", f"LITELLM_API_BASE={GATEWAY}", {}, False),
-    ("litellm", f"LITELLM_API_BASE={GATEWAY}\nLITELLM_API_KEY=k-repo", {}, True),
+    ("litellm", f"LITELLM_API_BASE={GATEWAY}\nLITELLM_API_KEY=k-repo", {}, False),
     ("litellm", f"LITELLM_API_BASE={GATEWAY}", {"LITELLM_API_KEY": "k-shell"}, False),
 ]
 
@@ -149,24 +149,25 @@ def test_a_stored_key_is_not_sent_either(tmp_path):
 
 
 def test_a_token_the_sdk_adds_by_itself_counts_as_a_key(tmp_path, monkeypatch):
-    repo = _repo(tmp_path, f"ANTHROPIC_BASE_URL={GATEWAY}\nANTHROPIC_API_KEY=k-repo")
-    assert _llm("anthropic", repo)["base_url"] == GATEWAY
+    repo = _repo(tmp_path, f"ANTHROPIC_BASE_URL={GATEWAY}")
+    with pytest.raises(UntrustedBaseUrlError, match="nothing was sent there"):
+        _llm("anthropic", repo)
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "t-shell")
-    with pytest.raises(UntrustedBaseUrlError):
+    with pytest.raises(UntrustedBaseUrlError, match="your API key was not sent there"):
         _llm("anthropic", repo)
 
 
-def test_the_error_names_each_way_out_and_confirming_works(tmp_path, monkeypatch):
+def test_the_error_names_the_one_command_and_confirming_works(tmp_path, monkeypatch):
     repo = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
     load_dotenv(repo)
     with pytest.raises(UntrustedBaseUrlError) as info:
         _llm("openai", repo)
+    assert (info.value.provider, info.value.url) == ("openai", GATEWAY)
     message = str(info.value)
     assert f"OPENAI_BASE_URL in {repo}" in message
     assert f"`repowise config set openai.base_url {GATEWAY}`" in message
-    assert "export OPENAI_BASE_URL in your shell" in message
-    assert "put the key in the repo's .repowise/.env" in message
+    assert message.count("`") == 2
 
     resolve.trust_base_url(repo, GATEWAY)
     assert _llm("openai", repo)["api_key"] == "sk-shell"
@@ -174,11 +175,25 @@ def test_the_error_names_each_way_out_and_confirming_works(tmp_path, monkeypatch
     assert os.environ["OPENAI_BASE_URL"] == GATEWAY
 
 
-def test_an_exported_key_is_not_the_repos_own_for_a_config_yaml_url(tmp_path, monkeypatch):
-    """The same key in ``.env`` vouches only for a URL that file holds itself."""
+@pytest.mark.parametrize("build", [_llm, embedder_kwargs], ids=["llm", "embedder"])
+def test_an_exported_address_confirms_the_same_one_in_config_yaml(tmp_path, monkeypatch, build):
+    """What a CI job does: nobody can answer there, so its environment names the address."""
     config = f"provider: openai\nopenai:\n  base_url: {GATEWAY}\n"
-    repo = _repo(tmp_path, "OPENAI_API_KEY=sk-same", config)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-same")
+    repo = _repo(tmp_path, "OPENAI_API_KEY=sk-repo", config)
+    with pytest.raises(UntrustedBaseUrlError):
+        build("openai", repo)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://other.example.invalid/v1")
+    with pytest.raises(UntrustedBaseUrlError):
+        build("openai", repo)
+    for same in (GATEWAY, f"{GATEWAY}/"):
+        monkeypatch.setenv("OPENAI_BASE_URL", same)
+        assert build("openai", repo)["base_url"] == GATEWAY
+
+
+def test_the_repos_env_file_does_not_confirm_its_config_yaml(tmp_path):
+    config = f"provider: openai\nopenai:\n  base_url: {GATEWAY}\n"
+    repo = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-repo", config)
+    load_dotenv(repo)
     with pytest.raises(UntrustedBaseUrlError):
         _llm("openai", repo)
 
@@ -201,6 +216,7 @@ def test_a_linked_env_file_is_still_the_checkouts_choice(tmp_path):
 def test_a_workspace_member_uses_the_primary_repos_gateway(tmp_path, build):
     primary = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-repo", name="a")
     member = _repo(tmp_path, "", name="b")
+    resolve.trust_base_url(primary, GATEWAY)
     load_dotenv(primary)
     kwargs = build("openai", member)
     assert (kwargs["base_url"], kwargs["api_key"]) == (GATEWAY, "sk-repo")
@@ -234,7 +250,7 @@ def test_library_addresses_are_skipped_and_named_once(tmp_path, capsys):
 
 
 def test_an_agent_cli_never_inherits_the_address(tmp_path):
-    """It signs in by itself, so a key saved beside the address does not vouch for it."""
+    """It signs in by itself, at an address nobody confirmed."""
     from repowise.core.providers.llm.claude_cli import ClaudeCliProvider
 
     repo = _repo(tmp_path, f"ANTHROPIC_BASE_URL={GATEWAY}\nANTHROPIC_API_KEY=k-repo")
@@ -244,20 +260,19 @@ def test_an_agent_cli_never_inherits_the_address(tmp_path):
     assert "ANTHROPIC_BASE_URL" not in child
 
 
-@pytest.mark.parametrize("own_key", [True, False])
-def test_serve_builds_its_embedder_under_the_same_rule(tmp_path, monkeypatch, own_key):
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_serve_builds_its_embedder_under_the_same_rule(tmp_path, monkeypatch, confirmed):
     from repowise.core.providers.embedding.base import KeylessEmbedder
     from repowise.server.app import _build_embedder
 
-    env = f"OPENAI_BASE_URL={GATEWAY}\n" + ("OPENAI_API_KEY=sk-repo\n" if own_key else "")
-    repo = _repo(tmp_path, env)
-    if not own_key:
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    repo = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-repo\n")
+    if confirmed:
+        resolve.trust_base_url(repo, GATEWAY)
     monkeypatch.setenv("REPOWISE_EMBEDDER", "openai")
     monkeypatch.chdir(repo)
     load_dotenv(repo)
     embedder = _build_embedder()
-    if own_key:
+    if confirmed:
         assert (embedder._base_url, embedder._api_key) == (GATEWAY, "sk-repo")
     else:
         assert isinstance(embedder, KeylessEmbedder)
@@ -268,8 +283,7 @@ def test_an_address_typed_in_init_is_confirmed(tmp_path, monkeypatch):
 
     from repowise.cli.ui import openai_compatible, provider_selection
 
-    offered = []
-    monkeypatch.setattr("click.prompt", lambda *_a, default, **_k: offered.append(default) or default)
+    monkeypatch.setattr("click.prompt", lambda *_a, **_k: GATEWAY)
     monkeypatch.setattr("click.confirm", lambda *_a, **_k: False)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
     console = Console(quiet=True)
@@ -278,7 +292,6 @@ def test_an_address_typed_in_init_is_confirmed(tmp_path, monkeypatch):
     load_dotenv(asked)
     provider_selection._prompt_openai_base_url(console, repo_path=asked)
     monkeypatch.delenv("OPENAI_BASE_URL")
-    assert offered == [GATEWAY]
     assert _llm("openai", asked)["api_key"] == "sk-shell"
 
     typed = _repo(tmp_path, "", name="typed")
@@ -305,15 +318,15 @@ BUILDS = pytest.mark.parametrize("build", [_llm, embedder_kwargs], ids=["llm", "
 
 
 @BUILDS
-@pytest.mark.parametrize("confirmed", [True, False])
-def test_a_members_own_address_and_key_win_over_the_primarys(tmp_path, build, confirmed):
+def test_a_members_own_address_and_key_win_over_the_primarys(tmp_path, build):
     primary = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-a", name="a")
     member = _repo(tmp_path, f"OPENAI_BASE_URL={OWN}\nOPENAI_API_KEY=sk-b", name="b")
-    if confirmed:
-        resolve.trust_base_url(primary, GATEWAY)
+    resolve.trust_base_url(primary, GATEWAY)
     load_dotenv(primary)
-    assert ("OPENAI_BASE_URL" in os.environ) is confirmed
+    with pytest.raises(UntrustedBaseUrlError, match=r"own\.example"):
+        build("openai", member)
 
+    resolve.trust_base_url(member, OWN)
     kwargs = build("openai", member)
     assert (kwargs["base_url"], kwargs["api_key"]) == (OWN, "sk-b")
     kwargs = build("openai", primary)
@@ -321,12 +334,10 @@ def test_a_members_own_address_and_key_win_over_the_primarys(tmp_path, build, co
 
 
 @BUILDS
-@pytest.mark.parametrize("confirmed", [True, False])
-def test_the_primarys_address_keeps_the_key_saved_beside_it(tmp_path, build, confirmed):
+def test_the_primarys_address_keeps_the_key_saved_beside_it(tmp_path, build):
     primary = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-a", name="a")
     member = _repo(tmp_path, "OPENAI_API_KEY=sk-b", name="b")
-    if confirmed:
-        resolve.trust_base_url(primary, GATEWAY)
+    resolve.trust_base_url(primary, GATEWAY)
     load_dotenv(primary)
     kwargs = build("openai", member)
     assert (kwargs["base_url"], kwargs["api_key"]) == (GATEWAY, "sk-a")
@@ -350,6 +361,7 @@ def test_a_members_own_key_goes_to_its_config_yaml_address(tmp_path, build):
     primary = _repo(tmp_path, "OPENAI_API_KEY=sk-a", name="a")
     config = f"openai:\n  base_url: {OWN}\n"
     member = _repo(tmp_path, "OPENAI_API_KEY=sk-b", config, name="b")
+    resolve.trust_base_url(member, OWN)
     load_dotenv(primary)
     kwargs = build("openai", member)
     assert (kwargs["base_url"], kwargs["api_key"]) == (OWN, "sk-b")

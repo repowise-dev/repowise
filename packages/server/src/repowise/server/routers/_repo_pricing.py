@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from repowise.core.redaction import redact_secrets
+
 
 def resolve_provider(
     repo_path: str, provider: str | None = None, *, repo_id: str | None = None
@@ -35,7 +37,7 @@ def resolve_provider(
         provider_name = getattr(llm_client, "provider_name", None)
         model_name = getattr(llm_client, "model_name", None)
     except Exception as exc:
-        provider_error = str(exc)
+        provider_error = redact_secrets(str(exc))
     return llm_client, provider_name, model_name, provider_error
 
 
@@ -68,7 +70,7 @@ async def probe_provider(repo_path: str, repo_id: str | None = None) -> dict[str
             await llm_client.generate("You are a test.", "Reply with OK.", max_tokens=50)
             provider_ok = True
         except Exception as exc:
-            provider_error = str(exc)
+            provider_error = redact_secrets(str(exc))
     return {
         "ok": provider_ok,
         "configured": llm_client is not None or _provider_configured(repo_path, repo_id),

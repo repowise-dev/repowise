@@ -15,6 +15,11 @@ from repowise.core.blas_threads import limit_blas_threads
 limit_blas_threads()
 
 # ruff: noqa: E402 — the BLAS pin above is only effective before these run.
+from repowise.core.programs import look_outside_the_working_folder
+
+# Also for a server that uvicorn starts, which imports no CLI.
+look_outside_the_working_folder()
+
 import logging
 import os
 from collections.abc import AsyncGenerator

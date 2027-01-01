@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from .risk_factors import RISK_CAP_CONFIDENCE, SAFE_CONFIDENCE_THRESHOLD
+from .risk_factors import DOUBT_CONFIDENCE, LIST_FLOOR, SAFE_CONFIDENCE_THRESHOLD, Doubt
+
+# Evidence line for a finding whose ``lines`` is ``None``: the count is
+# omitted rather than estimated.
+_LINES_UNKNOWN = "Line count unavailable: source was not read"
 
 
 class DeadCodeKind(StrEnum):
@@ -31,6 +35,8 @@ class DeadCodeFindingData:
     # Physical lines the finding covers; ``None`` when it could not be
     # counted (the evidence says why) — never an estimate.
     lines: int | None
+    # The first line says why it was flagged, each later one what speaks against it.
+    # ``deletion_gate.deletion_verdict`` reads an export's and a file's that way.
     evidence: list[str]
     safe_to_delete: bool
     primary_owner: str | None
@@ -47,9 +53,21 @@ class DeadCodeFindingData:
     # no line of it is deletable. Capped below the stored floor, so only a live
     # run (the CLI below ``--min-confidence 0.4``) ever shows one.
     export_only: bool = False
-    # A value export initialized by a call (``x = register(...)``): deleting
+    # An export whose declaration runs a call (``x = register(...)``): deleting
     # it also deletes what the call did at import time. See :mod:`load_time_calls`.
     runs_at_load: bool = False
+
+    def doubt(self, doubt: Doubt, line: str | None = None) -> None:
+        """Record what speaks against this finding: the lowest doubt sets the
+        confidence, any doubt clears ``safe_to_delete``, and *line* says why.
+
+        Doubts may come in any order. *line* is None only for a doubt whose
+        pass words it elsewhere (the reason, the first evidence line).
+        """
+        self.confidence = min(self.confidence, DOUBT_CONFIDENCE[doubt])
+        self.safe_to_delete = False
+        if line is not None:
+            self.evidence.append(line)
 
     @property
     def is_spanned_symbol(self) -> bool:
@@ -87,12 +105,10 @@ class DeadCodeReport:
     #: without changing what the buckets mean or what the report returns.
     hidden_below_threshold: int = 0
     #: The file paths this report is allowed to speak for, or ``None`` for
-    #: "all of them". Confidence is scored from per-file git metadata, and a
-    #: file with no metadata is indistinguishable from one with no commits —
-    #: it is scored on a guess, however active it is. The
-    #: incremental path can only obtain metadata for some files, so it sets
-    #: this to the set it actually has, and persistence leaves every other
-    #: file's stored verdict alone rather than overwriting it with a guess.
+    #: "all of them". A row carries its file's owner and commit dates. An
+    #: update that could not read the stored ones knows them for some files
+    #: only, so it sets this to those, and persistence leaves every other
+    #: file's stored row alone rather than blanking them.
     #: A full run has metadata for everything and leaves this ``None``.
     authoritative_paths: frozenset[str] | None = None
 
@@ -102,7 +118,7 @@ class DeadCodeReport:
     ) -> DeadCodeReport:
         """The report over *findings*, already cut at the confidence floor."""
         high = sum(1 for f in findings if f.confidence >= SAFE_CONFIDENCE_THRESHOLD)
-        low = sum(1 for f in findings if f.confidence < RISK_CAP_CONFIDENCE)
+        low = sum(1 for f in findings if f.confidence < LIST_FLOOR)
         return cls(
             repo_id="",
             analyzed_at=datetime.now(UTC),

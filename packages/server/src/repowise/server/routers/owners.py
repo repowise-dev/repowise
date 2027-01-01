@@ -7,12 +7,14 @@ existing GitMetadata + DeadCodeFinding rows; no ingestion changes.
 
 from __future__ import annotations
 
+from collections import Counter
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.server.deps import get_db_session, verify_api_key
+from repowise.core.author_identity import same_person_on_screen
+from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
 from repowise.server.schemas import (
     KnowledgeMatrixResponse,
     OwnerAliases,
@@ -107,7 +109,11 @@ def _to_profile(acc: _OwnerAccumulator, module_totals: dict[str, int]) -> OwnerP
 
     co_authors: list[OwnerCoAuthor] = []
     total_touched = max(len(acc.files_touched), 1)
-    for other_key, shared in acc.coauthor_shared.most_common(25):
+    # The subject's own other addresses are not somebody else.
+    others = [(acc.name, acc.email), *acc.coauthor_meta.values()]
+    own = {list(acc.coauthor_meta)[i - 1] for i in same_person_on_screen(others)[0][1:]}
+    shared_with = Counter({k: n for k, n in acc.coauthor_shared.items() if k not in own})
+    for other_key, shared in shared_with.most_common(25):
         name, email = acc.coauthor_meta.get(other_key, (other_key, None))
         co_authors.append(
             OwnerCoAuthor(
@@ -140,7 +146,7 @@ def _to_profile(acc: _OwnerAccumulator, module_totals: dict[str, int]) -> OwnerP
         top_files=top_files,
         files_touched_total=len(acc.files_touched),
         co_authors=co_authors,
-        co_authors_total=len(acc.coauthor_shared),
+        co_authors_total=len(shared_with),
         commit_categories=dict(acc.commit_categories),
     )
 
@@ -153,6 +159,7 @@ def _to_profile(acc: _OwnerAccumulator, module_totals: dict[str, int]) -> OwnerP
 @router.get("/{repo_id}/owners", response_model=Paginated[OwnerListEntry])
 async def list_owners(
     repo_id: str,
+    request: Request,
     q: str = Query("", description="Substring filter on name or email"),
     sort: str = Query(
         "files_owned",
@@ -167,7 +174,9 @@ async def list_owners(
 ) -> Paginated[OwnerListEntry]:
     """Directory of contributors with rollup stats — engineering-leader view."""
 
-    accs, module_totals = await aggregate_owners(session, repo_id)
+    accs, module_totals = await aggregate_owners(
+        session, repo_id, cross_repo_cut_inputs(request, repo_id)
+    )
     entries = [
         _to_list_entry(a, module_totals)
         for a in accs.values()
@@ -205,19 +214,21 @@ async def list_owners(
 @router.get("/{repo_id}/owners/summary", response_model=OwnersSummaryResponse)
 async def get_owners_summary(
     repo_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Truck factor, single-owner files, silos, concentration and activity, people only."""
-    return await owner_summary(session, repo_id)
+    return await owner_summary(session, repo_id, cross_repo_cut_inputs(request, repo_id))
 
 
 @router.get("/{repo_id}/owners/knowledge-matrix", response_model=KnowledgeMatrixResponse)
 async def get_knowledge_matrix(
     repo_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Every code file's top authors and risk facts, for client-side off-boarding."""
-    return await knowledge_matrix(session, repo_id)
+    return await knowledge_matrix(session, repo_id, cross_repo_cut_inputs(request, repo_id))
 
 
 @router.get(
@@ -227,6 +238,7 @@ async def get_knowledge_matrix(
 async def get_owner(
     repo_id: str,
     owner_key: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> OwnerProfileResponse:
     """Full profile for one contributor.
@@ -237,7 +249,9 @@ async def get_owner(
     """
 
     key = unquote(owner_key).strip().lower() if "@" in owner_key else unquote(owner_key)
-    accs, module_totals = await aggregate_owners(session, repo_id)
+    accs, module_totals = await aggregate_owners(
+        session, repo_id, cross_repo_cut_inputs(request, repo_id)
+    )
     acc = accs.get(key)
     if acc is None:
         # Last-ditch fallback: case-insensitive lookup by name.

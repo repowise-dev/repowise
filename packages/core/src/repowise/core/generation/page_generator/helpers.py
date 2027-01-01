@@ -15,7 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
+from repowise.core.analysis.dead_code.deletion_gate import is_safe
+from repowise.core.analysis.dead_code.serving import split_listed
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.analysis.finding_registry import excluded_types, gate_for
 from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
@@ -221,8 +222,8 @@ def _select_clone_representatives(
     pagerank: dict[str, float],
     *,
     min_cluster_size: int = 3,
-) -> set[str]:
-    """Return paths of files to *drop* because they are near-clones.
+) -> dict[str, str]:
+    """Return the files to *drop* as near-clones, each with the file kept for it.
 
     Groups files by (parent_directory, signature shape), where the shape is the
     sorted tuple of ``(symbol_kind, symbol_name)`` pairs from the parser. When
@@ -240,7 +241,7 @@ def _select_clone_representatives(
         shape = tuple(sorted((str(s.kind), s.name) for s in p.symbols))
         clusters[(parent, shape)].append(p)
 
-    drop: set[str] = set()
+    drop: dict[str, str] = {}
     for members in clusters.values():
         if len(members) < min_cluster_size:
             continue
@@ -249,15 +250,15 @@ def _select_clone_representatives(
         # runs, and with it which file gets a page at all.
         members.sort(key=lambda p: (-pagerank.get(p.file_info.path, 0.0), p.file_info.path))
         for loser in members[1:]:
-            drop.add(loser.file_info.path)
+            drop[loser.file_info.path] = members[0].file_info.path
     return drop
 
 
 def build_dead_code_map(dead_code_report: Any | None) -> dict[str, list[dict]]:
     """Index dead-code findings by file path for per-page lookup.
 
-    Kinds the finding-type registry withholds, and findings on a language it
-    gates for dead code, never reach a page prompt.
+    The default list only: kinds the finding-type registry withholds, findings on
+    a language it gates for dead code and those that need a look reach no page.
 
     Ceiling: the analyzer's own values, without the workspace's cross-repo cut;
     pages are generated per repository, before the workspace pass writes it.
@@ -265,7 +266,7 @@ def build_dead_code_map(dead_code_report: Any | None) -> dict[str, list[dict]]:
     dead_code_by_file: dict[str, list[dict]] = {}
     withheld = excluded_types()
     if dead_code_report is not None and getattr(dead_code_report, "findings", None):
-        for f in dead_code_report.findings:
+        for f in split_listed(dead_code_report.findings)[0]:
             if str(f.kind) in withheld or gate_for("dead_code", f.file_path, str(f.kind)):
                 continue
             dead_code_by_file.setdefault(f.file_path, []).append(
@@ -275,9 +276,7 @@ def build_dead_code_map(dead_code_report: Any | None) -> dict[str, list[dict]]:
                     "kind": str(f.kind),
                     "reason": f.reason,
                     "confidence": f.confidence,
-                    "safe_to_delete": effective_safe_to_delete(
-                        f.confidence, f.file_path, f.safe_to_delete, str(f.kind)
-                    ),
+                    "safe_to_delete": is_safe(f),
                 }
             )
     return dead_code_by_file

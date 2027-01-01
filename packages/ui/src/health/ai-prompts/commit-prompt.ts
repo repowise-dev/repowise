@@ -1,3 +1,4 @@
+import { ordinal } from "../../lib/format";
 import {
   bulletList,
   closingSections,
@@ -54,7 +55,7 @@ function commitFacts(c: CommitPromptInput, short: string): string {
     c.author_name ? `Author: ${c.author_name}` : null,
     c.is_fix ? "Tagged as a bug-fix commit." : null,
     c.review_priority ? `Size and spread (repo-relative, diff size, not a bug predictor): **${c.review_priority}**` : null,
-    c.risk_percentile != null ? `Diff-shape percentile in this repo: ${Math.round(c.risk_percentile)}th` : null,
+    c.risk_percentile != null ? `Diff-shape percentile in this repo: ${ordinal(Math.round(c.risk_percentile))}` : null,
     c.change_risk_score != null ? `Supporting diff-size score: ${c.change_risk_score.toFixed(1)}/10 (calibrated per commit)` : null,
     c.files_changed != null ? `Files changed: ${c.files_changed}` : null,
     c.lines_added != null || c.lines_deleted != null

@@ -19,8 +19,8 @@ from ...relate import FREE, SAME, Bindings
 from ...types import Type, agrees, erase, mentions, substitute
 from ...values import Deferred, Hit
 from .foreign import FOREIGN
-from .known import ARRAY, VOID, is_optional, stripped
-from .relations import SwiftRelations, starts_with_dot
+from .known import ARRAY, VOID, is_optional, is_unsure, stripped
+from .relations import BY_VALUE, SwiftRelations, starts_with_dot
 
 if TYPE_CHECKING:
     from .program import Program
@@ -61,6 +61,11 @@ class Fit:
     @property
     def member(self) -> MemberInfo:
         return self.hit.member
+
+    @property
+    def converted(self) -> int:
+        """How many arguments go only as another type, a ``CGFloat`` as a ``Double``."""
+        return sum(BY_VALUE <= score < FREE for score in self.scores)
 
 
 #: The parameter each argument of a call goes to.
@@ -226,7 +231,7 @@ class Chooser:
         parameters. None where an argument plainly does not go."""
         pairs = [*zip(args, asked, strict=True)]
         for arg, to in pairs:
-            if arg.type is not None and to is not None and self._never_goes(arg.type, to):
+            if arg.type is not None and to is not None and self._never_goes(arg, to):
                 return None
         for arg, to in pairs:
             if arg.open is None and not arg.functions:
@@ -261,9 +266,42 @@ class Chooser:
             return own
         return (*own, info.key)
 
-    def _never_goes(self, a: Any, p: Any) -> bool:
-        """Whether an *a* is plainly no *p*, asked before the type parameters are solved."""
-        return _is_plain(a) and _is_plain(p) and self._relate.converts(a, p) is None
+    def _never_goes(self, arg: Given, p: Any) -> bool:
+        """Whether *arg* is plainly no *p*, asked before the type parameters are solved."""
+        return _is_plain(arg.type) and _is_plain(p) and self._passes(arg, p) is None
+
+    def _passes(self, arg: Given, p: Type) -> int | None:
+        """How far *arg* is from a *p*. What goes by ``&`` is written back, so it is not
+        converted."""
+        if arg.mode == BY_REFERENCE:
+            return self._relate.converts(arg.type, p)
+        return self._relate.passes(arg.type, p)
+
+    def refuses(self, member: MemberInfo, args: Sequence[Given]) -> bool:
+        """Whether *member* certainly does not take one of *args*. What was read as an optional
+        or with type arguments may have been read wrong."""
+        placed = place(member.decl.params, args)
+        if placed is None:
+            return True
+        asked = self._index.signature(member).params
+        return any(self._is_refused(arg, stripped(asked[i])) for arg, i in zip(args, placed, strict=True))
+
+    def _is_refused(self, arg: Given, p: Type) -> bool:
+        if p is None or not _is_plain(p):
+            return False
+        if arg.open is not None:
+            return arg.open.expr[0] == "lambda" and self._index.function_type(p) is None
+        if not _is_certain(arg.type):
+            return False
+        score = self._passes(arg, p)
+        if score is None or arg.type[0] != "x":
+            return score is None
+        return self._is_type_of_ours(p)
+
+    def _is_type_of_ours(self, p: Type) -> bool:
+        """Whether no outside type goes as *p*. One may go as a protocol of ours."""
+        info = self._index.info(p)
+        return info is not None and not info.library and info.kind != "protocol"
 
     @staticmethod
     def _handed_over(params: Sequence[Param], placed: list[int], args: Sequence[Given]) -> bool:
@@ -328,7 +366,7 @@ class Chooser:
         for i, arg in enumerate(args):
             if arg.open is not None or arg.functions:
                 continue
-            score = self._relate.converts(arg.type, self._closed(asked[i], bound, owners))
+            score = self._passes(arg, self._closed(asked[i], bound, owners))
             if score is None:
                 return None
             scores[i] = score
@@ -445,7 +483,7 @@ class Chooser:
         """Those of *fits* no other one is better than."""
         if len(fits) < 2:
             return fits
-        fits = self._not_overridden(fits)
+        fits = self.not_overridden(fits)
         left = [f for f in fits if not any(o is not f and self._better(o, f, args) for o in fits)]
         left = left or fits
         if len(left) > 1:
@@ -453,7 +491,7 @@ class Chooser:
         return left
 
     @staticmethod
-    def _not_overridden(fits: list[Fit]) -> list[Fit]:
+    def not_overridden(fits: list[Fit]) -> list[Fit]:
         """*fits* without a member that a nearer one with the same parameters stands for."""
         kept: list[Fit] = []
         for fit in sorted(fits, key=lambda f: f.hit.depth):
@@ -517,7 +555,7 @@ class Chooser:
             return 0
         if arg.open is not None or arg.functions:
             return (a.scores[i] < b.scores[i]) - (a.scores[i] > b.scores[i])
-        if arg.type is None:
+        if arg.type is None or is_unsure(arg.type):
             return -1
         near, far = a.scores[i], b.scores[i]
         if SAME in (near, far) and near != far:
@@ -530,6 +568,15 @@ class Chooser:
 
 def _is_plain(t: Any) -> bool:
     return bool(t[0] == "c" and not t[2])
+
+
+def _is_certain(t: Any) -> bool:
+    """Whether *t* is a literal, or a type without type arguments."""
+    return t is not None and not is_unsure(t) and (t[0] in ("l", "x") or _is_plain(t))
+
+
+def unconverted(fits: Iterable[Fit]) -> list[Fit]:
+    return [fit for fit in fits if not fit.converted]
 
 
 def _is_foreign(fit: Fit) -> bool:
@@ -665,4 +712,4 @@ def _may_be_left_out(param: Param) -> bool:
     return param.default is not None or param.mode == VARIADIC
 
 
-__all__ = ["MANY", "VOID", "Chooser", "Fit", "Given", "Overloads", "is_optional", "place"]
+__all__ = ["MANY", "VOID", "Chooser", "Fit", "Given", "Overloads", "is_optional", "place", "unconverted"]

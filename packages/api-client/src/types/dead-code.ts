@@ -17,6 +17,8 @@ export interface DeadCodeFindingResponse {
   end_line: number | null;
   /** Effective deletion-readiness — re-derived from confidence + risk factors. */
   safe_to_delete: boolean;
+  /** Why it is for review and not safe to delete; null when it is safe. Absent from older hosts. */
+  review_reason?: string | null;
   /** Runtime-load risk factors that make this a review candidate, not a delete. */
   risk_factors: string[];
   /** Human-readable signals behind the finding (no-importers, age, risk). */
@@ -37,6 +39,8 @@ export interface DeadCodePatchRequest {
 
 export interface DeadCodeSummaryResponse {
   total_findings: number;
+  /** Stored findings the default list leaves out. Absent from older hosts. */
+  need_a_look?: number;
   confidence_summary: Record<string, number>;
   deletable_lines: number;
   /** Deletion-ready findings, the ones `deletable_lines` sums. */

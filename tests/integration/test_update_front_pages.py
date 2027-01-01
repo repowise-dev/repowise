@@ -116,6 +116,39 @@ def _file_pages(repo: Path) -> dict[str, tuple[str, str]]:
     return {page_id: (text, fresh) for page_id, text, fresh in rows}
 
 
+def _all_pages(repo: Path) -> dict[str, tuple[str, str]]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        rows = db.execute(
+            "SELECT id, content, freshness_status FROM wiki_pages"
+            " WHERE freshness_status != 'tombstone'"
+        ).fetchall()
+    return {page_id: (text, fresh) for page_id, text, fresh in rows}
+
+
+def test_a_full_update_writes_the_pages_of_a_fresh_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    updated, indexed = tmp_path / "a" / "shop", tmp_path / "b" / "shop"
+    updated.mkdir(parents=True)
+    _git(updated, "init", "-q")
+    _commit(updated, _BEFORE)
+    for n in range(6):  # no import links the two files that change together
+        _commit(
+            updated,
+            {
+                "api/prices.py": f"def prices():\n    return {n}\n",
+                "core/tax.py": f"def tax():\n    return {n}\n",
+            },
+        )
+    shutil.copytree(updated, indexed)
+    _init(updated, monkeypatch)
+    _run(updated, monkeypatch, "update", "--no-workspace", "--full")
+    _init(indexed, monkeypatch)
+
+    assert "## Changes together with" in _file_pages(indexed)["file_page:core/tax.py"][0]
+    assert _all_pages(updated) == _all_pages(indexed)
+
+
 def test_a_rename_leaves_no_fresh_page_naming_the_old_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -145,15 +178,15 @@ def test_pages_naming_a_gone_file_add_no_model_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The same rename on a wiki a model wrote, with and without the rule."""
-    marked, plain = tmp_path / "a" / "shop", tmp_path / "b" / "shop"
-    marked.mkdir(parents=True)
-    _git(marked, "init", "-q")
-    _commit(marked, _BEFORE)
+    repo, saved = tmp_path / "shop", tmp_path / "saved"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _commit(repo, _BEFORE)
     flags = "--no-workspace --provider mock --yes --no-editor-setup --embedder mock"
-    _run(marked, monkeypatch, "init", *flags.split())
-    _git(marked, "mv", "api/app.py", "api/items.py")
-    _git(marked, "commit", "-qm", "rename")
-    shutil.copytree(marked, plain)
+    _run(repo, monkeypatch, "init", *flags.split())
+    _git(repo, "mv", "api/app.py", "api/items.py")
+    _git(repo, "commit", "-qm", "rename")
+    shutil.copytree(repo, saved)
 
     prompts: list[str] = []
     generate = MockProvider.generate
@@ -164,15 +197,18 @@ def test_pages_naming_a_gone_file_add_no_model_call(
 
     monkeypatch.setattr(MockProvider, "generate", recorded)
 
-    def update(repo: Path) -> list[str]:
+    def update() -> list[str]:
         prompts.clear()
         _run(repo, monkeypatch, "update", "--no-workspace", "--provider", "mock")
         return sorted(prompts)
 
-    with_rule = update(marked)
-    monkeypatch.setattr(stale_targets, "stale_pages_naming_gone_files", lambda *_: None)
-    assert with_rule == update(plain)
-
-    text, fresh = _file_pages(marked)["file_page:core/db.py"]
+    with_rule = update()
+    text, fresh = _file_pages(repo)["file_page:core/db.py"]
     assert fresh == "fresh" and "api/items.py" in text and "api/app.py" not in text
-    assert "api/app.py" in _file_pages(plain)["file_page:core/db.py"][0]
+
+    # At the same path: a copy elsewhere is another repository, with no page yet.
+    repo.rename(tmp_path / "with_rule")
+    saved.rename(repo)
+    monkeypatch.setattr(stale_targets, "stale_pages_naming_gone_files", lambda *_: None)
+    assert with_rule == update()
+    assert "api/app.py" in _file_pages(repo)["file_page:core/db.py"][0]

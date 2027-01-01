@@ -17,13 +17,14 @@ import {
   isSingleOwner,
   mostNamed,
   personAt,
+  samePerson,
   type KnowledgeFileFacts,
   type KnowledgePerson,
 } from "./knowledge-files";
 
 export interface KnowledgeRiskFile extends KnowledgeFileFacts {
   holder: KnowledgePerson & { share: number };
-  /** The next author, if anyone else has committed. */
+  /** The next author who is another person, if anyone else has committed. */
   second: (KnowledgePerson & { share: number }) | null;
   /** Hotspot and weak health together. */
   both: boolean;
@@ -57,10 +58,11 @@ function riskFile(
   row: KnowledgeMatrixFile,
   keep: (facts: KnowledgeFileFacts) => boolean,
 ): KnowledgeRiskFile | null {
-  const [top, next] = row[7];
+  const [top] = row[7];
   if (!isSingleOwner(row[5]) || !top) return null;
   const facts = fileFacts(matrix, row);
   if (!keep(facts)) return null;
+  const next = row[7].find(([i]) => samePerson(matrix, i) !== samePerson(matrix, top[0]));
   return {
     ...facts,
     holder: { ...personAt(matrix, top[0]), share: top[1] },

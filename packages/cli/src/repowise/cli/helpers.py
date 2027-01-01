@@ -22,9 +22,6 @@ from repowise.cli._helpers.config import (
     _persist_provider_key as _persist_provider_key,
 )
 from repowise.cli._helpers.config import (
-    _trust_configured_base_url as _trust_configured_base_url,
-)
-from repowise.cli._helpers.config import (
     config_fingerprint as config_fingerprint,
 )
 from repowise.cli._helpers.config import (

@@ -94,6 +94,22 @@ def test_openai_without_key_degrades_and_names_remediation(monkeypatch):
     assert "OPENAI_API_KEY" in status["reason"]
 
 
+def test_an_unconfirmed_address_names_only_its_own_fix(monkeypatch, tmp_path):
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "embedder: openai\nopenai:\n  base_url: https://gateway.example.com/v1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
+    assert isinstance(_server._resolve_embedder(), MockEmbedder)
+
+    reason = _state._embedder_status["reason"]
+    assert "repowise config set openai.base_url https://gateway.example.com/v1" in reason
+    assert reason.endswith("Then restart the MCP server.")
+    assert "pip install" not in reason
+
+
 def test_openrouter_without_key_degrades(monkeypatch):
     """openrouter is NOT one of the old hardcoded branches — it must still degrade
     (and not be silently treated as mock). Proves all registry embedders work."""

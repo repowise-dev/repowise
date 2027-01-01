@@ -15,6 +15,7 @@ defers the whole walk; absent fields are treated as "no signal" downstream.
 from __future__ import annotations
 
 import heapq
+import json
 import math
 import subprocess
 import time
@@ -56,12 +57,27 @@ class CoChangeWalk:
     ``partner_count`` and ``partner_mass`` are measured over every qualifying
     partner before that truncation — the count for a human to read, the decayed
     mass for ranking, since only the mass can fall again.
+
+    ``ran`` is False when git could not be read or the tier leaves the walk out: a file
+    absent from the maps is then unknown, not a measured zero.
     """
 
     partners: dict[str, list[dict]] = field(default_factory=dict)
     entropy: dict[str, float] = field(default_factory=dict)
     partner_count: dict[str, int] = field(default_factory=dict)
     partner_mass: dict[str, float] = field(default_factory=dict)
+    ran: bool = False
+
+    def row_fields(self, path: str) -> dict[str, Any]:
+        """The ``git_metadata`` fields this walk measured for *path*; none if it did not run."""
+        if not self.ran:
+            return {}
+        return {
+            "co_change_partners_json": json.dumps(self.partners.get(path, [])),
+            "co_change_partner_count": self.partner_count.get(path, 0),
+            "co_change_mass": self.partner_mass.get(path, 0.0),
+            "change_entropy": self.entropy.get(path, 0.0),
+        }
 
 
 def _partner_records(
@@ -71,8 +87,10 @@ def _partner_records(
     pair_last_date: dict[tuple[str, str], int],
     file_commits: dict[str, int],
 ) -> dict[str, list[dict]]:
-    """The persisted partner list per file, strongest first.
+    """The persisted partner list per file, strongest first, equal weights by path.
 
+    Ordered by the exact weight, because decay moves which weights are equal
+    once rounded, and the order of those would change with every commit.
     ``self_commits`` / ``partner_commits`` are each file's commit total over
     this same walk, so a reader can state a directional confidence without
     borrowing a denominator computed over a different window.
@@ -82,7 +100,7 @@ def _partner_records(
     out: dict[str, list[dict]] = {}
     for owner, heap in kept.items():
         records = []
-        for score, other in heap:
+        for score, other in sorted(heap, key=lambda partner: (-partner[0], partner[1])):
             pair = canonical_pair(owner, other)
             last_ts = pair_last_date.get(pair, 0)
             records.append(
@@ -100,7 +118,6 @@ def _partner_records(
                     ),
                 }
             )
-        records.sort(key=lambda x: x["co_change_count"], reverse=True)
         out[owner] = records
     return out
 
@@ -358,6 +375,7 @@ def compute_co_changes_and_entropy(
         entropy=entropy,
         partner_count=dict(partner_count),
         partner_mass={fp: round(mass, 6) for fp, mass in partner_mass.items()},
+        ran=True,
     )
 
 

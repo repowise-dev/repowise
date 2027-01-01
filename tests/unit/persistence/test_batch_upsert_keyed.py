@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy import select
 
+from repowise.core.git_row import MEASURED_KEY
 from repowise.core.persistence.crud import (
     batch_upsert_graph_edges,
     batch_upsert_graph_nodes,
@@ -220,7 +222,6 @@ async def test_within_batch_duplicate_replays_the_update(async_session):
 
 
 async def test_unknown_column_is_rejected(async_session):
-    import pytest
 
     repo = await insert_repo(async_session)
     with pytest.raises(TypeError):
@@ -283,3 +284,43 @@ async def test_git_metadata_keeps_a_walk_signal_the_pass_did_not_compute(async_s
 
     row = (await _git_rows(async_session, repo.id))["a.py"]
     assert (row.change_entropy, row.co_change_partner_count, row.commit_count_30d) == (0.4, 3, 5)
+
+
+_SIGNALS = (
+    "agent_line_count",
+    "agent_line_model_json",
+    "change_entropy",
+    "co_change_mass",
+    "co_change_partner_count",
+    "co_change_partners_json",
+)
+
+
+@pytest.mark.parametrize("says", [{MEASURED_KEY: _SIGNALS}, {"history_only": True}])
+async def test_git_metadata_takes_a_zero_that_was_measured(async_session, says):
+    repo = await insert_repo(async_session)
+    signals = {
+        "agent_line_count": 7,
+        "agent_line_model_json": '{"some/model": 7}',
+        "change_entropy": 0.4,
+        "co_change_partner_count": 2,
+        "co_change_mass": 0.1,
+        "co_change_partners_json": '[{"file_path": "b.py"}]',
+    }
+    await upsert_git_metadata_bulk(async_session, repo.id, [{"file_path": "a.py", **signals}])
+    zeros = {
+        "agent_line_count": 0,
+        "agent_line_model_json": "{}",
+        "change_entropy": 0.0,
+        "co_change_partner_count": 0,
+        "co_change_mass": 0.0,
+        "co_change_partners_json": "[]",
+    }
+    assert zeros.keys() == set(_SIGNALS)
+    await upsert_git_metadata_bulk(
+        async_session, repo.id, [{"file_path": "a.py", **zeros, **says}]
+    )
+    await async_session.commit()
+
+    stored = (await _git_rows(async_session, repo.id))["a.py"]
+    assert {key: getattr(stored, key) for key in zeros} == zeros

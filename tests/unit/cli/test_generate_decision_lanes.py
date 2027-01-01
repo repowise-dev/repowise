@@ -164,15 +164,20 @@ def test_status_json_names_generate_for_a_repo_built_from_code(monkeypatch, tmp_
     assert payload["model_command"] == "repowise generate"
 
 
-def test_keyless_init_records_the_lanes_a_model_init_does_not(tmp_path: Path) -> None:
-    from repowise.cli.commands.init_cmd._ingest import decision_llm_client
+def test_the_estimate_with_decisions_adds_their_price_and_calls() -> None:
+    from repowise.cli.ui.subscription import model_call_count
+    from repowise.core.cost_estimator import PageTypePlan, estimate_cost
 
-    opts = SimpleNamespace(dry_run=False, index_only=True)
-    assert decision_llm_client(SimpleNamespace(opts=opts, provider=MOCK, decision_provider=None)) is None
-    opts = SimpleNamespace(dry_run=False, index_only=False)
-    assert decision_llm_client(SimpleNamespace(opts=opts, provider=MOCK, decision_provider=None)) is MOCK
-    opts = SimpleNamespace(dry_run=True, index_only=False)
-    assert decision_llm_client(SimpleNamespace(opts=opts, provider=MOCK, decision_provider=None)) is None
+    pages = estimate_cost([PageTypePlan("module_page", 3, 0)], "openai", "gpt-5.4-nano")
+    plan = DecisionLanePlan(("pr", "inline_marker"), 4)
+    both = cli_lanes.add_lane_cost(pages, plan, SimpleNamespace(provider_name="openai", model_name="gpt-5.4-nano"))
+
+    lanes = estimate_cost([plan.cost_plan()], "openai", "gpt-5.4-nano")
+    assert both.estimated_cost_usd == pages.estimated_cost_usd + lanes.estimated_cost_usd
+    assert both.cost_range.high == pages.cost_range.high + lanes.cost_range.high
+    assert model_call_count(both.plans) == 7
+    # A decision call is not a page: the page count and its embedding stay.
+    assert both.total_pages == 3
 
 
 async def test_a_lane_run_that_raises_keeps_every_lane_pending(monkeypatch) -> None:

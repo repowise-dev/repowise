@@ -36,8 +36,10 @@ What counts as published, per ecosystem:
   ``build-logic``) that applies one. When the repository releases its Gradle
   build (CI runs a publishing task, or its build logic signs or names a
   release plugin), every production project of the root build that is no app
-  publishes, as the release may be set up by a plugin from elsewhere.
-  A war, a Spring Boot or an ``application`` module is an app. A Maven module
+  publishes, as the release may be set up by a plugin from elsewhere. A Maven
+  build CI runs ``deploy`` or ``release:perform`` on deploys as a whole.
+  A war, a Spring Boot or an ``application`` module is an app. One that deploys
+  its jar all the same is told apart by :data:`PUBLISHED_APPS`. A Maven module
   whose poms skip ``maven-deploy-plugin`` does not count, unless they hold what
   can undo the skip: an ``<execution>``, a ``combine`` attribute, a profile,
   nexus-staging or central-publishing, but no other upload plugin. A plugin is
@@ -62,7 +64,7 @@ import shlex
 import tomllib
 from collections import ChainMap
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import pairwise
 from pathlib import Path, PurePosixPath
@@ -110,6 +112,11 @@ class BuildFacts:
 
         root = Path(self.repo_root or ".")
         return load_maven_reactor(root, [root / d / "pom.xml" for d in _dirs_with(self, "pom.xml")])
+
+    @cached_property
+    def jvm_builds(self) -> tuple[dict[str, _Build], dict[str, _Build]]:
+        """Every Gradle and every Maven module dir, read once."""
+        return _jvm_builds(self)
 
     def read(self, rel_dir: str, name: str, limit: int = -1) -> str | None:
         """The text of *name* in *rel_dir* (its first *limit* chars), or None when unreadable."""
@@ -181,8 +188,10 @@ def _ships(project: Any, rel: str, root: Path, packed: frozenset[Path], shared: 
 #: Where a repository's release is built: CI workflows, root build scripts and
 #: the scripts and pipelines in a build folder.
 _CI_DIR = ".github/workflows"
+#: CircleCI's pipelines and GitHub's composite actions, which a workflow runs.
+_CI_STEPS = re.compile(r"^(?:\.circleci/[^/]+|\.github/actions/(?:.+/)?action)\.ya?ml$")
 _ROOT_BUILD_FILES = re.compile(
-    r"^(?:azure-pipelines[\w.-]*\.ya?ml|\.gitlab-ci\.yml|appveyor\.yml"
+    r"^(?:azure-pipelines[\w.-]*\.ya?ml|\.gitlab-ci\.yml|\.travis\.yml|jenkinsfile|appveyor\.yml"
     r"|build[\w.-]*\.(?:ps1|sh|cake|cmd|bat))$",
     re.IGNORECASE,
 )
@@ -193,11 +202,32 @@ _SCRIPT_SUFFIXES = frozenset({".yml", ".yaml", ".ps1", ".sh", ".cmd", ".bat", ".
 _DOTNET_PACK = re.compile(
     r"\bdotnet\s+(?:pack\b|build\b(?=[^#\n]*\bGeneratePackageOnBuild=true))(.*)", re.IGNORECASE
 )
-#: A line that only talks about a command: a comment, one that prints it, or a
-#: workflow step's title (``- name: dotnet pack``).
+#: A pipeline key that holds a command.
+_COMMAND_KEY = re.compile(
+    r"(?<![\w-])(?:run|script|command|bash|pwsh|powershell|filePath|scriptPath"
+    r"|(?:before|after)_(?:script|success|deploy|install)|install):"
+)
+#: What may stand before the script a command runs: a shell, a wrapper or a keyword.
+_RUNS_A_SCRIPT = frozenset(
+    ["if", "then", "do", "sudo", "exec", "env", "source", ".", "call", "bash", "sh", "pwsh", "powershell", "cmd", "-"]
+)
+_RUN_SCRIPT_SUFFIXES = (".sh", ".bash", ".ps1", ".cmd", ".bat")
+#: A variable before a script's path (``$GITHUB_ACTION_PATH/publish.sh``): the path is read after it.
+_LEADING_VARIABLE = re.compile(r"(?:\$\{\{.*?\}\}|\$\{\w+\}|\$\([^()]*\)|\$(?:env:)?\w+|%\w+%)[\"']?[/\\]")
+#: A quoted string a shell runs: a Jenkins step, ``bash -c`` or a pipeline's value.
+_SHELL_STRING = re.compile(
+    r"(?:\b(?:sh|bat|powershell|pwsh)\s*\(?\s*(?:script\s*:\s*)?|\s-c\s+"
+    r"|\b(?:run|command|script)\s*:\s*|^\s*-\s+)([\"'])(.*?)\1"
+)
+#: A command kept in a variable for a later step of a GitHub workflow.
+_KEPT_COMMAND = re.compile(
+    r"\becho\s+([\"'])(\w+)=(.*?)\1\s*>>\s*[\"']?\$\{?(?:env:)?GITHUB_ENV\b"
+)
+#: A line that only talks about a command: a comment, one that prints it, or the
+#: title of a workflow step (``- name: dotnet pack``) or of a Jenkins stage.
 _NOT_RUN = re.compile(
     r"^\s*(?:#|//|rem\b|::|-?\s*(?:name|displayName|description|title)\s*:)"
-    r"|\b(?:echo|Write-Host|Write-Output)\b",
+    r"|\b(?:echo|Write-Host|Write-Output)\b|\bstage\s*\(?\s*[\"'][^\"']*$",
     re.IGNORECASE,
 )
 #: What separates two commands on one line, or a quoted span it may sit in unread.
@@ -257,7 +287,7 @@ def _packed_projects(facts: BuildFacts, index: Any, root: Path) -> frozenset[Pat
     packs the project its id or assembly names.
     """
     out: set[Path] = set()
-    for arguments in ci_command_arguments(root, _DOTNET_PACK):
+    for arguments in ci_command_arguments(facts, _DOTNET_PACK):
         out |= _pack_target_projects(_pack_target(arguments), root)
     out |= _build_code_packed(root)
     names = _nuspec_names(facts)
@@ -269,7 +299,7 @@ def _packed_projects(facts: BuildFacts, index: Any, root: Path) -> frozenset[Pat
     return frozenset(out)
 
 
-def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
+def ci_command_arguments(facts: BuildFacts, command: re.Pattern[str]) -> Iterator[str]:
     """What follows *command* on each line of a CI workflow or build script that runs it.
 
     *command* captures the rest of the line in its first group
@@ -278,13 +308,14 @@ def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
     title is not a run, judged only within the command the match belongs to:
     ``echo building && dotnet pack`` runs it. Each command on a line is read
     on its own, so the arguments stop at the next ``&&``, ``||``, ``;`` or ``|``.
+    A string a shell runs (``sh 'mvn verify && mvn deploy'``) is read once more by itself.
     A variable the same file assigns
     a literal (``$sln = "All.sln"``) is replaced by the value it last held above
     the command, else by its last value in the file (a function defined above
     the assignment). A workflow expression (``${{ ... }}``) is kept as one word.
     Ceiling: a value computed at run time, or assigned in another file, stays unknown.
     """
-    for text in _build_scripts(root):
+    for text in _build_scripts(facts):
         lines = _CONTINUATION.sub(" ", text).splitlines()
         assignments = [_literal_assignment(line) for line in lines]
         # The last assignment decides, a computed one (None) included.
@@ -294,11 +325,30 @@ def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
             if assignment is not None:
                 held[assignment[0]] = assignment[1]
             # An expression may hold ``&&`` or ``||``: make it one word first.
-            for segment in _commands(_EXPRESSION.sub("{{expression}}", line)):
+            line = _EXPRESSION.sub("{{expression}}", line)
+            for segment in _line_commands(line, text):
                 match = command.search(segment)
                 if match is None or _NOT_RUN.search(segment[: match.start()]):
                     continue
                 yield _bind(match.group(1), ChainMap(held, later))
+
+
+def _line_commands(line: str, text: str) -> list[str]:
+    """The commands of one *line* of *text*, those in a string a shell runs included."""
+    return [c for part in (line, *_shell_strings(line, text)) for c in _commands(part)]
+
+
+def _shell_strings(line: str, text: str) -> list[str]:
+    """The quoted strings of *line* a shell runs, now or, kept in a variable, later in *text*."""
+    strings = [
+        match.group(2)
+        for match in _SHELL_STRING.finditer(line)
+        if not _NOT_RUN.search(_commands(line[: match.start()])[-1])
+    ]
+    kept = _KEPT_COMMAND.search(line)
+    if kept is not None and re.search(rf"\$\{{?{kept.group(2)}\b", text):
+        strings.append(kept.group(3))
+    return strings
 
 
 def _literal_assignment(line: str) -> tuple[str, str | None] | None:
@@ -335,14 +385,78 @@ def _commands(line: str) -> list[str]:
     return [*out, line[start:]]
 
 
-def _build_scripts(root: Path) -> Iterator[str]:
-    """The text of each CI workflow, root build script and build-folder script."""
+def _build_scripts(facts: BuildFacts) -> Iterator[str]:
+    """The text of each CI pipeline, root build script and build-folder script,
+    then of each script of the repository one of them runs by its path.
+
+    Ceiling: a script without a suffix, or run through a Makefile or a package
+    manager, is not followed.
+    """
+    if facts.repo_root is None:
+        return
+    root = Path(facts.repo_root)
     workflows = root / _CI_DIR
     paths = [p for p in _listdir(workflows) if p.suffix in (".yml", ".yaml")]
     paths += [p for p in _listdir(root) if _ROOT_BUILD_FILES.match(p.name)]
     paths += [p for p in _build_dir_files(root) if p.suffix.lower() in _SCRIPT_SUFFIXES]
-    for path in paths:
-        yield _read(path)
+    todo = [rel for path in paths if (rel := repo_relative(path, root)) is not None]
+    todo += [
+        _join(d, name)
+        for d, names in facts.tree.items()
+        if d.startswith((".circleci", ".github/actions/"))
+        for name in names
+        if _CI_STEPS.match(_join(d, name))
+    ]
+    seen = set(todo)
+    for rel in todo:
+        text = _read(root / rel)
+        yield text
+        called = _called_scripts(text, posixpath.dirname(rel), facts.tree) - seen
+        seen |= called
+        todo += sorted(called)
+
+
+def _called_scripts(text: str, folder: str, tree: Mapping[str, frozenset[str]]) -> set[str]:
+    """The scripts in *tree* that a build file in *folder* runs by path, from the root or from there."""
+
+    def before_path(variable: re.Match[str]) -> str:
+        # An action's own folder is this one, never the root.
+        own = "action_path" in variable.group(0).lower()
+        return f" {folder or '.'}/" if own else " "
+
+    out: set[str] = set()
+    for line in _CONTINUATION.sub(" ", text).splitlines():
+        line = _LEADING_VARIABLE.sub(before_path, line)
+        # A plain list item of a GitHub file is a path filter, never a command.
+        if folder.startswith(".github") and re.match(r"\s*-\s+[^\s:]+$", line):
+            continue
+        for script in filter(None, map(_script_run, _line_commands(line, text))):
+            out.update(_existing(script, folder, tree))
+    return out
+
+
+def _script_run(segment: str) -> str | None:
+    """The script one command runs by path. One that is only an argument
+    (``shellcheck x.sh``) or an item (``paths: [x.sh]``) is not run."""
+    if _NOT_RUN.search(segment):
+        return None
+    key = _COMMAND_KEY.search(segment)
+    for word in segment[key.end() if key else 0 :].split():
+        word = word.strip("\"'(){}[],")
+        if word.lower().endswith(_RUN_SCRIPT_SUFFIXES) and "=" not in word:
+            return word
+        # An option of the shell, or an assignment, may come first too.
+        if word and word not in _RUNS_A_SCRIPT and word[0] not in "-/" and "=" not in word:
+            return None
+    return None
+
+
+def _existing(written: str, folder: str, tree: Mapping[str, frozenset[str]]) -> Iterator[str]:
+    """The file of *tree* a path *written* in *folder* names, from the root or from there."""
+    for base in ("", folder):
+        path = posixpath.normpath(posixpath.join(base, written.replace("\\", "/")))
+        if posixpath.basename(path) in tree.get(posixpath.dirname(path), ()):
+            yield path
 
 
 def _build_dir_files(root: Path) -> list[Path]:
@@ -836,7 +950,8 @@ _MAVEN_DEPLOYS = (
 #: Parents whose job is releasing to Maven Central.
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
 #: A module that ships no library artifact although a parent deploys.
-_MAVEN_NO_LIBRARY_RE = re.compile(r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<")
+_MAVEN_SKIPS_DEPLOY_RE = re.compile(r"<maven\.deploy\.skip>\s*true\s*<")
+_MAVEN_SPRING_BOOT = "spring-boot-maven-plugin"
 #: The Maven model is loaded only where the pom of a module names one of these.
 _MAVEN_DEPLOY_SETTINGS = ("maven-deploy-plugin", "maven.deploy.skip")
 _MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
@@ -854,6 +969,10 @@ _GRADLE_APPS = frozenset(
         "android.application",
         "android-application",
     }
+)
+#: Apps whose artifact (a war, an apk) no other project compiles against.
+_GRADLE_NO_JAR = frozenset(
+    {"war", "com.android.application", "android.application", "android-application"}
 )
 #: A module the repository deploys, which no other module depends on: a war or
 #: ear a server runs, or a runnable application its build packages.
@@ -882,6 +1001,17 @@ _GRADLE_SCRIPT_SUFFIXES = (".gradle", ".gradle.kts")
 #: A Gradle run in CI: the wrapper or ``gradle`` as a command word, then its
 #: tasks and options (not ``uses: gradle/actions/...`` or ``~/.gradle``).
 _GRADLE_RUN = re.compile(r"(?:^|[\s(])(?:\./)?gradlew?(?:\.bat)?(?=\s|$)(.*)")
+#: A Maven run in CI, by the wrapper or ``mvn``, then its goals and options.
+_MAVEN_RUN = re.compile(r"(?:^|[\s(/])mvnw?(?:\.cmd)?(?=\s|$)(.*)")
+#: The goals that upload every module of the build.
+_MAVEN_RELEASE_GOALS = frozenset({"deploy", "release:perform"})
+#: Options that run another build than the root one, or only some of its modules.
+_MAVEN_SCOPED_RUN = re.compile(
+    r"^(?:(?:-f|--file|--projects|-N|--non-recursive|-rf|--resume-from)(?:=|$)|-pl)"
+)
+_MAVEN_SKIPS_RUN = re.compile(r"^(?:-D)?maven\.deploy\.skip(?:=true)?$", re.IGNORECASE)
+#: Options whose next word is a value, which may be spelled like a goal (``-P deploy``).
+_MAVEN_VALUE_OPTIONS = frozenset({"-P", "--activate-profiles", "-D", "--define"})
 #: Options whose next word is a task Gradle leaves out.
 _GRADLE_EXCLUDE_OPTIONS = frozenset({"-x", "--exclude-task"})
 #: Options that run nothing, or run another build than the root one.
@@ -895,11 +1025,13 @@ class _Build:
     app: bool
     #: Is itself deployed (see ``_MAVEN_RUNS_RE``), so nothing need depend on it.
     deployed: bool = False
-    #: Publishes through a convention plugin, which covers this module only:
+    #: Publishes through a convention plugin, or as a module CI deploys: covers this module only,
     #: unlike a parent pom or ``subprojects`` block, it reaches no module below.
     publishes_itself: bool = False
     #: Names one of ``_MAVEN_DEPLOY_SETTINGS``, so the Maven model says what skips.
     names_deploy: bool = False
+    #: What it deploys is a jar, which another project can depend on.
+    ships_jar: bool = True
 
 
 def _pom(text: str) -> _Build:
@@ -917,13 +1049,15 @@ def _pom(text: str) -> _Build:
         name=artifact.group(1) if artifact else None,
         deploys=release_parent or any(m in own for m in _MAVEN_DEPLOYS),
         app=packaging in _MAVEN_NON_LIBRARY_PACKAGING
-        or _MAVEN_NO_LIBRARY_RE.search(own) is not None,
+        or _MAVEN_SKIPS_DEPLOY_RE.search(own) is not None
+        or _MAVEN_SPRING_BOOT in own,
         deployed=packaging in _MAVEN_DEPLOYED_PACKAGING
         or (
             packaging != "pom"
             and _MAVEN_RUNS_RE.search(_POM_MANAGED_PLUGINS_RE.sub("", own)) is not None
         ),
         names_deploy=any(s in own for s in _MAVEN_DEPLOY_SETTINGS),
+        ships_jar=packaging not in _MAVEN_NON_LIBRARY_PACKAGING,
     )
 
 
@@ -980,6 +1114,7 @@ def _gradle(
         app=bool(plugins & _GRADLE_APPS),
         deployed=runnable or bool(plugins & _GRADLE_DEPLOYED),
         publishes_itself=_gradle_publishes(plugins),
+        ships_jar=not plugins & _GRADLE_NO_JAR,
     )
 
 
@@ -1108,12 +1243,13 @@ def _class_source(facts: BuildFacts, rel_dir: str, class_name: str) -> str | Non
     return None
 
 
-def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
-    """A module publishes when it is no app and it, or a build enclosing it
-    (a parent pom, a root ``subprojects`` block), deploys."""
+def _publishing(builds: Mapping[str, _Build], *, apps: bool = False) -> dict[str, str | None]:
+    """A module publishes when it, or a build enclosing it (a parent pom, a root
+    ``subprojects`` block), deploys: the libraries, or the *apps* that ship a jar."""
     return {
         d: build.name
-        if not build.app
+        if build.app is apps
+        and build.ships_jar
         and (build.publishes_itself or any(builds[k].deploys for k in _self_and_parents(d) if k in builds))
         else None
         for d, build in builds.items()
@@ -1123,6 +1259,9 @@ def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
 def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]]:
     """Every Gradle and every Maven module dir, read once."""
     poms = {d: _pom(facts.read(d, "pom.xml") or "") for d in _dirs_with(facts, "pom.xml")}
+    if "" in poms and not poms[""].deploys and _maven_build_releases(facts):
+        modules = {posixpath.dirname(m) for m in facts.maven_reactor.declared_manifests}
+        poms |= {d: replace(poms[d], publishes_itself=True) for d in modules & poms.keys()}
     scripts = {d: _gradle_scripts(facts, d, names) for d, names in facts.tree.items() if d not in poms}
     gradle_dirs = {d: found for d, found in scripts.items() if found}
     conventions = _gradle_conventions(facts) if gradle_dirs else {}
@@ -1140,11 +1279,25 @@ def _deploy_skipped(facts: BuildFacts, poms: Mapping[str, _Build]) -> dict[str, 
 
 def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
     """Every Maven or Gradle module dir, mapped to its artifact when it publishes."""
-    gradle, poms = _jvm_builds(facts)
+    gradle, poms = facts.jvm_builds
     published = _publishing(gradle)
     if gradle and _gradle_build_releases(facts):
         published |= _released_modules(facts, gradle)
     return {**published, **_publishing(poms), **_deploy_skipped(facts, poms)}
+
+
+def jvm_published_apps(facts: BuildFacts) -> dict[str, str | None]:
+    """Every Maven or Gradle module dir, mapped to its name when it is an app that also deploys its jar.
+
+    Ceiling: a Gradle build released only by a CI command, or by a plugin from
+    elsewhere, says nothing of its apps.
+    """
+    gradle, poms = facts.jvm_builds
+    return {
+        **_publishing(gradle, apps=True),
+        **_publishing(poms, apps=True),
+        **_deploy_skipped(facts, poms),
+    }
 
 
 def _released_modules(facts: BuildFacts, gradle: Mapping[str, _Build]) -> dict[str, str | None]:
@@ -1189,8 +1342,7 @@ def _gradle_build_releases(facts: BuildFacts) -> bool:
     with ``includeBuild`` (``build-logic``), never a module's own script: one app signing its jar
     says nothing about its siblings.
     """
-    root = Path(facts.repo_root or ".")
-    if any(_publish_task(arguments) for arguments in ci_command_arguments(root, _GRADLE_RUN)):
+    if any(_publish_task(arguments) for arguments in ci_command_arguments(facts, _GRADLE_RUN)):
         return True
     logic = _build_logic_roots(facts)
     return any(
@@ -1209,6 +1361,36 @@ def _build_logic_roots(facts: BuildFacts) -> dict[str, str]:
     return {d: d for d in roots if d in facts.tree}
 
 
+def _maven_build_releases(facts: BuildFacts) -> bool:
+    """Whether CI uploads the root Maven build, where its poms need not show it: the
+    repository to deploy to may stand in a parent from elsewhere or on the command line.
+
+    Ceiling: a run of a few modules (``-pl``) or from another folder (``cd``) is not told apart
+    by module: the first counts for none, the second for the root build.
+    """
+    return any(_deploy_goal(arguments) for arguments in ci_command_arguments(facts, _MAVEN_RUN))
+
+
+def _deploy_goal(arguments: str) -> bool:
+    """Whether a Maven command line uploads every module of the root build."""
+    words = _words(arguments)
+    values = {at + 1 for at, word in enumerate(words) if word in _MAVEN_VALUE_OPTIONS}
+    return any(
+        word in _MAVEN_RELEASE_GOALS and at not in values for at, word in enumerate(words)
+    ) and not any(_MAVEN_SCOPED_RUN.match(word) or _MAVEN_SKIPS_RUN.match(word) for word in words)
+
+
+def _words(arguments: str) -> list[str]:
+    """The words of one command, up to a comment or the next command, unquoted.
+    A quoted value holding spaces is prose or a list, so it is kept as one plain word."""
+
+    def unquoted(match: re.Match[str]) -> str:
+        value = match.group(1) or match.group(2) or ""
+        return "quoted" if re.search(r"\s", value) else value
+
+    return re.split(r"\s(?:#|//)|&&|\|\||[;|]", _QUOTED.sub(unquoted, arguments))[0].split()
+
+
 def _publish_task(arguments: str) -> bool:
     """Whether a Gradle command line runs a build-wide publishing task of the root build."""
     words = arguments.partition(" #")[0].split()
@@ -1216,8 +1398,9 @@ def _publish_task(arguments: str) -> bool:
         return False
     excluded = {word for before, word in pairwise(words) if before in _GRADLE_EXCLUDE_OPTIONS}
     return any(
-        # ``publishToSonatype``, or a repository plugin's own (``artifactoryPublish``).
-        (word.startswith("publish") or word.endswith("Publish"))
+        # ``publishToSonatype``, a repository plugin's own (``artifactoryPublish``), or
+        # the task of Gradle's older ``maven`` plugin.
+        (word.startswith("publish") or word.endswith("Publish") or word == "uploadArchives")
         and word not in excluded
         # A ``:client:publish`` task is that project's own; its script says whether it ships.
         and ":" not in word
@@ -1252,7 +1435,7 @@ def jvm_deployed_modules(facts: BuildFacts) -> frozenset[str]:
 
     return frozenset(
         d
-        for builds in _jvm_builds(facts)
+        for builds in facts.jvm_builds
         for d, build in builds.items()
         if build.deployed and path_origin(f"{d}/Module") == "production"
     )
@@ -1486,6 +1669,14 @@ PUBLISHED_ROOTS: dict[str, Callable[[BuildFacts], Mapping[str, str | None]]] = {
     "javascript": npm_published,
     "c": cmake_published,
     "cpp": cmake_published,
+}
+
+
+#: Language -> reader of the applications whose build publishes them too. What one
+#: declares is rarely used from outside, so it stays a finding, but not a sure one.
+PUBLISHED_APPS: dict[str, Callable[[BuildFacts], Mapping[str, str | None]]] = {
+    "java": jvm_published_apps,
+    "kotlin": jvm_published_apps,
 }
 
 

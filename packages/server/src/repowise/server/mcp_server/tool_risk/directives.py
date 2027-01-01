@@ -18,6 +18,7 @@ from repowise.core.analysis.test_selection import (
 )
 from repowise.core.co_change import MIN_CO_CHANGE_SUPPORT
 from repowise.core.persistence.crud.authority import decision_currencies
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.decision_graph import list_conflict_edges
 from repowise.core.persistence.models import DecisionNodeLink, DecisionRecord
@@ -444,6 +445,7 @@ async def _governance_directive(ctx: Any, changed_files: list[str]) -> list[dict
                         .where(
                             DecisionNodeLink.repository_id == _gr_repo_id,
                             DecisionNodeLink.node_id.in_(changed_files),
+                            await servable_rows(_gr_session),
                         )
                     )
                 ).all()

@@ -11,9 +11,11 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-from repowise.core.analysis.dead_code.risk_factors import UNPROVEN_EXPORT_CONFIDENCE
+from repowise.core.analysis.dead_code.risk_factors import DOUBT_CONFIDENCE, Doubt
 from repowise.core.analysis.dead_code.vbnet_modules import vbnet_module_names
 from tests.unit.dead_code._helpers import _build_graph
+
+UNPROVEN_EXPORT_CONFIDENCE = DOUBT_CONFIDENCE[Doubt.UNPROVEN_ABSENCE]
 
 _EXPORTS_ONLY = {
     "detect_unreachable_files": False,

@@ -212,12 +212,6 @@ _KT_CONSTRUCTED = re.compile(
     r"(?<![\w.])va[lr]\s+(?P<name>[a-z_]\w*)\s*(?P<closer>=)\s*(?P<type>[A-Z]\w*)\s*"
     r"\((?![^()]*\)\s*\.)"
 )
-# `val x = Foo { ... }`: a constructor whose only argument is a trailing lambda.
-# The match ends at the `{`; `scan_declarations` keeps it only when the lambda
-# ends the statement, so `Foo { }.build()` is not a `Foo`.
-_KT_CONSTRUCTED_LAMBDA = re.compile(
-    r"(?<![\w.])va[lr]\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-Z]\w*)[ \t]*(?=\{)"
-)
 
 # Dart writes the C family's `Type name`, plus a nullable `Api? api` and a named
 # parameter closing on `}`. Fields close on `;` or `=` as Java's do. A
@@ -280,7 +274,7 @@ _JAVA_PATTERN_VARIABLE = re.compile(
 # IMPLICIT_FIELD_LANGUAGES: a field is read through its receiver (``c.parent``),
 # so it types a chain hop and never a bare name.
 _GO_FAMILY = (_GO_PARAM, _GO_SHORT_DECL, _GO_VAR_DECL, _GO_FIELD, _GO_EMBEDDED_FIELD)
-_KT_FAMILY = (_KT_ANNOTATED, _KT_CONSTRUCTED, _KT_CONSTRUCTED_LAMBDA)
+_KT_FAMILY = (_KT_ANNOTATED, _KT_CONSTRUCTED)
 _DART_FAMILY = (_DART_TYPED, _DART_CONSTRUCTED)
 
 _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
@@ -305,20 +299,14 @@ RECEIVER_TYPE_LANGUAGES = frozenset(_LANGUAGE_PATTERNS)
 # Languages where a field can be named with no qualifier, the only case where a
 # class-scope declaration may answer for a bare receiver. Membership rests
 # on the scan actually finding typed fields in the language's idiom.
-IMPLICIT_FIELD_LANGUAGES = frozenset(
-    {"apex", "csharp", "dart", "java", "kotlin", "pascal"}
-)
+IMPLICIT_FIELD_LANGUAGES = frozenset({"apex", "csharp", "dart", "java", "pascal"})
 
-# Languages whose scan keeps a declaration of a builtin type, marked external,
-# so the resolver can refuse a call on it instead of matching the method name.
-# Only where nothing in the repo can add a method to a builtin type: C#
-# extension methods, Kotlin extensions and Rust trait impls all can.
-EXTERNAL_TYPE_LANGUAGES = frozenset({"java"})
-# Those, and Kotlin, whose scan keeps the marked declaration without refusing:
-# a call on it may still reach a repo extension of the builtin. Apex keeps it so
-# a builtin-typed local still reads as a variable and types overload arguments.
-# Pascal for Kotlin's reason: a ``record helper for string`` extends a builtin.
-_MARKED_BUILTIN_LANGUAGES = EXTERNAL_TYPE_LANGUAGES | {"kotlin", "apex", "pascal"}
+# Languages whose scan keeps a declaration of a builtin type, marked external.
+# Java names the library type a call is on by it. Apex keeps it so a
+# builtin-typed local still reads as a variable and types overload arguments.
+# A call on one may reach a repo extension of the builtin in Kotlin and in
+# Pascal (``record helper for string``).
+_MARKED_BUILTIN_LANGUAGES = frozenset({"java", "kotlin", "apex", "pascal"})
 _EXTERNAL_TYPE = "external:"
 _LOCAL_NAME = re.compile(r"(?<![\w.])[a-z_]\w*")
 
@@ -331,30 +319,6 @@ def _named_bindings(patterns: Iterable[re.Pattern[str]], cleaned: str) -> set[tu
     }
 
 
-def _without_annotations(names: str) -> str:
-    """*names* with each top-level item's annotation and default blanked.
-
-    ``(a: Foo, b = make)`` binds ``a`` and ``b``, never ``Foo`` or ``make``: a
-    bare call to either is still the module's. Blanked, not cut, so every name
-    kept stays at its offset. A bracket opens a nested pattern or a generic,
-    whose commas and colons are not the list's own.
-    """
-    out: list[str] = []
-    depth = 0
-    blanking = False
-    for ch in names:
-        if ch in "{[<":
-            depth += 1
-        elif ch in "}]>":
-            depth = max(depth - 1, 0)
-        elif depth == 0 and ch in ":=":
-            blanking = True
-        elif depth == 0 and ch == ",":
-            blanking = False
-        out.append(" " if blanking and ch != "\n" else ch)
-    return "".join(out)
-
-
 def _listed_bindings(
     patterns: Iterable[re.Pattern[str]],
     identifier: re.Pattern[str],
@@ -365,7 +329,7 @@ def _listed_bindings(
     for pattern in patterns:
         for match in pattern.finditer(cleaned):
             offset = match.start("lhs")
-            for name in identifier.finditer(_without_annotations(match.group("lhs"))):
+            for name in identifier.finditer(match.group("lhs")):
                 found.add((offset + name.start(), name.group()))
     return found
 
@@ -402,13 +366,6 @@ _LOCAL_NAME_SHAPES: dict[str, tuple[tuple[re.Pattern[str], ...], ...]] = {
         (re.compile(r"(?m)(?:(?<=[(,=:>])|^)\s*\((?P<lhs>[\w\s,]*)\)\s*(?:async\s*)?(?:=>|\{)"),),
     ),
     "java": _JAVA_LAMBDA,
-    "kotlin": (
-        (
-            re.compile(r"(?<![\w.])va[lr]\s+(?P<name>[a-z_]\w*)"),
-            re.compile(r"\bfor\s*\(\s*(?P<name>[a-z_]\w*)\s+in\b"),
-        ),
-        (re.compile(r"\{[ \t]*(?P<lhs>[\w \t,:?()]*?)->"),),
-    ),
 }
 
 
@@ -876,9 +833,6 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
     in_type_body = _in_type_body(cleaned, type_header) if type_header else None
     for pattern in patterns:
         for match in pattern.finditer(cleaned):
-            keeps = _MATCH_CHECKS.get(pattern)
-            if keeps is not None and not keeps(cleaned, match):
-                continue
             if pattern in _GO_FIELD_PATTERNS and _in_nested_go_struct(cleaned, match.start("name")):
                 continue
             raw = match.group("type")
@@ -1007,10 +961,6 @@ _LANGUAGE_STATEMENT_ENDS = {
     "dart": frozenset(";"),
 }
 _NEWLINE_BLIND_LANGUAGES = frozenset({"dart"})
-# Kotlin may carry a statement onto a line that starts with a member
-# access or an operator (``.f()``, ``?: x``, ``as T``, ``&& y``). Refused
-# wholesale: a new statement starting so only costs the local its type.
-_NEXT_LINE_CONTINUES = {"kotlin": re.compile(r"[.?:+\-*/%&|=!<>]|(?:as|is)\b")}
 
 
 def _call_end(text: str, index: int) -> int:
@@ -1033,48 +983,13 @@ def _call_end(text: str, index: int) -> int:
     return -1
 
 
-def _lambda_end(text: str, index: int) -> int:
-    """Index just past the ``}`` closing the ``{`` at *index*, or -1."""
-    depth = 0
-    while index < len(text):
-        char = text[index]
-        if char in _QUOTES:
-            index += 1
-            while index < len(text) and text[index] != char:
-                index += 2 if char != "`" and text[index] == "\\" else 1
-        elif char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return index + 1
-        index += 1
-    return -1
-
-
 def _call_ends_statement(cleaned: str, opened: int, language: str) -> bool:
     """Does the call whose ``(`` ends just before *opened* end its statement?"""
     end = _call_end(cleaned, opened)
-    return _ends_statement(cleaned, end, language)
-
-
-def _ends_statement(cleaned: str, end: int, language: str) -> bool:
-    """Does the expression ending at *end* end its statement (-1: it never ends)?"""
     if end < 0:
         return False
     rest = cleaned[end:].lstrip(" \t\r\n" if language in _NEWLINE_BLIND_LANGUAGES else " \t")
-    if rest and rest[0] not in _LANGUAGE_STATEMENT_ENDS.get(language, _STATEMENT_ENDS):
-        return False
-    continues = _NEXT_LINE_CONTINUES.get(language)
-    return continues is None or not continues.match(rest.lstrip())
-
-
-# Declaration shapes a regex cannot close by itself, checked past the match.
-_MATCH_CHECKS: dict[re.Pattern[str], Callable[[str, re.Match[str]], bool]] = {
-    _KT_CONSTRUCTED_LAMBDA: lambda cleaned, match: _ends_statement(
-        cleaned, _lambda_end(cleaned, match.end()), "kotlin"
-    ),
-}
+    return not rest or rest[0] in _LANGUAGE_STATEMENT_ENDS.get(language, _STATEMENT_ENDS)
 
 
 def scan_call_assignments(text: str, language: str) -> tuple[CallAssignment, ...]:
@@ -1145,29 +1060,6 @@ def types_in_span(
         if not declaration.member:
             _record(types, declaration)
 
-    return types
-
-
-def bound_types(
-    declarations: Iterable[Declaration],
-    bindings: Iterable[tuple[int, str]],
-) -> dict[str, str | None]:
-    """``{name: type}`` for module scope, read against every name it binds.
-
-    A name the scope also binds untyped on another line maps to ``None``: the
-    rebinding can run anywhere before the call.
-    """
-    bound = set(bindings)
-    types: dict[str, str | None] = {}
-    typed: set[tuple[int, str]] = set()
-    for declaration in declarations:
-        if declaration.member:
-            continue
-        _record(types, declaration)
-        typed.add((declaration.line, declaration.name))
-    for spot in bound - typed:
-        if spot[1] in types:
-            types[spot[1]] = None
     return types
 
 

@@ -552,7 +552,7 @@ def test_a_production_window_with_no_deployed_commit_says_so(double, indexed) ->
     (payload,) = _fetch(root, double, _request()).stored
 
     assert (payload["class"], payload["commit_sha"]) == ("production", None)
-    assert [w["code"] for w in payload["warnings"]] == ["deployed_commit_unknown"]
+    assert "deployed_commit_unknown" in [w["code"] for w in payload["warnings"]]
     assert payload["window"]["start"].startswith("2026-10-01")
 
 

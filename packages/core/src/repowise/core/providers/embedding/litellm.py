@@ -48,6 +48,7 @@ from repowise.core.providers.embedding.base import (
     resolve_embed_prefix,
     resolve_embedding_timeout,
 )
+from repowise.core.providers.llm.base import is_account_refusal_error
 
 # At import, so `repowise doctor` names the install line. Finds the module
 # without importing it: litellm itself loads on the first embed call.
@@ -89,6 +90,8 @@ def _is_transient(exc: BaseException) -> bool:
         # No status: a dropped connection or a client-side timeout. Matched by
         # name so this check needs no litellm import of its own.
         return type(exc).__name__ in {"APIConnectionError", "Timeout"}
+    if is_account_refusal_error("litellm", exc):
+        return False
     return status in _TRANSIENT_STATUS or status >= 500
 
 

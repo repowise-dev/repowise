@@ -79,7 +79,7 @@ def report(rows, limit):
 '''
 
 # The body two files share. Long enough for the clone scan to report the pair.
-_SHARED = """\
+SHARED = """\
 def summarize_{name}(records, currency, minimum):
     grouped = {{}}
     skipped = 0
@@ -122,8 +122,8 @@ export function cartTotal(lines: Line[], discount: number): string {
 
 _WHOLE = "\nexport const whole = (v: number) => v.toFixed(0);\n"
 
-_FILES = {
-    "README.md": "# Shop\n\nTakes orders.\n\n## Prices\n\n`round_cents` rounds every price.\n",
+FILES = {
+    "README.md": "# Shop\n\nTakes orders. Levels are in `docs/stock.md`.\n\n## Prices\n\n`round_cents` rounds every price.\n",
     "docs/stock.md": "# Stock\n\n`reserve` lowers a level.\n",
     "pyproject.toml": "[project]\nname = 'shop'\ndependencies = ['fastapi']\n",
     ".gitignore": ".repowise/\n",
@@ -133,8 +133,8 @@ _FILES = {
     "shop/money.py": "def round_cents(value):\n    return round(value, 2)\n",
     "shop/rates.py": "def round_cents(value):\n    return int(value * 100) / 100\n",
     "shop/legacy.py": "from shop.money import round_cents\n\n\ndef old_total(v):\n    return round_cents(v)\n",
-    "shop/sales.py": _SHARED.format(name="sales"),
-    "shop/refunds.py": _SHARED.format(name="refunds"),
+    "shop/sales.py": SHARED.format(name="sales"),
+    "shop/refunds.py": SHARED.format(name="refunds"),
     "shop/tables.py": "CODES = {'a': 1, 'b': 2}\n\n\ndef code(name):\n    return CODES[name]\n",
     # Four dependents, or no finding calls tables.py an untested hotspot.
     **{
@@ -164,71 +164,74 @@ _FILES = {
 }
 
 
+Edit = Callable[[Path], None]
+
+
 @dataclass(frozen=True)
 class Step:
     """One commit: its name, how long after the last one, and its edit."""
 
     name: str
-    edit: Callable[[Path], None]
+    edit: Edit
     days: float = 1
 
 
-def _write(root: Path, files: dict[str, str]) -> None:
+def write(root: Path, files: dict[str, str]) -> None:
     for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def _add(files: dict[str, str]) -> Callable[[Path], None]:
-    return lambda root: _write(root, files)
+def add(files: dict[str, str]) -> Edit:
+    return lambda root: write(root, files)
 
 
-def _replace(rel: str, old: str, new: str) -> Callable[[Path], None]:
+def replace(rel: str, old: str, new: str) -> Edit:
     def edit(root: Path) -> None:
         text = (root / rel).read_text(encoding="utf-8")
         assert text.count(old) == 1, (rel, old)
-        _write(root, {rel: text.replace(old, new)})
+        write(root, {rel: text.replace(old, new)})
 
     return edit
 
 
-def _append(rel: str, text: str) -> Callable[[Path], None]:
+def append(rel: str, text: str) -> Edit:
     def edit(root: Path) -> None:
-        _write(root, {rel: (root / rel).read_text(encoding="utf-8") + text})
+        write(root, {rel: (root / rel).read_text(encoding="utf-8") + text})
 
     return edit
 
 
-def _rename(old: str, new: str) -> Callable[[Path], None]:
+def rename(old: str, new: str) -> Edit:
     return lambda root: (root / old).rename(root / new)
 
 
-def _table(name: str, rows: int) -> str:
+def table(name: str, rows: int) -> str:
     return f"\n\n{name} = {{\n" + "".join(f"    'sku-{n}': {n},\n" for n in range(rows)) + "}\n"
 
 
 # History before the first index. stock.py and tables.py change often enough, by enough
 # lines, to be hotspots, and nothing tests either. Two people commit.
-_BEFORE = (
-    Step("seed", _add(_FILES)),
-    Step("feat: shelf numbers", _append("shop/stock.py", _table("SHELVES", 60))),
-    Step("feat: bin numbers", _append("shop/tables.py", _table("BINS", 60))),
-    Step("feat: weights", _append("shop/stock.py", _table("WEIGHTS", 60))),
-    Step("feat: colours", _append("shop/tables.py", _table("COLOURS", 60))),
-    Step("fix: unknown sku", _replace("shop/stock.py", "left < count", "left < max(count, 0)")),
-    Step("fix: unknown code", _replace("shop/tables.py", "CODES[name]", "CODES.get(name, 0)")),
-    Step("feat: whole prices", _append("web/src/format.ts", _WHOLE)),
-    Step("fix: whole prices", _replace("web/src/format.ts", "v.toFixed", "Math.round(v).toFixed")),
+BEFORE = (
+    Step("seed", add(FILES)),
+    Step("feat: shelf numbers", append("shop/stock.py", table("SHELVES", 60))),
+    Step("feat: bin numbers", append("shop/tables.py", table("BINS", 60))),
+    Step("feat: weights", append("shop/stock.py", table("WEIGHTS", 60))),
+    Step("feat: colours", append("shop/tables.py", table("COLOURS", 60))),
+    Step("fix: unknown sku", replace("shop/stock.py", "left < count", "left < max(count, 0)")),
+    Step("fix: unknown code", replace("shop/tables.py", "CODES[name]", "CODES.get(name, 0)")),
+    Step("feat: whole prices", append("web/src/format.ts", _WHOLE)),
+    Step("fix: whole prices", replace("web/src/format.ts", "v.toFixed", "Math.round(v).toFixed")),
 )
 
 STEPS = (
-    Step("edit_a_body", _replace("shop/money.py", "round(value, 2)", "round(value + 0.0001, 2)")),
-    Step("edit_an_untested_hotspot", _replace("shop/tables.py", "'a': 1", "'a': 3")),
-    Step("change_an_import", _replace("shop/orders.py", "shop.money", "shop.rates")),
+    Step("edit_a_body", replace("shop/money.py", "round(value, 2)", "round(value + 0.0001, 2)")),
+    Step("edit_an_untested_hotspot", replace("shop/tables.py", "'a': 1", "'a': 3")),
+    Step("change_an_import", replace("shop/orders.py", "shop.money", "shop.rates")),
     Step(
         "add_files",
-        _add(
+        add(
             {
                 "shop/labels.py": "from shop.tables import code\n\n\ndef tag(n):\n    return code(n)\n",
                 "web/src/tag.ts": 'import { label } from "./labels";\n\nexport const tag = label("t");\n',
@@ -236,10 +239,10 @@ STEPS = (
         ),
     ),
     Step("delete_a_file", lambda root: (root / "shop/legacy.py").unlink()),
-    Step("rename_a_file", _rename("web/src/labels.ts", "web/src/names.ts")),
+    Step("rename_a_file", rename("web/src/labels.ts", "web/src/names.ts")),
     Step(
         "test_an_untouched_file",
-        _add(
+        add(
             {
                 "tests/test_sales.py": (
                     "from shop.sales import summarize_sales\n\n\n"
@@ -249,10 +252,10 @@ STEPS = (
             }
         ),
     ),
-    Step("edit_a_conftest", _replace("tests/conftest.py", "= 3", "= 4")),
+    Step("edit_a_conftest", replace("tests/conftest.py", "= 3", "= 4")),
     Step(
         "add_a_conftest_above_untouched_tests",
-        _add(
+        add(
             {
                 "tests/api/conftest.py": (
                     "import pytest\n\nfrom shop.tables import CODES\n\n\n"
@@ -261,19 +264,20 @@ STEPS = (
             }
         ),
     ),
-    Step("mark_a_file_generated", _add({".gitattributes": "shop/tables.py linguist-generated\n"})),
-    Step("edit_docs_only", _append("README.md", "\n## Stock\n\nSee `docs/stock.md`.\n")),
-    Step("edit_one_side_of_a_clone", _replace("shop/refunds.py", '"lines": 0', '"lines": 1')),
+    Step("mark_a_file_generated", add({".gitattributes": "shop/tables.py linguist-generated\n"})),
+    # A path the page names already, so nothing about dead code is read again.
+    Step("edit_docs_only", append("README.md", "\n## Stock\n\nSee `docs/stock.md`.\n")),
+    Step("edit_one_side_of_a_clone", replace("shop/refunds.py", '"lines": 0', '"lines": 1')),
     Step(
         "break_a_clone",
-        _add({"shop/refunds.py": "def summarize_refunds(records):\n    return len(records)\n"}),
+        add({"shop/refunds.py": "def summarize_refunds(records):\n    return len(records)\n"}),
     ),
     # 86 days on, the busy files' commits leave the 90-day window without an edit to them.
-    Step("cool_untouched_hotspots", _append("shop/rates.py", "\n\nRATE = 1\n"), days=86),
+    Step("cool_untouched_hotspots", append("shop/rates.py", "\n\nRATE = 1\n"), days=86),
 )
 
 
-LAST_COMMIT_AT = _START + timedelta(days=sum(step.days for step in (*_BEFORE, *STEPS)))
+LAST_COMMIT_AT = _START + timedelta(days=sum(step.days for step in (*BEFORE, *STEPS)))
 
 
 def _git(root: Path, *args: str, author: str = "Ada", when: datetime = _START) -> str:
@@ -293,22 +297,42 @@ def _git(root: Path, *args: str, author: str = "Ada", when: datetime = _START) -
     return done.stdout.strip()
 
 
-def build(root: Path) -> list[str]:
-    """Write the repository into *root*. Returns the first commit to index and one per step."""
+def _commit(root: Path, message: str, nth: int, when: datetime) -> str:
+    author = "Ada" if nth % 3 else "Grace"
+    _git(root, "add", "-A", author=author, when=when)
+    _git(root, "commit", "-q", "-m", message, author=author, when=when)
+    return _git(root, "rev-parse", "HEAD")
+
+
+def build(root: Path, steps: tuple[Step, ...]) -> list[str]:
+    """Commit *steps* one after the other into a new repository. Returns their commits."""
     # The comparison takes every date after the last commit for the time of a run.
     assert datetime.now(UTC) > LAST_COMMIT_AT
     root.mkdir(parents=True)
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "core.autocrlf", "false")
     when, commits = _START, []
-    for i, step in enumerate((*_BEFORE, *STEPS)):
+    for i, step in enumerate(steps):
         step.edit(root)
         when += timedelta(days=step.days)
-        author = "Ada" if i % 3 else "Grace"
-        _git(root, "add", "-A", author=author, when=when)
-        _git(root, "commit", "-q", "-m", step.name, author=author, when=when)
-        commits.append(_git(root, "rev-parse", "HEAD"))
-    return commits[len(_BEFORE) - 1 :]
+        commits.append(_commit(root, step.name, i, when))
+    return commits
+
+
+def branch(root: Path, start: str, edits: list[tuple[Edit, int]]) -> list[str]:
+    """Commit *edits* on top of *start*, each after dropping its number of commits first.
+    Equal edits on equal parents are the same commit."""
+    _git(root, "checkout", "-q", "--detach", start)
+    commits: list[str] = []
+    for i, (edit, dropped) in enumerate(edits, 1):
+        if dropped:
+            _git(root, "reset", "-q", "--hard", f"HEAD~{dropped}")
+        edit(root)
+        # Dropped commits took their day too.
+        when = _START + timedelta(days=len(BEFORE) + i)
+        commits.append(_commit(root, f"chore: change {i}", i, when))
+    _git(root, "checkout", "-q", "main")
+    return commits
 
 
 def changed_files(root: Path, before: str, after: str) -> frozenset[str]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -23,24 +24,31 @@ from repowise.cli.helpers import (
 )
 from repowise.cli.output import notice_console
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeReport
-from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
+from repowise.core.analysis.dead_code.risk_factors import LIST_FLOOR
 from repowise.core.analysis.dead_code.serving import (
+    EVERYTHING_STORED,
+    NEED_A_LOOK_COMMAND,
+    TIER_FLOORS,
     CrossRepoLookup,
     ServedFinding,
     coverage_line,
+    finding_order,
     is_safe,
     judged_split,
+    need_a_look_text,
     not_judged_line,
+    passes_floor,
     safe_only_note,
     serve_findings,
     split_production,
+    tier_of,
 )
 from repowise.core.analysis.finding_registry import preview_lines
 
 #: The floor ``init`` and ``update`` store findings at: they run the analyzer
 #: with its default config, which keeps nothing below this and runs every
 #: detector. A request inside that config is answered from the store.
-_STORED_FLOOR = RISK_CAP_CONFIDENCE
+_STORED_FLOOR = EVERYTHING_STORED
 
 #: Finding kind to the config switch that detects it.
 _KIND_SWITCH = {
@@ -96,10 +104,8 @@ async def _read_stored(repo_path: Path, config: dict, notices: Any) -> DeadCodeR
         except (SQLAlchemyError, OSError):
             return None
     wanted = {kind for kind, switch in _KIND_SWITCH.items() if config[switch]}
-    findings = [finding_data_from_row(r) for r in rows if r.kind in wanted]
-    shown = [f for f in findings if f.confidence >= config["min_confidence"]]
     return DeadCodeReport.from_findings(
-        shown, hidden_below_threshold=len(findings) - len(shown)
+        [finding_data_from_row(r) for r in rows if r.kind in wanted]
     )
 
 
@@ -163,18 +169,16 @@ def _coverage(languages: dict[str, int], config: dict) -> str | None:
     )
 
 
-def _production_only(repo_path: Path, report: DeadCodeReport, notices: Any) -> DeadCodeReport:
-    """The report over production code, as ``get_dead_code`` and the reports count it."""
-    kept, outside = split_production(
-        report.findings, run_async(_finding_origins(repo_path, report.findings))
-    )
+def _production_only(repo_path: Path, findings: list, notices: Any) -> list:
+    """The findings in production code, as ``get_dead_code`` and the reports count them."""
+    kept, outside = split_production(findings, run_async(_finding_origins(repo_path, findings)))
     if outside:
         held = ", ".join(f"{origin} {n}" for origin, n in sorted(outside.items()))
         notices.print(
             f"[dim]{sum(outside.values())} finding(s) outside production code not shown "
             f"({held}).[/dim]"
         )
-    return DeadCodeReport.from_findings(kept, hidden_below_threshold=report.hidden_below_threshold)
+    return kept
 
 
 def _notice_stored(repo_path: Path, notices: Any) -> None:
@@ -196,11 +200,6 @@ def _notice_stored(repo_path: Path, notices: Any) -> None:
             "[yellow]The working tree has changes the index does not include; "
             "run 'repowise update' after committing to refresh these findings.[/yellow]"
         )
-
-
-def _finding_order(f: DeadCodeFindingData) -> tuple:
-    """Highest confidence first, then a stable order, whichever path produced it."""
-    return (-f.confidence, f.kind.value, f.file_path, f.start_line or 0, f.symbol_name or "")
 
 
 def _analyze_live(repo_path: Path, config: dict, notices: Any) -> DeadCodeReport:
@@ -260,31 +259,42 @@ def _with_cut(served: ServedFinding) -> DeadCodeFindingData:
     )
 
 
-def _cut_cross_repo(
-    report: DeadCodeReport, lookup: CrossRepoLookup | None, alias: str | None, floor: float
-) -> tuple[DeadCodeReport, int]:
-    """The cross-repo cut every surface applies, then the floor again, since it only lowers.
+def _cut_cross_repo(findings: list, lookup: CrossRepoLookup | None, alias: str | None) -> tuple:
+    """The cross-repo cut every surface applies, and how many findings it touched."""
+    served = serve_findings(findings, lookup, alias)
+    return [_with_cut(s) for s in served], sum(1 for s in served if s.cross_repo_note)
 
-    Returns the report and how many findings the cut touched.
-    """
-    if lookup is None:
-        return report, 0
-    served = serve_findings(report.findings, lookup, alias)
-    cut = [_with_cut(s) for s in served]
-    shown = [f for f in cut if f.confidence >= floor]
-    touched = sum(1 for s in served if s.cross_repo_note)
-    return DeadCodeReport.from_findings(
-        shown, hidden_below_threshold=report.hidden_below_threshold + len(cut) - len(shown)
-    ), touched
+
+def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen: int) -> list[str]:
+    """What the list leaves out and how to see it: *below* findings under
+    *min_confidence*, and the *unseen* ones a live run found under the stored floor."""
+    only = f" --kind {kind}" if kind else ""
+    lines = []
+    if min_confidence == LIST_FLOOR:
+        if more := need_a_look_text(below, NEED_A_LOOK_COMMAND + only):
+            lines.append(more)
+    elif below:
+        lines.append(
+            f"{below} more below {min_confidence:g}: "
+            f"repowise dead-code --min-confidence {_STORED_FLOOR:g}{only}"
+        )
+    if unseen:
+        floor = min(min_confidence, _STORED_FLOOR)
+        lines.append(
+            f"{unseen} finding(s) hidden below threshold (confidence < {floor:.2g}); "
+            "pass --min-confidence 0.0 to see them."
+        )
+    return lines
 
 
 @click.command("dead-code")
 @click.argument("path", required=False, type=click.Path(exists=True))
 @click.option(
     "--min-confidence",
-    default=RISK_CAP_CONFIDENCE,
+    default=LIST_FLOOR,
+    show_default=True,
     type=float,
-    help="Minimum confidence threshold.",
+    help="Minimum confidence to list. 0.4 adds the findings that need a look.",
 )
 @click.option(
     "--safe-only",
@@ -318,7 +328,7 @@ def _cut_cross_repo(
     "no_unreachable",
     is_flag=True,
     default=False,
-    help="Skip detection of unreachable files (in_degree=0).",
+    help="Skip detection of unreachable files (files nothing imports).",
 )
 @click.option(
     "--no-unused-exports",
@@ -362,6 +372,9 @@ def dead_code_command(
 ) -> None:
     """Detect dead and unused code.
 
+    Lists findings from 0.5 confidence up and counts the rest, which need a
+    look: --min-confidence 0.4 lists them too.
+
     Production code only: findings in docs examples, samples, tests and
     tooling are counted by origin, not listed.
 
@@ -389,7 +402,8 @@ def dead_code_command(
     notices.print(f"[bold]repowise dead-code[/bold]: {repo_path}")
 
     config: dict = {
-        "min_confidence": min_confidence,
+        # The list counts what it leaves out down to the stored floor.
+        "min_confidence": min(min_confidence, _STORED_FLOOR),
         "detect_unused_internals": include_internals,
         "detect_zombie_packages": include_zombie_packages,
         "detect_unreachable_files": not no_unreachable,
@@ -409,14 +423,19 @@ def dead_code_command(
     else:
         _notice_stored(repo_path, notices)
     cut = cross_repo_cut_inputs(repo_path, None if no_workspace else target.ws_root)
-    report, touched = _cut_cross_repo(report, cut["lookup"], cut["alias"], min_confidence)
+    production = _production_only(repo_path, report.findings, notices)
+    served, touched = _cut_cross_repo(production, cut["lookup"], cut["alias"])
     if touched:
         notices.print(
             f"[dim]{touched} finding(s) not cleanup-ready: another workspace repo may use "
             "their file.[/dim]"
         )
-    report = _production_only(repo_path, report, notices)
-    findings = sorted(report.findings, key=_finding_order)
+    findings = sorted((f for f in served if passes_floor(f, min_confidence)), key=finding_order)
+    held_back = _held_back_lines(
+        len(served) - len(findings), min_confidence, kind, report.hidden_below_threshold
+    )
+    lines_ready = sum(f.lines or 0 for f in findings if f.safe_to_delete)
+    tier_counts = Counter(tier_of(f.confidence) for f in findings)
 
     if safe_only:
         safe = [f for f in findings if f.safe_to_delete]
@@ -429,8 +448,10 @@ def dead_code_command(
     # Production code in no judged language: an empty list is no clean bill.
     judged, not_judged = judged_split(languages)
     unjudged = not findings and not judged and bool(not_judged)
-    if coverage and fmt == "json":
-        notices.print(f"[dim]{coverage}[/dim]")
+    if fmt == "json":
+        # The output is a bare list, so what it leaves out goes to stderr.
+        for line in [*held_back, *([coverage] if coverage else [])]:
+            notices.print(f"[dim]{line}[/dim]")
 
     if fmt == "json":
         output = []
@@ -456,18 +477,14 @@ def dead_code_command(
         click.echo("# Dead Code Report\n")
         click.echo(f"**Total findings:** {'not judged' if unjudged else len(findings)}")
         if not unjudged:
-            click.echo(f"**Cleanup-candidate lines:** {report.deletable_lines}")
+            click.echo(f"**Cleanup-candidate lines:** {lines_ready}")
         click.echo()
         for f in findings:
             safe = " (cleanup-ready)" if f.safe_to_delete else ""
             name = f"`{f.symbol_name}`" if f.symbol_name else f"`{f.file_path}`"
             click.echo(f"- [{f.kind.value}] {name}: {f.reason} ({f.confidence:.0%}){safe}")
-        if report.hidden_below_threshold:
-            click.echo(
-                f"\n> {report.hidden_below_threshold} finding(s) hidden below threshold "
-                f"(confidence < {min_confidence:.2g}); "
-                f"pass `--min-confidence 0.0` to see them."
-            )
+        for line in held_back:
+            click.echo(f"\n> {line}")
         if coverage:
             click.echo(f"\n> {coverage}")
         return
@@ -501,24 +518,15 @@ def dead_code_command(
         get=lambda f, k: f.kind.value if k == "kind" else getattr(f, k),
     ):
         console.print(f"[dim]{line}[/dim]")
-    # confidence_summary is a {"high": N, ...} dict; interpolating it printed a
-    # raw Python repr, braces and quotes included, at the end of an otherwise
-    # formatted report.
     tiers = ", ".join(
-        f"{tier} {count}"
-        for tier in ("high", "medium", "low")
-        if (count := report.confidence_summary.get(tier, 0))
+        f"{tier} {tier_counts[tier]}" for tier in TIER_FLOORS if tier_counts[tier]
     )
     if not unjudged:
         console.print(
-            f"\nCleanup-candidate lines: [bold]{report.deletable_lines:,}[/bold]"
+            f"\nCleanup-candidate lines: [bold]{lines_ready:,}[/bold]"
             + (f" · findings by confidence: {tiers}" if tiers else "")
         )
-    if report.hidden_below_threshold:
-        console.print(
-            f"[dim]{report.hidden_below_threshold} finding(s) hidden below "
-            f"threshold (confidence < {min_confidence:.2g}); "
-            f"pass --min-confidence 0.0 to see them.[/dim]"
-        )
+    for line in held_back:
+        console.print(f"[dim]{line}[/dim]")
     if coverage:
         console.print(f"[dim]{coverage}[/dim]")

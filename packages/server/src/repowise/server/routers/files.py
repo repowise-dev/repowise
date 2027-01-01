@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.serving import is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import is_safe, serve_findings, split_listed
 from repowise.core.analysis.finding_registry import excluded_types, split_gated
 from repowise.core.analysis.health.aggregation import NLOC_NULL_REASON
 from repowise.core.analysis.health.marks import counts_in_score
@@ -28,6 +28,7 @@ from repowise.core.analysis.patch_coverage import file_on_disk_freshness
 from repowise.core.attribution import attribution_enabled
 from repowise.core.exclusion import build_exclude_spec, node_is_excluded
 from repowise.core.ids import is_external
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.shown import ungated
@@ -452,7 +453,7 @@ async def file_detail(
         "findings": [_finding_dict(f, slim=slim) for f in findings],
         "gated": gated,
         "trend": _file_trend_to_dict(file_trend(snapshots, file_path)),
-        "signals": _file_signals_to_dict(file_signals(git_meta, degrees)),
+        "signals": _file_signals_to_dict(file_signals(git_meta, degrees), file_path),
     }
 
     # --- Git history ------------------------------------------------------
@@ -549,6 +550,9 @@ async def file_detail(
             (dependents if inbound else dependencies).append(entry)
         graph = {
             "language": node.language,
+            # What an import of this file names instead of it, if it does: the
+            # inbound count is then that package's or module's.
+            "import_unit": REGISTRY.import_unit(node.node_id) or None,
             "is_entry_point": node.is_entry_point,
             "is_test": node.is_test,
             "symbol_count": node.symbol_count,
@@ -621,6 +625,9 @@ async def file_detail(
         .scalars()
         .all()
     )
+    listed, _need_a_look = split_listed(
+        serve_findings(dead_rows, **cross_repo_cut_inputs(request, repo_id))
+    )
     dead_code = [
         {
             "id": f.id,
@@ -631,7 +638,7 @@ async def file_detail(
             "lines": f.lines,
             "safe_to_delete": is_safe(f),
         }
-        for f in serve_findings(dead_rows, **cross_repo_cut_inputs(request, repo_id))
+        for f in listed
     ]
 
     document_symbols = await load_document_symbols(session, repo_id, repo.local_path, file_path)

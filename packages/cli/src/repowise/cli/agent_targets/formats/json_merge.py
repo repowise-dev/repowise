@@ -548,8 +548,8 @@ def merge_server_entries(servers: dict, new_entry: dict, *, keep_command: bool =
     """Deep-merge *new_entry* server definitions into *servers* in place.
 
     Generated keys overwrite the stored values, except with *keep_command* a
-    stored ``command`` that still launches (a bare ``repowise`` or an existing
-    absolute path to repowise) is kept so a refresh from a throwaway venv does
+    stored ``command`` that still launches (a bare ``repowise`` on PATH or an
+    existing absolute path to repowise) is kept so a refresh from a throwaway venv does
     not pin a repo-shared config to a path that will disappear. Per-user files
     pass false so they keep re-pinning the running install. Any other key the
     user added to the entry survives, most importantly an ``env`` block

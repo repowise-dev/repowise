@@ -58,6 +58,8 @@ class ReviewerEntry(BaseModel):
     ownership_pct: float
     #: Display name from git history; only on the change analysis.
     name: str | None = None
+    #: The same person's further addresses, counted in this row.
+    other_emails: list[str] = []
 
 
 class TestImpactEvidence(BaseModel):
@@ -184,6 +186,8 @@ class ChangedOwner(BaseModel):
     name: str | None = None
     #: Changed files this person is the primary owner of.
     files: int
+    #: The same person's further addresses, counted in this row.
+    other_emails: list[str] = []
 
 
 class BlastRadiusResponse(BaseModel):

@@ -90,10 +90,14 @@ def bring_commits_in(opts: UpdateOptions, repo_path: Path) -> Any:
     Returns the pass's outcome, or None when the index is at HEAD already. An
     index that never finished a sync is refused by the pass, as ``update`` does.
     """
+    from repowise.core.ingestion.change_detector import ChangeDetector
+    from repowise.core.pipeline.uncommitted_reads import undone_reads
     from repowise.core.update_lock import release_own_update_lock
 
     state, head = load_state(repo_path), get_head_commit(repo_path)
-    if head is None or state.get("last_sync_commit") == head:
+    synced = state.get("last_sync_commit") == head
+    # The stored graph can hold an edit that was undone without a commit.
+    if head is None or (synced and not undone_reads(state, ChangeDetector(repo_path))):
         return None
     # The run around this one owns the JSON event stream: this pass prints to stderr
     # then, and debug logs, which go to stdout, stay off.

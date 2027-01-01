@@ -377,7 +377,7 @@ def _confirm_endpoint(key: str, change: Any, root: Path) -> bool | None:
 
     A committed ``config.yaml`` endpoint is refused until someone here
     confirms it. Setting it from a terminal a person types into is that
-    confirmation, as saving it in Settings or running ``repowise init`` is.
+    confirmation, as saving it in Settings or a yes in ``repowise init`` is.
     A run with no console (an agent, a script) only writes the value, so a
     repo's own instructions cannot get an agent to confirm its host. The
     settings API writes the same key without confirming it. ``None`` when

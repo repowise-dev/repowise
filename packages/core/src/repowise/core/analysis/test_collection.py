@@ -21,15 +21,16 @@ and the gap as inputs is the upgrade.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import itertools
 import re
 import sys
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
 
 import structlog
 
@@ -1290,7 +1291,7 @@ async def _graph_candidates(
     read_source: Callable[[str], str | None] | None = None,
     groups: Mapping[str, Sequence[str]] | None = None,
     cancelled: Callable[[], bool] = _never,
-    helper_readers: bool = True,
+    tests_only: bool = False,
     cache_dir: Path | None = None,
 ) -> GraphCandidates:
     """``{target: [(test file, via), ...]}`` from the graph, each test file's importers, notes.
@@ -1311,8 +1312,9 @@ async def _graph_candidates(
 
     The import edges are read once per index state (:func:`cached_import_graphs`)
     and every walk runs over them in memory; *hops* is each candidate's distance to the
-    *changed* files (every target when not given; :func:`_test_hops`). A caller reading
-    only the candidates passes ``helper_readers=False``: the helper scan reads every
+    *changed* files (every target when not given; :func:`_test_hops`). A caller asking
+    only which tests each target has passes *tests_only*: their order and route labels
+    then mean nothing, and there are no hops and no helper scan, which reads every
     test file. *cache_dir* is handed to :func:`~.conftest_routes.scoped_candidates`.
     """
     from .conftest_routes import scoped_candidates
@@ -1329,7 +1331,7 @@ async def _graph_candidates(
     test_files = {f for f in indexed_tests if is_code_file(f)}
     graph, wide = await cached_import_graphs(session, repo_id)
     found, entries, calls = await _tier_picks(
-        session, repo_id, targets, test_files, roots, graph, wide, groups, cancelled
+        session, repo_id, targets, test_files, roots, graph, wide, groups, cancelled, tests_only
     )
     seeds = {t for picks in found.values() for t in picks}
     parents, parent_entries = await _test_importers(
@@ -1351,13 +1353,11 @@ async def _graph_candidates(
         cache_dir=cache_dir,
     )
     importers = {test: sorted(found_by) for test, found_by in parents.items()}
+    if tests_only:
+        return GraphCandidates(out, importers, notes, {}, {})
     sources = targets if changed is None else [t for t in targets if t in changed]
     hops = _test_hops(out, calls, wide.hops(sources), set(sources))
-    readers = (
-        _unimported_helper_readers(out, importers, indexed_tests, read_source)
-        if helper_readers
-        else {}
-    )
+    readers = _unimported_helper_readers(out, importers, indexed_tests, read_source)
     return GraphCandidates(out, importers, notes, hops, readers)
 
 
@@ -1432,6 +1432,7 @@ async def _tier_picks(
     wide=None,
     groups: Mapping[str, Sequence[str]] | None = None,
     cancelled: Callable[[], bool] = _never,
+    tests_only: bool = False,
 ) -> tuple[dict[str, dict[str, str]], dict[str, dict], dict[str, Mapping[str, Any]]]:
     """``{target: {test file: via}}``: a changed test itself, then the call and import walks.
 
@@ -1439,16 +1440,25 @@ async def _tier_picks(
     import walk, and the call walk's distances per target. *wide* is *graph*
     with the package ``__init__.py`` edges (:meth:`ImportGraph.with_package_inits`):
     a test only its walk finds is a ``package-init`` pick. A target *groups*
-    names is walked as one unit from its files.
+    names is walked as one unit from its files. With *tests_only* the plain import
+    walk is left out: the wide one finds every test it does, under another label.
     """
     from .test_reachability import tests_reaching_by_tier
     from .test_selection import PACKAGE_INIT_VIA, is_runnable_test
 
     reaching = await tests_reaching_by_tier(
-        session, repo_id, targets, test_files=test_files, import_graph=graph, groups=groups
+        session,
+        repo_id,
+        targets,
+        test_files=test_files,
+        import_graph=graph,
+        groups=groups,
+        rank=not tests_only,
     )
     walks = [(reaching, None)]
     imports = [(graph, "import-graph")] + ([(wide, PACKAGE_INIT_VIA)] if wide is not None else [])
+    if tests_only:
+        imports = imports[-1:]
     for g, via in imports:
         # Each walk can run for seconds on a wide change; an abandoned
         # selection stops between them instead of finishing every tier.
@@ -1462,6 +1472,7 @@ async def _tier_picks(
             test_files=test_files,
             import_graph=g,
             groups=groups,
+            rank=not tests_only,
         )
         walks.append((walked, via))
     # The widest import walk's routes: a superset of the plain one's.
@@ -1507,6 +1518,7 @@ async def _test_importers(
             import_depth=_IMPORT_CLOSURE_DEPTH,
             test_files=test_files,
             import_graph=graph,
+            rank=False,
         )
         frontier = set()
         for test, reached in walked.items():
@@ -1607,6 +1619,52 @@ async def select_for_change(
     return result, await asyncio.to_thread(select, change, result, config, checkout, plan)
 
 
+_Read = TypeVar("_Read")
+
+#: ``session.info`` entry :func:`one_test_lookup` keeps its answers under.
+_LOOKUP = "test_scope_lookup"
+
+
+@dataclass
+class _Lookup:
+    """What :func:`narrow_scopes` and :func:`read_once` read and answered so far."""
+
+    checkouts: dict[str, Checkout] = field(default_factory=dict)
+    narrowed: dict[tuple, list[str]] = field(default_factory=dict)
+    reads: dict[tuple, Any] = field(default_factory=dict)
+
+
+@contextlib.contextmanager
+def one_test_lookup(session) -> Iterator[None]:
+    """Within the block, :func:`narrow_scopes` answers each target once for every asker,
+    and the call edges are read once (:func:`~.test_reach.db.callers_held`).
+
+    For a caller that validates several sets of plans over one graph and one
+    checkout; it must write neither inside the block.
+    """
+    from .test_reach.db import callers_held
+
+    session.info[_LOOKUP] = _Lookup()
+    try:
+        with callers_held(session):
+            yield
+    finally:
+        session.info.pop(_LOOKUP, None)
+
+
+async def read_once(session, key: tuple, read: Callable[[], Awaitable[_Read]]) -> _Read:
+    """*read*'s answer, kept under *key* inside :func:`one_test_lookup`; read afresh outside.
+
+    Shared by every asker, so none changes it.
+    """
+    lookup = session.info.get(_LOOKUP)
+    if lookup is None:
+        return await read()
+    if key not in lookup.reads:
+        lookup.reads[key] = await read()
+    return lookup.reads[key]
+
+
 async def narrow_scopes(
     session, repo_id: str, reached: Mapping[str, Sequence[str]], test_files: Collection[str]
 ) -> dict[str, list[str]]:
@@ -1619,28 +1677,69 @@ async def narrow_scopes(
     only for targets that reached a scope. The conftests and pytest configs
     (nested ones included) come from :func:`read_checkout` of the indexed
     checkout. A target the walk gives nothing for, or a checkout that cannot
-    be read, keeps every test under each scope it reached. Keys may be symbol
-    ids (``path::name``); the walk starts at their file.
+    be read, keeps every test under each scope it reached. The tests of a scoped
+    target come in no useful order: rank them. Keys may be symbol
+    ids (``path::name``); the walk starts at their file. Inside
+    :func:`one_test_lookup` a target asked again with the same tests, in any
+    order, gets its first answer, unless a read failed for that one.
     """
+    from .test_reachability import cached_file_paths
+    from .test_selection import scope_kind
+
+    out = {t: list(v) for t, v in reached.items()}
+    scoped = {t: v for t, v in out.items() if any(scope_kind(x) for x in v)}
+    lookup = session.info.get(_LOOKUP) or _Lookup()
+    indexed = frozenset(test_files)
+    keys = {t: (repo_id, t, frozenset(v), indexed) for t, v in scoped.items()}
+    fresh = {t: v for t, v in scoped.items() if keys[t] not in lookup.narrowed}
+    if fresh and _LOOKUP in session.info:
+        # A target outside the index can decide which plugins count as local for its
+        # whole batch, so such a batch is neither split nor kept.
+        files = {t.split("::", 1)[0] for t in scoped}
+        try:
+            known = files <= await cached_file_paths(session, repo_id)
+        except Exception as exc:  # `_narrowed` has the fallback for a failed read
+            log.debug("narrow_scopes_paths_failed", error=str(exc))
+            known = False
+        if not known:
+            fresh, lookup = scoped, _Lookup(lookup.checkouts)
+    if fresh:
+        narrowed, complete = await _narrowed(session, repo_id, fresh, test_files, lookup.checkouts)
+        out.update(narrowed)
+        if complete:
+            lookup.narrowed.update((keys[t], tests) for t, tests in narrowed.items())
+    out.update((t, list(lookup.narrowed[keys[t]])) for t in scoped.keys() - fresh.keys())
+    return out
+
+
+async def _narrowed(
+    session,
+    repo_id: str,
+    scoped: Mapping[str, list[str]],
+    test_files: Collection[str],
+    checkouts: dict[str, Checkout],
+) -> tuple[dict[str, list[str]], bool]:
+    """:func:`narrow_scopes` for targets that each reached a scope, and whether every read worked."""
     from ..persistence.models import Repository
     from ..repo_config import get_repowise_dir
-    from .test_selection import expand_test_scopes, scope_kind
+    from .test_selection import expand_test_scopes, runnable_tests, scope_kind
 
-    scoped = {t: list(v) for t, v in reached.items() if any(scope_kind(x) for x in v)}
-    out = {t: list(v) for t, v in reached.items()}
-    if not scoped:
-        return out
     local = await session.get(Repository, repo_id)
     texts: dict[str, str] = {}
     read_source = cache_dir = None
+    complete = True
     if local is not None and local.local_path and Path(local.local_path).is_dir():
         try:
-            checkout = await asyncio.to_thread(read_checkout, local.local_path)
+            checkout = checkouts.get(local.local_path)
+            if checkout is None:
+                checkout = await asyncio.to_thread(read_checkout, local.local_path)
+                checkouts[local.local_path] = checkout
             texts = dict(checkout.pytest_texts)
             read_source = checkout.read
             cache_dir = get_repowise_dir(local.local_path)
         except Exception as exc:  # unread conftests keep every test under them
             log.debug("narrow_scopes_checkout_failed", error=str(exc))
+            complete = False
     files = sorted({t.split("::", 1)[0] for t in scoped})
     try:
         candidates = (
@@ -1650,18 +1749,21 @@ async def narrow_scopes(
                 files,
                 pytest_texts=texts,
                 read_source=read_source,
-                helper_readers=False,
+                tests_only=True,
                 cache_dir=cache_dir,
             )
         ).candidates
     except Exception as exc:  # the walk's own answer stands: every test under each scope
         log.debug("narrow_scopes_failed", error=str(exc))
         candidates = {}
+        complete = False
+    runnable = runnable_tests(test_files)
+    out: dict[str, list[str]] = {}
     for target, tests in scoped.items():
         scopes = [x for x in tests if scope_kind(x)]
         dirs = {str(PurePosixPath(s).parent) for s in scopes}
         picked = [t for t, _ in candidates.get(target.split("::", 1)[0], ())]
         under = [t for t in picked if any(d == "." or t.startswith(f"{d}/") for d in dirs)]
         kept = [x for x in tests if not scope_kind(x)]
-        out[target] = expand_test_scopes([*kept, *(under or scopes)], test_files)
-    return out
+        out[target] = expand_test_scopes([*kept, *(under or scopes)], test_files, runnable)
+    return out, complete

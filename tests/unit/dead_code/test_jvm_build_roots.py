@@ -297,6 +297,7 @@ def test_overlapping_declarations_of_a_keyword_name_count_once(body: str, refers
 @pytest.mark.parametrize("name", ["$Gson", "Foo$Bar", "Größe", "\u0915\u093f"])
 def test_a_name_the_scan_cannot_find_is_never_asked_about(name: str):
     """``JvmNameScope`` answers for ASCII identifiers; other names stop before it."""
+    from repowise.core.analysis.dead_code.mentions import Mentions
     from repowise.core.analysis.dead_code.models import DeadCodeFindingData
     from repowise.core.analysis.dead_code.name_occurrences import drop_bare_name_uses
 
@@ -325,7 +326,7 @@ def test_a_name_the_scan_cannot_find_is_never_asked_about(name: str):
         for line, symbol in ((2, name), (3, "Plain"))
     )
     # Asked about, the same-package use would drop it, as it drops ``Plain``.
-    assert drop_bare_name_uses([odd, plain], source_map) == [odd]
+    assert drop_bare_name_uses([odd, plain], Mentions(source_map)) == [odd]
 
 
 def test_a_writers_names_are_read_once_for_all_questions(monkeypatch):

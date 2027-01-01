@@ -28,7 +28,8 @@ should be proposed for removal.
 - "exports" → `--kind unused_export`
 - "methods" → `--kind unused_method` (C# only)
 - "packages" / "zombie" → `--kind zombie_package`
-- "strict" → `--min-confidence 0.7` (default is 0.4)
+- "strict" → `--min-confidence 0.7` (default is 0.5; whole files stay below 0.7)
+- "all" → `--min-confidence 0.4` (adds the findings the output counts as "need a look")
 
 Other flags: `--format json`, `--include-internals` (aggressive, private-symbol
 scan; higher false-positive rate), `--include-zombie-packages` /
@@ -43,7 +44,7 @@ in `.repowise/config.yaml` and restart the MCP server.
 ## Before suggesting any deletion
 
 - Confirm with the user; show the name, confidence, and why it looks dead.
-- Recently-touched "dead" code is more likely a false positive — flag it.
+- Read the evidence behind a finding. How long ago the file changed says nothing either way.
 - Dynamically-loaded patterns (plugins, handlers, adapters, framework routes)
   can look unused but aren't. Repowise filters the common cases; edge cases remain.
 - Double-check blast radius with `repowise risk --target <path>` before removing files

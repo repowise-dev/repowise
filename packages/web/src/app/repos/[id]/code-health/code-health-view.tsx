@@ -32,7 +32,7 @@ import { useCallback, useMemo, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { RotateCw } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
-import { ReleaseNotice } from "@repowise-dev/ui/shared/release-notice";
+import { ReleaseNotice } from "@/components/layout/release-notice";
 import { ViewTabs } from "@repowise-dev/ui/shared/view-tabs";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import { Button } from "@repowise-dev/ui/ui/button";
@@ -47,7 +47,7 @@ import {
 import { formatDateTime } from "@repowise-dev/ui/lib/format";
 import type { CodeHealthOverlay } from "@repowise-dev/ui/health";
 import type { DeadCodeSummary } from "@repowise-dev/types/dead-code";
-import { nothingJudged } from "@repowise-dev/ui/dead-code/dead-code-lede";
+import { deadCodeBadge } from "@repowise-dev/ui/dead-code/dead-code-lede";
 import {
   HEALTH_COUNTS,
   HEALTH_SCOPES,
@@ -271,8 +271,8 @@ export function CodeHealthView() {
     { revalidateOnFocus: false },
   );
   const badges: Partial<Record<CodeHealthTabId, number>> = {};
-  // No count over code no pass judged: a 0 badge would read as an all-clear.
-  if (deadCode && !nothingJudged(deadCode)) badges["dead-code"] = deadCode.total_findings;
+  const deadCodeCount = deadCode && deadCodeBadge(deadCode);
+  if (deadCodeCount !== undefined) badges["dead-code"] = deadCodeCount;
 
   const setTab = useCallback(
     (next: string) => {
@@ -377,18 +377,21 @@ export function CodeHealthView() {
       }
     >
       {/* Replaced each release that moves health scores, and keyed with that
-          release's version so a reader who dismissed an earlier one sees it. */}
-      <ReleaseNotice
-        id="health-scoring"
-        version="0.65.0"
-        title={t("coChangeNoticeTitle")}
-        detail={t("coChangeNoticeBody")}
-        detailLabel={t("coChangeNoticeMore")}
-        hideLabel={t("coChangeNoticeLess")}
-        dismissLabel={tc("dismiss")}
-      >
-        {t("coChangeNoticeLine")}
-      </ReleaseNotice>
+          release's version so a reader who dismissed an earlier one sees it.
+          Dead code has a notice of its own. */}
+      {activeTab !== "dead-code" && (
+        <ReleaseNotice
+          id="health-scoring"
+          version="0.66.0"
+          title={t("coChangeNoticeTitle")}
+          detail={t("coChangeNoticeBody")}
+          detailLabel={t("coChangeNoticeMore")}
+          hideLabel={t("coChangeNoticeLess")}
+          dismissLabel={tc("dismiss")}
+        >
+          {t("coChangeNoticeLine")}
+        </ReleaseNotice>
+      )}
 
       {meta ? (
         <p className="-mt-3 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">

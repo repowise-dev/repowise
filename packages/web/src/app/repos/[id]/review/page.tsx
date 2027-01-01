@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { getTranslations } from "next-intl/server";
+import { PageReleaseNotice } from "@/components/layout/release-notice";
 import { ImpactTab } from "@/components/risk/impact-tab";
 import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
@@ -18,6 +19,7 @@ export default async function ReviewPage({ params }: { params: Promise<{ id: str
   const t = await getTranslations("views.review");
   return (
     <PageShell icon={<VIEW_ICONS.review />} title={t("title")}>
+      <PageReleaseNotice page="review" />
       <ImpactTab repoId={id} />
     </PageShell>
   );

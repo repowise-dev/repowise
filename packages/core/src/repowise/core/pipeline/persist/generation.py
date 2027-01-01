@@ -56,8 +56,9 @@ async def persist_kg(kg: Any, session: Any, repo_id: str) -> None:
         await upsert_kg_tour_steps(session, repo_id, kg.tour)
 
     # Project-level curated meta (ranked entry points from the curation pass).
+    # An empty list is an answer: the files stored before are entry points no more.
     project = getattr(kg, "project", None)
-    if isinstance(project, dict) and project.get("entry_points"):
+    if isinstance(project, dict) and project.get("entry_points") is not None:
         await upsert_kg_project_meta(
             session,
             repo_id,

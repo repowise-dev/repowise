@@ -154,11 +154,11 @@ def test_single_package_repo_renders_a_one_row_table(sample_config):
         total_loc=10,
         entry_points=[],
     )
-    stats = [{"name": "only", "path": "packages/only", "files": 1, "languages": ["python"]}]
+    stats = [{"name": "only", "path": "packages/only", "files": 1, "languages": ["csharp"]}]
     table = build_package_table(stats)
     assert table is not None
     assert len(table.splitlines()) == 3
-    assert "| only | `packages/only` | 1 | python |" in table
+    assert "| only | `packages/only` | 1 | C# |" in table
     del one
 
 
@@ -293,7 +293,7 @@ async def test_generator_embeds_the_table_on_the_deterministic_page(structure, p
     )
 
     assert "| Package | Path | Files | Languages |" in page.content
-    assert "| core | `packages/core` | 3 | python |" in page.content
+    assert "| core | `packages/core` | 3 | Python |" in page.content
     # and the bullet list it replaced is gone, not sitting above it
     assert "- **core** (`packages/core`" not in page.content
     assert page.content.count("## Packages") == 1

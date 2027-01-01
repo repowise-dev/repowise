@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { StrictMode } from "react";
+import { StrictMode, useEffect } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReleaseMoment } from "./release-moment";
@@ -40,6 +40,20 @@ describe("ReleaseMoment", () => {
     render(<ReleaseMoment />);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(window.localStorage.getItem("repowise:last-seen-server-version")).toBe("0.57.0");
+  });
+
+  it("stays quiet on a first visit to a page that stores a key of its own", () => {
+    function Page() {
+      useEffect(() => window.localStorage.setItem("repowise_chat_hint_seen", "1"), []);
+      return null;
+    }
+    render(
+      <>
+        <Page />
+        <ReleaseMoment />
+      </>,
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("shows the quiet note after a patch upgrade", () => {

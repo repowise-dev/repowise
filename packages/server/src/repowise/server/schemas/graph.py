@@ -161,7 +161,7 @@ class NodeSearchResult(BaseModel):
 
 
 class DeadCodeGraphNodeResponse(GraphNodeResponse):
-    confidence_group: str  # "certain" | "likely" | "neighbor"
+    confidence_group: str  # "likely" | "neighbor"
 
 
 class DeadCodeGraphResponse(BaseModel):

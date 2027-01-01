@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from repowise.cli.commands.doctor_cmd import collect_repo_checks
 from repowise.cli.commands.update_cmd import command
 from repowise.cli.commands.update_cmd.command import release_update_lock
 from repowise.cli.main import cli
@@ -166,6 +167,8 @@ def test_a_stopped_docs_run_keeps_its_index_and_the_next_one_writes_the_pages(
         "config_fingerprint",
         "config_dependency_fingerprints",
         "phase_timings",
+        "phase_cpu_seconds",
+        "pages_rendered",
     ):
         assert state.get(key) == before.get(key), key
     assert _freshness(root)["file_page:a.py"] == "stale"
@@ -623,6 +626,8 @@ def test_the_index_is_readable_when_the_first_page_starts(repo, monkeypatch) -> 
     # The scan would compete with the page writes.
     assert events == ["pages", "scan"]
     assert _state(root)["phase_timings"]["run"] > 0
+    assert _state(root)["phase_cpu_seconds"]["run"] > 0
+    assert _state(root)["pages_rendered"] > 0
 
 
 def test_a_failed_index_step_is_marked_before_the_pages_and_stays_marked(repo, monkeypatch) -> None:
@@ -646,6 +651,261 @@ def test_a_failed_index_step_is_marked_before_the_pages_and_stays_marked(repo, m
     state = _state(root)
     assert state["pending_repair"] == marker
     assert state["last_docs_commit"] == head
+
+
+def _failed_symbols(
+    root: Path, monkeypatch, *args: str, step: str = "persist.persist_incremental_symbols"
+) -> None:
+    async def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(f"repowise.core.pipeline.{step}", boom)
+        done = _update(root, "--provider", "mock", *args)
+    assert done.exit_code == 0, done.output
+    assert "pending_repair" in _state(root)
+
+
+def test_the_next_docs_update_repairs_what_an_earlier_one_did_not_store(repo, monkeypatch) -> None:
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    assert "gamma" not in _symbols(root)
+
+    # Does not touch the file whose symbols are owed.
+    (root / "b.py").write_text("def beta():\n    return 5\n", encoding="utf-8")
+    _commit(root, "c2")
+    done = _update(root, "--provider", "mock")
+
+    assert done.exit_code == 0, done.output
+    assert "gamma" in _symbols(root)
+    assert "pending_repair" not in _state(root)
+
+
+def _unfinished(root: Path) -> list[Any]:
+    """What ``status`` and ``doctor`` say of an update that could not store everything."""
+    args = ["status", str(root), "--no-workspace", "--format", "json"]
+    status = CliRunner().invoke(cli, args)
+    assert status.exit_code == 0, status.output
+    rows = {row.id: (row.level, row.detail, row.fix) for row in collect_repo_checks(root)}
+    return [json.loads(status.output)["unfinished_update"], rows.get("unfinished-update")]
+
+
+def test_status_and_doctor_name_a_repair_until_their_command_ran(repo, monkeypatch) -> None:
+    root, _first = repo
+    assert _unfinished(root) == [None, None]
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    monkeypatch.chdir(root)
+    command = "repowise update --index-only"
+    line = (
+        "An earlier update could not store everything (Symbol persist). "
+        f"`{command}` settles it."
+    )
+    assert _unfinished(root) == [line, ("warn", line, command)]
+    table = CliRunner().invoke(cli, ["status", str(root), "--no-workspace"], terminal_width=400)
+    assert "Unfinished update" in table.output
+
+    done = CliRunner().invoke(cli, [*command.split()[1:], str(root), "--no-workspace"])
+    release_update_lock(root)
+    assert done.exit_code == 0, done.output
+    assert "gamma" in _symbols(root)
+    assert _unfinished(root) == [None, None]
+
+
+def test_a_repair_no_update_can_redo_is_named_no_longer(repo, monkeypatch) -> None:
+    from repowise.core.pipeline.incremental import repair
+
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    given_up = lambda _repo, _state, base, _head: (base, "the range has grown")  # noqa: E731
+    monkeypatch.setattr(repair, "resolve_repair_base", given_up)
+    done = _update(root, "--index-only")
+    assert "Dropping the pending repair" in done.output
+    assert _unfinished(root) == [None, None]
+
+
+def test_an_init_leaves_no_earlier_repair(repo, monkeypatch) -> None:
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    args = ["init", str(root), "--provider", "mock", "--yes", "--force"]
+    result = CliRunner().invoke(cli, args)
+    release_update_lock(root)
+    assert result.exit_code == 0, result.output
+    assert "pending_repair" not in _state(root)
+
+
+def test_the_owed_repair_is_settled_after_a_reset_to_its_commit(repo) -> None:
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    assert _update(root, "--index-only").exit_code == 0
+    assert "gamma" in _symbols(root)
+    marker = {"from_commit": _git(root, "rev-parse", "HEAD~1"), "steps": ["Git persist"]}
+    state = json.dumps({**_state(root), "pending_repair": marker})
+    (root / ".repowise" / "state.json").write_text(state, encoding="utf-8")
+    _git(root, "reset", "-q", "--hard", "HEAD~1")
+    done = _update(root, "--index-only")
+    assert done.exit_code == 0, done.output
+    assert "gamma" not in _symbols(root)
+    assert _unfinished(root) == [None, None]
+
+
+def test_the_command_status_names_is_for_that_repo(repo, monkeypatch) -> None:
+    from repowise.core.workspace import RepoEntry, WorkspaceConfig
+    from repowise.core.workspace.members import quoted_path
+
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    entry = RepoEntry(path=root.name, alias="api", is_primary=True)
+    WorkspaceConfig(repos=[entry], default_repo="api").save(root.parent)
+    monkeypatch.chdir(root.parent)
+    status = CliRunner().invoke(cli, ["status", "--workspace", "--format", "json"])
+    assert status.exit_code == 0, status.output
+    [member] = json.loads(status.output[status.output.index("{") :])["repos"]
+    command = member["unfinished_update"].split("`")[1]
+    assert command == f"repowise update {quoted_path(root)} --index-only"
+    doctor = CliRunner().invoke(cli, ["doctor", "--workspace", "--format", "json"])
+    checks = json.loads(doctor.output[doctor.output.index("{") :])["checks"]
+    assert [c["fix"] for c in checks if c["id"] == "unfinished-update"] == [command]
+    done = CliRunner().invoke(cli, ["update", "--repo", "api", "--index-only"])
+    release_update_lock(root)
+    assert done.exit_code == 0, done.output
+    assert "gamma" in _symbols(root)
+    assert "pending_repair" not in _state(root)
+
+
+def test_the_workspace_update_says_which_repair_it_gave_up(repo, monkeypatch) -> None:
+    from repowise.core.workspace import RepoEntry, WorkspaceConfig
+
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    # A rebase leaves the recorded commit outside the history of the new HEAD.
+    _git(root, "checkout", "-q", "--orphan", "rebased")
+    _commit(root, "rewritten")
+    state = _state(root)
+    state["last_sync_commit"] = _git(root, "rev-parse", "HEAD").strip()
+    (root / ".repowise" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    entry = RepoEntry(path=root.name, alias="api", is_primary=True)
+    WorkspaceConfig(repos=[entry], default_repo="api").save(root.parent)
+    monkeypatch.chdir(root.parent)
+    done = CliRunner().invoke(cli, ["update", "--repo", "api", "--index-only"])
+    release_update_lock(root)
+    assert done.exit_code == 0, done.output
+    said = "".join(done.output.split())
+    assert "isnotanancestor" in said
+    assert f"{root}--force`torebuildtheindex" in said
+    assert "pending_repair" not in _state(root)
+
+
+@pytest.mark.parametrize("empty_commit", [False, True])
+def test_an_update_without_a_changed_file_leaves_the_repair(
+    repo, monkeypatch, empty_commit
+) -> None:
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    marker = _state(root)["pending_repair"]
+    if empty_commit:
+        _git(root, "commit", "-q", "--allow-empty", "-m", "c2")
+    done = _update(root, "--provider", "mock")
+
+    assert done.exit_code == 0, done.output
+    assert _state(root)["pending_repair"] == marker
+
+
+def test_a_repair_re_reads_a_file_that_went_back_since_the_pages(repo, monkeypatch) -> None:
+    """The pages know the file as the failed update left it, the marker as it was before."""
+    root, _first = repo
+    before = (root / "a.py").read_text(encoding="utf-8")
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch, step="persist.persist_incremental_security_findings")
+    assert "gamma" in _symbols(root)
+    (root / "a.py").write_text(before, encoding="utf-8")
+    _commit(root, "c2")
+    _failed_symbols(root, monkeypatch, "--index-only")
+    assert "gamma" in _symbols(root)
+    (root / "b.py").write_text("def beta():\n    return 5\n", encoding="utf-8")
+    _commit(root, "c3")
+    done = _update(root, "--provider", "mock")
+
+    assert done.exit_code == 0, done.output
+    assert "gamma" not in _symbols(root)
+
+
+def test_a_step_that_keeps_failing_asks_the_model_nothing_again(repo, monkeypatch) -> None:
+    from repowise.core.providers.llm.mock import MockProvider
+
+    root, _first = repo
+    config = root / ".repowise" / "config.yaml"
+    sources = "sources: {inline_marker: {enabled: true, llm: true}}"
+    config.write_text(
+        f"{config.read_text(encoding='utf-8')}\ndecisions: {{update_mining: true, {sources}}}\n",
+        encoding="utf-8",
+    )
+    done = _update(root, "--provider", "mock")
+    assert done.exit_code == 0, done.output
+
+    prompts: list[str] = []
+    real = MockProvider.generate
+
+    async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> Any:
+        prompts.append(user_prompt)
+        return await real(self, system_prompt, user_prompt, **kwargs)
+
+    monkeypatch.setattr(MockProvider, "generate", generate)
+    asked = []
+    for name, text in (
+        ("ledger.py", "# WHY: the ledger closes before noon\nCLOSED = 1\n"),
+        ("other.py", "# WHY: two is enough\nOTHER = 2\n"),
+        ("third.py", "# WHY: three is a crowd\nTHIRD = 3\n"),
+    ):
+        (root / name).write_text(text, encoding="utf-8")
+        _commit(root, name)
+        prompts.clear()
+        _failed_symbols(root, monkeypatch)
+        marked = [prompt for prompt in prompts if "Marker (WHY)" in prompt]
+        asked.append([n for n in ("ledger.py", "other.py", "third.py") if n in "".join(marked)])
+        assert name == "ledger.py" or not any("closes before noon" in p for p in prompts)
+
+    assert asked == [["ledger.py"], ["other.py"], ["third.py"]]
+
+
+def test_a_docs_update_from_an_older_commit_repairs_an_edit_that_came_and_went(
+    repo, monkeypatch
+) -> None:
+    root, first = repo
+    before = (root / "a.py").read_text(encoding="utf-8")
+    _add_function(root)
+    _commit(root, "c1")
+    done = CliRunner().invoke(cli, ["update", str(root), "--index-only", "--no-workspace"])
+    release_update_lock(root)
+    assert done.exit_code == 0, done.output
+    assert _state(root)["last_docs_commit"] == first
+    (root / "a.py").write_text(before, encoding="utf-8")
+    _commit(root, "c2")
+    _failed_symbols(root, monkeypatch, "--index-only")
+    assert "gamma" in _symbols(root)
+    (root / "b.py").write_text("def beta():\n    return 5\n", encoding="utf-8")
+    _commit(root, "c3")
+
+    done = _update(root, "--provider", "mock")
+
+    assert done.exit_code == 0, done.output
+    assert "gamma" not in _symbols(root)
+    assert "pending_repair" not in _state(root)
 
 
 def test_a_missing_provider_does_not_cost_the_index(repo, monkeypatch) -> None:

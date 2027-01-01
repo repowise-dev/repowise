@@ -44,6 +44,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from ..framework_facts import NUXT, NUXT_CONFIGS, npm_manifests, nuxt_src_dir
+from ..framework_facts.nuxt import COMPONENTS_KEY_RE, PATH_PREFIX_OFF_RE
 from ..sfc_source import vue_component_name_from_stem
 from .ts_workspace import _probe_path
 
@@ -57,8 +58,6 @@ _COMPONENT_EXTENSIONS = (".vue", ".tsx", ".jsx", ".ts", ".js", ".mts", ".mjs")
 _SCRIPT_EXTENSIONS = (".ts", ".js", ".mts", ".mjs", ".tsx", ".jsx")
 # Nuxt's default ``ignore``: never a component or an auto-import.
 _IGNORED_RE = re.compile(r"\.(?:spec|test|stories)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$")
-_PATH_PREFIX_OFF_RE = re.compile(r"\bpathPrefix\s*:\s*false\b")
-_COMPONENTS_KEY_RE = re.compile(r"(?m)^\s*components\s*:")
 # scule's splitByCase: separators, then lower->Upper and UPPER->Upperlower boundaries.
 _SPLIT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z0-9]+|[A-Z]+|\d+")
 
@@ -136,10 +135,10 @@ def _unique(pairs: list[tuple[str, str]]) -> dict[str, str]:
 
 
 def _components(ctx: ResolverContext, src: str, config: str) -> dict[str, str]:
-    path_prefix = not _PATH_PREFIX_OFF_RE.search(config)
+    path_prefix = not PATH_PREFIX_OFF_RE.search(config)
     # Nuxt's default dirs make ``global/`` and ``islands/`` roots of their own;
     # a ``components:`` key replaces those defaults.
-    own_roots = ("global/", "islands/") if not _COMPONENTS_KEY_RE.search(config) else ()
+    own_roots = ("global/", "islands/") if not COMPONENTS_KEY_RE.search(config) else ()
     base = _join(src, "components") + "/"
     pairs: list[tuple[str, str]] = []
     for path in ctx.sorted_paths:

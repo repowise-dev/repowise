@@ -172,8 +172,11 @@ def settle_small_table_loops(walked: Iterable[tuple[Any, Any]], index: ModelInde
     Python ``Repository``."""
     scales, names_only = table_scales(index), TableScales({})
     for pf, fcx in walked:
-        if any(h.loop is not None and h.loop.read_tables for h in fcx.perf_hits):
+        tables = {t for h in fcx.perf_hits if h.loop is not None for t in h.loop.read_tables}
+        if tables:
             judge = scales if pf.file_info.language == "python" else names_only
+            for table in tables if judge is scales else ():
+                index.note(pf.file_info.path, "table", table)
             fcx.perf_hits = [_settled(hit, judge) for hit in fcx.perf_hits]
 
 

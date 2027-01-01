@@ -14,6 +14,8 @@ from typing import Any
 RANDOM_ID = re.compile(r"\b[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}\b")
 #: A time read from the clock. Dates out of git have no fraction of a second.
 CLOCK = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d\.(?!000000)\d{6}(\+00:00)?")
+#: A date out of git, or one of a million clock times.
+WHOLE = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d\.000000(\+00:00)?")
 
 
 def differences(before: Path, after: Path) -> list[str]:
@@ -45,9 +47,15 @@ def _rows(store: sqlite3.Connection, table: str) -> Counter[tuple[Any, ...]]:
     kept = ", ".join(f'"{name}"' for name in columns if name != "id")
     if not kept:  # only ids: their number is all there is to compare
         return Counter(() for _ in store.execute(f'SELECT 1 FROM "{table}"'))
-    return Counter(
-        tuple(map(_value, row)) for row in store.execute(f'SELECT {kept} FROM "{table}"')
-    )
+    rows = [tuple(map(_value, row)) for row in store.execute(f'SELECT {kept} FROM "{table}"')]
+    return Counter(zip(*map(_clocks, zip(*rows, strict=True)), strict=True))
+
+
+def _clocks(column: tuple[Any, ...]) -> tuple[Any, ...]:
+    """*column* without the whole seconds, if its other times are read from the clock."""
+    if "<clock>" not in column:
+        return column
+    return tuple("<clock>" if isinstance(v, str) and WHOLE.fullmatch(v) else v for v in column)
 
 
 def _value(value: Any) -> Any:

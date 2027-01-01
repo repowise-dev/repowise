@@ -20,6 +20,7 @@ is why the CLI creates the repository row *before* starting the pipeline
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -78,6 +79,11 @@ async def _refresh_planner_stats(session_factory: Any, timings: Any | None) -> N
             await refresh_planner_stats(engine)
     except Exception as exc:  # the rows are committed; slower plans are the only cost
         logger.warning("resume_checkpoint_planner_stats_failed", error=str(exc))
+
+
+def _every_source_finished(decision_report: Any | None) -> bool:
+    """Whether extraction ran and no source failed or was stopped at the limit."""
+    return decision_report is not None and not getattr(decision_report, "failures", None)
 
 
 class ResumeController:
@@ -319,26 +325,30 @@ class ResumeController:
         # A best-effort step the write logged and skipped is retried by the
         # final persist, which writes the analysis rows again only then.
         self._analysis_persisted = complete is not False
-        extraction_completed = decision_report is not None
-        decisions_count = (
-            len(getattr(decision_report, "decisions", []) or []) if extraction_completed else 0
-        )
+        decisions_count = len(getattr(decision_report, "decisions", None) or [])
         await self._ledger.mark_completed(
             ResumePhase.ANALYSIS,
             metadata={
-                "decision_extraction_completed": extraction_completed,
+                "decision_extraction_completed": _every_source_finished(decision_report),
                 "decisions_count": decisions_count,
             },
         )
         logger.info("resume_checkpoint_analysis", repo_id=self._repo_id)
 
+    async def decisions_read(self) -> str | None:
+        """Fingerprint of the input a model read every decision from, saved with ANALYSIS."""
+        job = await self._ledger.get_completed_job(ResumePhase.ANALYSIS)
+        return job.metadata.get("decisions_read") if job is not None else None
+
     async def has_completed_decision_extraction(self) -> bool:
-        """True iff the completed ANALYSIS phase recorded that decision extraction ran."""
+        """True iff the completed ANALYSIS phase recorded that every decision source finished."""
         job = await self._ledger.get_completed_job(ResumePhase.ANALYSIS)
         if job is None:
             return False
-        if job.metadata.get("decision_extraction_completed") is True:
-            return True
+        recorded = job.metadata.get("decision_extraction_completed")
+        if recorded is not None:
+            return recorded is True
+        # A ledger from before the mark was kept: stored rows are the only sign.
         from repowise.core.persistence import get_session
         from repowise.core.persistence.crud import list_decisions
 
@@ -355,8 +365,17 @@ class ResumeController:
         self,
         decision_report: Any,
         progress: Any | None = None,
-    ) -> None:
-        """Persist backfilled decisions for a resumed run and record completion."""
+        *,
+        git_metadata_list: Sequence[dict] = (),
+        vector_store: Any | None = None,
+        repo_path: str | None = None,
+        decisions_read: str | None = None,
+    ) -> bool:
+        """Persist decisions extracted after the analysis checkpoint and record completion,
+        unless a source failed: a resumed run then reads them again.
+
+        False when the write failed, which was then said to the user.
+        """
         from repowise.core.persistence import get_session
 
         view = SimpleNamespace(
@@ -364,15 +383,24 @@ class ResumeController:
             health_report=None,
             decision_report=decision_report,
             doc_drift_report=None,
-            git_metadata_list=[],
+            git_metadata_list=list(git_metadata_list),
             generated_pages=None,
-            vector_store=None,
+            vector_store=vector_store,
+            repo_path=repo_path,
         )
         try:
             async with get_session(self._sf) as session:
                 await persist_analysis(view, session, self._repo_id)
             decisions_count = len(getattr(decision_report, "decisions", []) or [])
-            await self.mark_decision_extraction_completed(count=decisions_count)
+            # Only on a completed analysis: the mark must not stand in for a failed one.
+            if (
+                _every_source_finished(decision_report)
+                and await self._ledger.get_completed_job(ResumePhase.ANALYSIS) is not None
+            ):
+                await self.mark_decision_extraction_completed(
+                    decisions_count, decisions_read=decisions_read
+                )
+            return True
         except Exception as exc:
             logger.warning("resume_backfill_decision_persist_failed", error=str(exc))
             emit_warning(
@@ -380,12 +408,19 @@ class ResumeController:
                 f"Backfilled decisions not saved ({exc}); "
                 "a subsequent resumed run will re-run decision extraction.",
             )
+            return False
 
-    async def mark_decision_extraction_completed(self, count: int = 0) -> None:
+    async def mark_decision_extraction_completed(
+        self, count: int = 0, *, decisions_read: str | None = None
+    ) -> None:
         """Update the completed ANALYSIS job record to reflect that decision extraction finished."""
         await self._ledger.mark_completed(
             ResumePhase.ANALYSIS,
-            metadata={"decision_extraction_completed": True, "decisions_count": count},
+            metadata={
+                "decision_extraction_completed": True,
+                "decisions_count": count,
+                "decisions_read": decisions_read,
+            },
         )
 
     async def mark_phase_complete(self, phase: ResumePhase) -> None:

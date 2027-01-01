@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
-import gc
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
+from repowise.core.gc_pause import cyclic_gc_paused
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log, logger
+from .changes import (
+    FAILED,
+    NO_SNAPSHOT,
+    REPAIR,
+    SHORT_GRAPH,
+    GraphDelta,
+    Unknown,
+    compare_graphs,
+    moved_counts,
+)
 from .loaders import rank_fresh_git_rows
 
 
@@ -690,6 +700,7 @@ def _traverse_repo(
     *,
     include_submodules: bool,
     include_nested_repos: bool,
+    read_only: bool,
     timings: PhaseTimings | None,
 ) -> tuple[Any, list[Any], Any, list[str]]:
     """Walk once, build file metadata, and derive repo structure.
@@ -705,6 +716,7 @@ def _traverse_repo(
         extra_exclude_patterns=exclude_patterns or None,
         include_submodules=include_submodules,
         include_nested_repos=include_nested_repos,
+        records_dir=None if read_only else Path(repo_path) / ".repowise",
     )
     with timed(timings, "rebuild.traverse"):
         all_paths = list(traverser._walk())
@@ -800,6 +812,8 @@ def _new_update_graph_builder(
     return builder
 
 
+# Nodes, edges and resolver indexes outlive the build: a collection finds no cycle to free.
+@cyclic_gc_paused()
 def _build_update_graph(
     repo_path: Any,
     graph_builder: Any,
@@ -831,14 +845,6 @@ def _build_update_graph(
     """
     if timings is not None:
         timings.start("rebuild.graph")
-    # The cyclic collector is off for the build. What it allocates (nodes,
-    # edges, resolver indexes) lives past it, and every full collection its
-    # allocations trigger walks the seed snapshot and every parse again: 13-15 s
-    # of a 60-75 s patch on a 62k-file repository, with no cycle to free.
-    # Ceiling: cyclic garbage made during the build waits for the next
-    # collection after it; reference counting still frees everything else.
-    collecting = gc.isenabled()
-    gc.disable()
     try:
         parsed_files, source_map, unparsed = _add_parsed_files(
             graph_builder, file_bytes, merged, collect_sources
@@ -895,8 +901,6 @@ def _build_update_graph(
         )
         return parsed_files, source_map, unparsed, verdict
     finally:
-        if collecting:
-            gc.enable()
         if timings is not None:
             timings.stop("rebuild.graph")
 
@@ -960,6 +964,7 @@ pass reads the sources.
         exclude_patterns,
         include_submodules=include_submodules,
         include_nested_repos=include_nested_repos,
+        read_only=read_only,
         timings=timings,
     )
 
@@ -1247,14 +1252,16 @@ async def _load_update_seed(
     The last value says whether the loaded snapshot was set aside for the save
     to put back (:func:`~.graph_seed.invalidate_seed_edge_cache`).
     """
-    if not enabled:
-        return None, None, False
     from .graph_seed import (
         invalidate_seed_edge_cache,
         load_seed_edges,
         load_seed_edges_for_reconciliation,
     )
 
+    if not enabled:
+        # Nor may a later update trust it: this one saves none.
+        invalidate_seed_edge_cache(repo_path)
+        return None, None, False
     with timed(timings, "rebuild.seed_load"):
         seed_edges = await load_seed_edges(repo_path)
         previous_seed_edges = seed_edges or await load_seed_edges_for_reconciliation(repo_path)
@@ -1305,6 +1312,42 @@ def _replay_graph_metrics(
     graph_builder.graph_metrics_reused = True
     log("Graph unchanged: reusing the last run's graph metrics")
     return True
+
+
+def _graph_delta(
+    repo_path: Any,
+    graph_builder: Any,
+    parsed_files: list,
+    *,
+    seeded: bool,
+    retry_prune: bool,
+    log: LogFn,
+) -> GraphDelta | Unknown:
+    """What this update moved in the graph (:mod:`.changes`).
+
+    *seeded* says that the snapshot passed every check a patch needs; one read
+    only to put rows back did not. In an update that repairs an earlier range the
+    comparison holds for the graph alone, and other tables may lag it by more.
+    """
+    from ...workspace.update.state import read_repo_state
+    from ..persist.graph import _graph_is_complete
+
+    # First: a graph that stays short is never saved, and that is the reason to name.
+    if not _graph_is_complete(graph_builder, parsed_files):
+        return Unknown(SHORT_GRAPH)
+    previous = getattr(graph_builder, "previous_seed_edges", None)
+    if not seeded or previous is None:
+        return Unknown(NO_SNAPSHOT)
+    if retry_prune or read_repo_state(Path(repo_path)).get("pending_repair"):
+        return Unknown(REPAIR)
+    if graph_builder.graph_unmoved:
+        return GraphDelta()
+    try:
+        return compare_graphs(graph_builder.graph(), previous)
+    except Exception as exc:
+        # The update is good without it: every reader has a full pass.
+        log(f"[yellow]Graph comparison skipped: {exc}[/yellow]")
+        return Unknown(FAILED)
 
 
 async def rebuild_graph_and_git(
@@ -1415,6 +1458,15 @@ async def rebuild_graph_and_git(
                     previous_seed_edges,
                     {pf.file_info.path for pf in parsed_files},
                 )
+    else:
+        from .graph_seed import stored_unparsed_rows
+
+        graph_builder.rebuilt_without_snapshot = patch_graph
+        graph_builder.stored_unparsed_rows = await stored_unparsed_rows(
+            repo_path,
+            graph_builder.traversed_file_paths,
+            {pf.file_info.path for pf in parsed_files},
+        )
 
     git_meta_map = await _index_git_metadata(
         repo_path,
@@ -1439,6 +1491,15 @@ async def rebuild_graph_and_git(
     reused = _replay_graph_metrics(repo_path, graph_builder, timings, log)
     if not reused:
         await _prime_graph_metrics(graph_builder, timings, log)
+    with timed(timings, "rebuild.graph_delta"):
+        graph_builder.graph_delta = _graph_delta(
+            repo_path,
+            graph_builder,
+            parsed_files,
+            seeded=seed_edges is not None,
+            retry_prune=retry_prune,
+            log=log,
+        )
     # Nothing after this point changes the graph, so the metrics describe the
     # graph the snapshot will hold (init primes them before its co-change
     # edges go in, and so never stores a memo).
@@ -1452,6 +1513,7 @@ async def rebuild_graph_and_git(
     graph_builder.incremental_graph_decision |= {
         "edited_files": sum(not _excluded(fd.path) for fd in file_diffs),
         "indexed_files": len(parsed_files),
+        "moved": moved_counts(graph_builder.graph_delta),
     }
     if reused:
         graph_builder.incremental_graph_decision["metrics"] = "reused"

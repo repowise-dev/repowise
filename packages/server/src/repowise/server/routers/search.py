@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.exc import SQLAlchemyError
 
 from repowise.core.persistence.search import SearchResult
+from repowise.core.private_paths import is_private_path
 from repowise.core.providers.embedding import store_has_semantic_vectors
 from repowise.server.deps import (
     get_fts,
@@ -171,8 +172,15 @@ async def _fulltext(request: Request, query: str, limit: int, *, repo_id, primar
 
 
 def _held_by(repository_id: str | None, results: list[SearchResult]) -> list[SearchResult]:
-    """*results* naming their repository. A vector store belongs to one and does not know it."""
-    return [replace(r, repository_id=repository_id) for r in results]
+    """*results* naming their repository. A vector store belongs to one and does not know it.
+
+    A decision's row names the file it was mined from; a private one is left out.
+    """
+    return [
+        replace(r, repository_id=repository_id)
+        for r in results
+        if not is_private_path(r.target_path)
+    ]
 
 
 async def _semantic(request: Request, query: str, limit: int, *, repo_id, primary_vs):

@@ -38,6 +38,7 @@ from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 from repowise.core.fsutils import replace_with_retry
+from repowise.core.providers.llm.base import LOCAL_SERVER_API_KEY
 from repowise.core.providers.llm.registry import (
     PROVIDER_API_KEY_ENVS,
     PROVIDER_AUTODETECT_ORDER,
@@ -48,15 +49,14 @@ from repowise.core.providers.llm.registry import (
     provider_kwargs,
 )
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
+from repowise.core.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
 GLOBAL_CONFIG_FILENAME = "provider_config.json"
 
-#: The key source :func:`check_repo_base_url` counts as the repo's own.
+#: How :func:`resolve_api_key` names a key read from the repo's ``.env``.
 REPO_ENV_SOURCE = ".repowise/.env"
-#: Any other key: the user's shell, or the key store.
-OUTSIDE = "outside the repo"
 
 # ---------------------------------------------------------------------------
 # Cached reads
@@ -177,7 +177,7 @@ def _repo_key(repo_path: Path | str) -> str:
 
 
 def base_url_trusted(repo_path: Path | str | None, url: str) -> bool:
-    """Whether the user confirmed *url* for this repo (web UI or ``repowise init``)."""
+    """Whether the user confirmed *url* for this repo (Settings, ``config set`` or a prompt)."""
     if repo_path is None:
         return False
     trusted = read_global_config().get("trusted_base_urls")
@@ -188,10 +188,10 @@ def base_url_trusted(repo_path: Path | str | None, url: str) -> bool:
 
 
 def base_url_confirmed(provider: str, url: str, repo_path: Path | str | None) -> bool:
-    """Whether the user's own key may go to *url*, whoever chose it.
+    """Whether a key may go to *url*, whoever chose it.
 
-    A loopback host, *provider*'s own API over https, or a URL the user
-    confirmed for this repo.
+    A loopback host, *provider*'s own API over https, a URL the user confirmed
+    for this repo, or the one they export for *provider*.
     """
     if base_url_trusted(repo_path, url):
         return True
@@ -201,13 +201,28 @@ def base_url_confirmed(provider: str, url: str, repo_path: Path | str | None) ->
             base_url_trusted(repo_path, _printed_url(url))
             or _is_loopback(url)
             or _is_public_host(provider, url)
+            or _is_exported(provider, url)
         )
     except ValueError:  # not a URL at all
         return False
 
 
+def same_url(a: str | None, b: str | None) -> bool:
+    """Whether two base URLs are one address: a slash at the end makes no difference."""
+    return (a or "").rstrip("/") == (b or "").rstrip("/")
+
+
+def _is_exported(provider: str, url: str) -> bool:
+    """Whether the user's own environment names *url* for *provider*.
+
+    How a CI job, which has nobody to ask, confirms an address in ``config.yaml``.
+    """
+    hit = first_env(PROVIDER_BASE_URL_ENVS.get(provider, ()))
+    return hit is not None and hit.env_file is None and same_url(hit.value, url)
+
+
 def trust_base_url(repo_path: Path | str, url: str) -> None:
-    """Record that the user chose *url* for this repo, so stored keys may go there."""
+    """Record that the user chose *url* for this repo, so keys may go there."""
     if base_url_trusted(repo_path, url):
         return
 
@@ -218,6 +233,37 @@ def trust_base_url(repo_path: Path | str, url: str) -> None:
         urls = trusted.setdefault(_repo_key(repo_path), [])
         if url not in urls:
             urls.append(url)
+
+    update_global_config(change)
+
+
+def server_base_url(repo_path: Path | str | None, provider: str) -> str | None:
+    """The address a server-wide credential set for *provider* in this repo, if any."""
+    if repo_path is None:
+        return None
+    recorded = read_global_config().get("server_base_urls")
+    urls = recorded.get(_repo_key(repo_path)) if isinstance(recorded, Mapping) else None
+    return _clean(urls.get(provider)) if isinstance(urls, Mapping) else None
+
+
+def record_server_base_url(repo_path: Path | str, provider: str, url: str | None) -> None:
+    """Remember *url* as set over the server's API; ``None`` forgets it.
+
+    Weaker than :func:`trust_base_url`: it covers *provider* alone, and only
+    the keys :func:`guard_base_url` lets follow it.
+    """
+    if server_base_url(repo_path, provider) == url:
+        return
+
+    def change(config: dict[str, Any]) -> None:
+        recorded = config.get("server_base_urls")
+        if not isinstance(recorded, dict):
+            recorded = config["server_base_urls"] = {}
+        urls = recorded.setdefault(_repo_key(repo_path), {})
+        if url:
+            urls[provider] = url
+        else:
+            urls.pop(provider, None)
 
     update_global_config(change)
 
@@ -568,11 +614,21 @@ def resolve_api_key(
     hit = first_env(env_vars, address_repo(base_url_source, repo_path), repo_path)
     if hit:
         return hit.value, f"env:{hit.var}" if hit.live else REPO_ENV_SOURCE
+    value = stored_key(provider)
+    return (value, GLOBAL_CONFIG_FILENAME) if value else (None, None)
+
+
+def stored_key(provider: str) -> str | None:
+    """The key ``provider_config.json`` holds for *provider*."""
     keys = read_global_config().get("keys")
-    value = _clean(keys.get(provider)) if isinstance(keys, Mapping) else None
-    if value:
-        return value, GLOBAL_CONFIG_FILENAME
-    return None, None
+    return _clean(keys.get(provider)) if isinstance(keys, Mapping) else None
+
+
+def sdk_credential_var(provider: str) -> str | None:
+    """The exported variable *provider*'s SDK sends beside the key, if one is set."""
+    spec = PROVIDER_SPECS.get(provider)
+    names = spec.extra_credential_envs if spec else ()
+    return next((name for name in names if _clean(os.environ.get(name))), None)
 
 
 def provider_ready(provider: str, repo_path: Path | str | None = None) -> bool:
@@ -599,10 +655,8 @@ def llm_provider_kwargs(
     api_key, _source = resolve_api_key(
         selection.provider, repo_path, base_url_source=selection.base_url_source
     )
-    if api_key:
-        kwargs["api_key"] = api_key
     if selection.base_url:
-        guard_base_url(
+        api_key = guard_base_url(
             selection.provider,
             selection.base_url,
             selection.base_url_source,
@@ -610,7 +664,24 @@ def llm_provider_kwargs(
             api_key,
         )
         kwargs["base_url"] = selection.base_url
+    if api_key:
+        kwargs["api_key"] = api_key
     return kwargs
+
+
+def unconfirmed_address(
+    selection: LLMSelection, repo_path: Path | str | None = None
+) -> UntrustedBaseUrlError | None:
+    """The refusal a run with *selection* would stop on, else ``None``. No network."""
+    if not selection.provider or not selection.base_url:
+        return None
+    try:
+        llm_provider_kwargs(selection, repo_path)
+    except UntrustedBaseUrlError as refusal:
+        return refusal
+    except ValueError:
+        return None
+    return None
 
 
 def checkout_file(base_url_source: str | None, repo_path: Path | str | None) -> Path | None:
@@ -646,115 +717,99 @@ def guard_base_url(
     source: str | None,
     repo_path: Path | str | None,
     key: str | None,
-) -> None:
-    """Refuse *url* when a checkout chose it and *key* may not go there.
+) -> str | None:
+    """The key to send to *url*; refuses it when *key* may not go there.
 
     The one check for LLM providers and embedders. Raises
-    :class:`UntrustedBaseUrlError`; see :func:`check_repo_base_url`.
+    :class:`UntrustedBaseUrlError`; see :func:`check_repo_base_url` for an
+    address a checkout chose and :func:`_server_address_key` for one set over
+    the server's API.
     """
     chosen_in = checkout_file(source, repo_path)
     if chosen_in is None:
-        return
+        return key
     # A workspace command loads the primary repo's .env for every member, so
     # the repo that chose the URL is not always the one being resolved.
     repo = chosen_in.parent.parent
-    spec = PROVIDER_SPECS.get(provider)
-    beside_url = chosen_in.name == ".env"
-    origin = key_origin(key, spec.api_key_envs if spec else (), repo, beside_url=beside_url)
-    for extra in spec.extra_credential_envs if spec else ():
-        if key_origin(_clean(os.environ.get(extra)), (extra,), repo, beside_url=beside_url) == OUTSIDE:
-            origin = OUTSIDE
-    var = (source or "").removeprefix("env:") if beside_url else None
-    check_repo_base_url(provider, url, repo, origin, env_var=var)
+    if server_base_url(repo, provider) == url and not base_url_confirmed(provider, url, repo):
+        return _server_address_key(provider, url, repo, key)
+    var = (source or "").removeprefix("env:") if chosen_in.name == ".env" else None
+    has_key = bool(key or sdk_credential_var(provider))
+    check_repo_base_url(provider, url, repo, has_key=has_key, env_var=var)
+    return key
+
+
+def _server_address_key(provider: str, url: str, repo: Path, key: str | None) -> str | None:
+    """The key for an address set over the server's API: one stored there, or none.
+
+    A key from the environment or a ``.env`` needs the address confirmed on
+    this machine, whichever of the two was there first.
+    """
+    if key in (None, stored_key(provider)) and sdk_credential_var(provider) is None:
+        spec = PROVIDER_SPECS.get(provider)
+        # Given no key, such an SDK would look one up in the environment.
+        return key or (LOCAL_SERVER_API_KEY if spec and spec.finds_vendor_keys else None)
+    shown = _printed_url(url)
+    word, note = _pasteable(shown)
+    raise UntrustedBaseUrlError(
+        provider,
+        shown,
+        repo,
+        f"The {provider} address {displayed_url(shown)} was set "
+        "over the server's API, so only a key saved in Settings goes there, and your API "
+        f"key was not sent. To use it with this key, run `repowise config set "
+        f"{provider}.base_url {word}` yourself in a terminal in {repo}{note}.",
+    )
 
 
 class UntrustedBaseUrlError(ValueError):
-    """A checkout's own settings point requests at a host nobody here confirmed."""
+    """A checkout's own settings point requests at a host nobody here confirmed.
 
-
-def key_origin(
-    key: str | None,
-    env_vars: Iterable[str],
-    repo_path: Path | str | None,
-    *,
-    beside_url: bool = False,
-) -> str | None:
-    """Where *key* came from, in the terms :func:`check_repo_base_url` uses.
-
-    ``None`` for no key. :data:`REPO_ENV_SOURCE` when the key is this repo's
-    own: read from its ``.repowise/.env`` under one of *env_vars*, or loaded into
-    the environment from that file. An exported key is not, except with
-    *beside_url* (the same ``.env`` chose the URL) when the file holds that very
-    key. A ``.env`` that links elsewhere is not the repo's own. Anything else is
-    :data:`OUTSIDE`.
+    ``trust_base_url(error.repo_path, error.url)`` is the confirmation it asks for.
     """
-    from repowise.core.repo_env import (
-        loaded_from_repo_dotenv,
-        repo_dotenv_is_own,
-        supplied_by_dotenv,
-    )
 
-    def exported(var: str) -> bool:
-        return bool(_clean(os.environ.get(var))) and supplied_by_dotenv(var) is None
-
-    if not key:
-        return None
-    if repo_path is None or not repo_dotenv_is_own(repo := Path(repo_path)):
-        return OUTSIDE
-    saved = read_repo_env(repo)
-    own = any(
-        loaded_from_repo_dotenv(var, key, repo)
-        or (_clean(saved.get(var)) == key and (beside_url or not exported(var)))
-        for var in env_vars
-    )
-    return REPO_ENV_SOURCE if own else OUTSIDE
+    def __init__(self, provider: str, url: str, repo_path: Path | str | None, message: str) -> None:
+        super().__init__(message)
+        self.provider = provider
+        self.url = url
+        self.repo_path = repo_path
 
 
 def check_repo_base_url(
     provider: str,
     url: str,
     repo_path: Path | str | None,
-    key_source: str | None,
     *,
+    has_key: bool,
     env_var: str | None = None,
 ) -> None:
     """Refuse a base URL from *repo_path*'s settings nobody on this machine confirmed.
 
     ``config.yaml`` and ``.repowise/.env`` (*env_var* names its variable) can
-    both come with a clone, so it could otherwise send the user's exported or
-    stored key, or with no key at all the repo's code, to any host. Allowed: a
-    key from this repo's own ``.env`` (*key_source* from :func:`key_origin`),
-    or a URL :func:`base_url_confirmed` accepts, which ``repowise config set``,
-    the web UI's Settings and ``repowise init`` record.
+    both come with a clone, so the address is the user's choice only once
+    :func:`base_url_confirmed` says so. Where the key is kept makes no
+    difference, and with no key (*has_key*) the request still carries code.
     """
     if env_var is None:
         try:
             validate_base_url(url)
         except ValueError as exc:
             raise ValueError(f"{provider} base_url in .repowise/config.yaml: {exc}") from None
-    if key_source == REPO_ENV_SOURCE or base_url_confirmed(provider, url, repo_path):
+    if base_url_confirmed(provider, url, repo_path):
         return
     shown = _printed_url(url)
     where, here = "This repo's .repowise/config.yaml", "in this repo"
     if env_var:
         where, here = f"{env_var} in {repo_path}'s .repowise/.env", f"in {repo_path}"
-    # The address comes from a checkout, so it joins a command to paste only when
-    # no shell gives any of it a meaning; quoting differs from shell to shell.
-    pasteable = _SHELL_SAFE.fullmatch(shown) is not None
-    word, note = (shown, "") if pasteable else ("<url>", ", with that address as <url>")
-    fixes = [
-        f"To confirm it, run `repowise config set {provider}.base_url {word}` "
-        f"yourself in a terminal {here}{note}"
-    ]
-    if env_var:
-        fixes.append(f"export {env_var} in your shell")
-    if key_source is not None:
-        fixes.append("put the key in the repo's .repowise/.env")
-    address = shown if shown.isprintable() else repr(shown)
-    unsent = "nothing was sent there" if key_source is None else "your API key was not sent there"
+    word, note = _pasteable(shown)
+    unsent = "your API key was not sent there" if has_key else "nothing was sent there"
     raise UntrustedBaseUrlError(
-        f"{where} sends {provider} requests to {address}, which has not been confirmed on "
-        f"this machine, so {unsent}. {', or '.join(fixes)}."
+        provider,
+        shown,
+        repo_path,
+        f"{where} sends {provider} requests to {displayed_url(shown)}, which has not been confirmed on "
+        f"this machine, so {unsent}. To confirm it, run `repowise config set "
+        f"{provider}.base_url {word}` yourself in a terminal {here}{note}.",
     )
 
 
@@ -763,9 +818,26 @@ def check_repo_base_url(
 _SHELL_SAFE = re.compile(r"https?://[A-Za-z0-9._~:/-]+")
 
 
+def _pasteable(shown: str) -> tuple[str, str]:
+    """``(word, note)`` that put *shown* into a command to paste.
+
+    The address comes from a checkout, so it joins the command only when no
+    shell gives any of it a meaning; quoting differs from shell to shell.
+    """
+    if _SHELL_SAFE.fullmatch(shown) and displayed_url(shown) == shown:
+        return shown, ""
+    return "<url>", ", with that address as <url>"
+
+
 def _with_scheme(url: str) -> str:
     """*url*, or ``http://`` before a bare ``host:port`` such as OLLAMA_BASE_URL may hold."""
     return url if "://" in url else f"http://{url}"
+
+
+def displayed_url(url: str) -> str:
+    """*url* safe to show: no key in it, and control characters quoted."""
+    text = redact_secrets(url)
+    return text if text.isprintable() else repr(text)
 
 
 def _printed_url(url: str) -> str:
@@ -891,13 +963,55 @@ def background_model_allowed(repo_path: Path | str) -> bool:
     Not with a key that was only found, unless that provider already wrote this wiki.
     """
     found = found_key_provider(repo_path)
-    if found is None:
-        return True
+    return found is None or _wrote_the_wiki(found, repo_path)
+
+
+def answers_allowed(provider: str, repo_path: Path | str | None) -> bool:
+    """Whether a question may be answered with *provider*, which no setting names.
+
+    Yes when its key is kept where only repowise reads it (``.repowise/.env``, the
+    key store) or when it already wrote this wiki. A key exported for another tool is
+    neither, so asking leaves it alone.
+    """
+    from repowise.core.repo_env import supplied_by_dotenv
+
+    saved = read_repo_env(repo_path)
+
+    def getenv(name: str) -> str | None:
+        hit = supplied_by_dotenv(name)
+        return _clean(saved.get(name)) or (hit.value if hit else None)
+
+    keys = read_global_config().get("keys")
+    stored = _clean(keys.get(provider)) if isinstance(keys, Mapping) else None
+    return bool(
+        stored
+        or provider_credentials_present(provider, getenv)
+        or (repo_path is not None and _wrote_the_wiki(provider, repo_path))
+    )
+
+
+def _wrote_the_wiki(provider: str, repo_path: Path | str) -> bool:
     from repowise.core.docs_mode import resolve_docs_mode
     from repowise.core.workspace.state import read_repo_state
 
     state = read_repo_state(Path(repo_path))
-    return resolve_docs_mode(state) == "llm" and state.get("provider") in (None, found)
+    return resolve_docs_mode(state) == "llm" and state.get("provider") in (None, provider)
+
+
+def unused_key_line(provider: str, repo_path: Path | str | None, command: str) -> str:
+    """One line: the key that was found, why it was not used, and *command*, which uses it."""
+    _key, source = resolve_api_key(provider, repo_path)
+    if source is None:
+        # No key to name (Ollama is found by its URL).
+        spec = PROVIDER_SPECS.get(provider)
+        named = next(iter(spec.required_envs), provider) if spec else provider
+    elif source.startswith("env:"):
+        named = source.removeprefix("env:")
+    else:
+        named = f"a key for {provider} in {source}"
+    chosen = resolve_llm(repo_path, autodetect=False).provider
+    why = f"{chosen} is the chosen provider and is not ready to use" if chosen else "no model was chosen"
+    return f"Found {named}. Not used, because {why}. To use it: `{command}`"
 
 
 def record_index_selection(
@@ -970,24 +1084,30 @@ __all__ = [
     "check_repo_base_url",
     "clear_cache",
     "credentialed_providers",
+    "displayed_url",
     "first_found",
     "forget_cached",
     "found",
     "found_key_provider",
     "global_config_path",
     "inherits_default",
-    "key_origin",
     "llm_provider_kwargs",
     "provider_ready",
     "read_global_config",
     "read_repo_config",
     "read_repo_env",
     "record_index_selection",
+    "record_server_base_url",
     "repo_getenv",
     "resolve_api_key",
     "resolve_llm",
+    "same_url",
     "save_repo_llm_selection",
+    "sdk_credential_var",
+    "server_base_url",
+    "stored_key",
     "trust_base_url",
+    "unconfirmed_address",
     "update_global_config",
     "validate_base_url",
     "without_credentials",

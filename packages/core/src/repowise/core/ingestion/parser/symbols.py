@@ -270,7 +270,10 @@ def _extract_symbols(
     file_info: FileInfo,
     src: str,
     original_source: bytes = b"",
+    places: list[tuple[Symbol, int, int]] | None = None,
 ) -> list[Symbol]:
+    """The symbols that *matches* define. *places* takes the first and last byte of each,
+    see :class:`~.enclosing.Enclosing`."""
     language = file_info.language
     symbols: list[Symbol] = []
     # Parallel to ``symbols`` (same indices) -- consumed for Pascal and
@@ -317,6 +320,7 @@ def _extract_symbols(
             symbol.visibility = _pascal_visibility(def_node)
         symbols.append(symbol)
         node_types.append(def_node.type)
+        _keep_place(places, symbol, def_node, cpp_exports)
 
         if def_node.type == "assignment_expression" and symbol.parent_name is None:
             owner = ts_assignment_owner(def_node, src)
@@ -365,6 +369,27 @@ def _extract_symbols(
         symbols = _dedupe_objc_interface_symbols(symbols, node_types, objc_container_kinds)
 
     return symbols
+
+
+def _keep_place(
+    places: list[tuple[Symbol, int, int]] | None,
+    symbol: Symbol,
+    def_node: Node,
+    cpp_exports: CppExportTypes,
+) -> None:
+    """Add the first and last byte of *symbol* to *places*, unless its node ends before
+    its body does."""
+    language = symbol.language
+    if places is None or language in ("dart", "cobol"):
+        return
+    if _is_fsharp_binding(language, def_node.type):
+        return
+    export_type = cpp_exports.defs.get(def_node.id)
+    node = export_type.range_node if export_type is not None else def_node
+    parent = node.parent
+    if parent is not None and parent.type == "export_statement":
+        node = parent  # ``@Tag() export class A {}``: the decorator is the class's
+    places.append((symbol, node.start_byte, node.end_byte))
 
 
 def _drop_repeated_properties(
@@ -419,13 +444,9 @@ def _settle_assigned_functions(
         if owner not in declared:
             continue
         symbol = symbols[index]
-        symbols[index] = replace(
-            symbol,
-            id=make_symbol_id(path, owner, symbol.name),
-            qualified_name=_build_qualified_name(path, owner, symbol.name),
-            kind="method",
-            parent_name=owner,
-        )
+        symbol.id = make_symbol_id(path, owner, symbol.name)
+        symbol.qualified_name = _build_qualified_name(path, owner, symbol.name)
+        symbol.kind, symbol.parent_name = "method", owner
     taken = {
         s.id
         for s, node_type in zip(symbols, node_types, strict=True)

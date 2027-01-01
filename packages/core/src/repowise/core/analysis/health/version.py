@@ -5,14 +5,14 @@ from __future__ import annotations
 # Bump when a change to this analyzer makes already-persisted health rows wrong
 # — a new or removed biomarker, a changed attribution rule, a different finding
 # shape. ``repowise update`` compares it against the value stored in state.json
-# and re-scores on mismatch (see ``update_cmd.persistence.full_rescore_due``),
+# and re-scores on mismatch (see ``rescore_due.full_rescore_due``),
 # instead of waiting out the 7-day decay timer. Cached walks and token streams
 # do not read it: they key on their own code (``walk_cache.WALK_INPUTS``).
 #
 # Reach: a single-repo ``repowise update`` checks it before the "already up to
 # date" return, so a checkout with no new commits re-scores on its next update
-# too, from the graph it re-parses, with no model call. Workspace members and
-# the hosted indexer do not run this path at all.
+# too, from the graph it re-parses, with no model call. A workspace update
+# checks it for each member.
 #
 # Deliberately *not* folded into ``config_fingerprint``: that fingerprint means
 # "this repo's config content changed", and a workspace update answers drift in
@@ -41,8 +41,17 @@ from __future__ import annotations
 #
 # v50 (0.66): code origin reads an ``examples``, ``samples`` or ``demos`` folder
 # at any depth, and a component's ``demo`` folder, as examples, and a Rust
-# ``*_tests.rs`` file as test.
+# ``*_tests.rs`` file as test. A dead-code finding is no longer scored by the
+# date of its last commit, but by what speaks against it: its name or path
+# written elsewhere, an unread mark, a folder where nothing is reached, a
+# language whose resolution is weak.
+#
+# v51 (0.67): an update judges the findings of files nobody edited again when what
+# they depend on moves: the most used files and functions, the nearest test of a
+# function, the call that reaches an asserting helper, a model's relations, the
+# ranks of the git history. An index from before may hold such a finding out of
+# date, with nothing left that moves, so it is re-scored once.
 #
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file, and before v51 on ``engine.py``.
-HEALTH_ANALYZER_VERSION = 50
+HEALTH_ANALYZER_VERSION = 51

@@ -16,12 +16,20 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from sqlalchemy import select
+from sqlalchemy import text as sql
 
 from repowise.core.ids import ASSET_NODE_TYPE, framework_asset_id
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.persistence import batch_upsert_graph_edges
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
+from repowise.core.pipeline.incremental.changes import (
+    NO_SNAPSHOT,
+    GraphDelta,
+    MovedEdge,
+    Unknown,
+    compare_graphs,
+)
 from repowise.core.pipeline.persist import (
     persist_graph_nodes,
     persist_incremental_edges,
@@ -280,10 +288,13 @@ async def test_an_edge_that_differs_from_the_last_persisted_graph_is_reconciled(
     """The stored snapshot names files whose edges moved without touching the change set."""
     repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, graph_fingerprint())
     graph = gb.graph()
-    gb.previous_seed_edges = {
-        "nodes": [(n, dict(d)) for n, d in graph.nodes(data=True)],
-        "edges": [(u, v, dict(d)) for u, v, d in graph.edges(data=True) if u != "c.py"],
-    }
+    gb.graph_delta = compare_graphs(
+        graph,
+        {
+            "nodes": [(n, dict(d)) for n, d in graph.nodes(data=True)],
+            "edges": [(u, v, dict(d)) for u, v, d in graph.edges(data=True) if u != "c.py"],
+        },
+    )
 
     await persist_incremental_edges(async_session, repo.id, gb, parsed, ["b.py"])
     await async_session.commit()
@@ -294,11 +305,31 @@ async def test_an_edge_that_differs_from_the_last_persisted_graph_is_reconciled(
 async def test_a_file_the_change_does_not_reach_is_not_reconciled(async_session, tmp_path):
     """With a snapshot that matches it, a file the change does not reach is not read or written."""
     repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, graph_fingerprint())
-    graph = gb.graph()
-    gb.previous_seed_edges = {
-        "nodes": [(n, dict(d)) for n, d in graph.nodes(data=True)],
-        "edges": [(u, v, dict(d)) for u, v, d in graph.edges(data=True)],
-    }
+    gb.graph_delta = GraphDelta()
+
+    await persist_incremental_edges(async_session, repo.id, gb, parsed, ["b.py"])
+    await async_session.commit()
+
+    assert ("c.py", "a.py", "imports") not in await _db_edge_set(async_session, repo.id)
+
+
+async def test_an_unknown_comparison_reconciles_every_file(async_session, tmp_path):
+    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, graph_fingerprint())
+    gb.graph_delta = Unknown(NO_SNAPSHOT)
+
+    await persist_incremental_edges(async_session, repo.id, gb, parsed, ["b.py"])
+    await async_session.commit()
+
+    assert ("c.py", "a.py", "imports") in await _db_edge_set(async_session, repo.id)
+
+
+async def test_a_moved_field_no_column_holds_reconciles_nothing(async_session, tmp_path):
+    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, graph_fingerprint())
+    after = gb.graph().edges["c.py", "a.py"]
+    before = {**after, "spawn_lines": [1]}
+    gb.graph_delta = GraphDelta(
+        edges=(MovedEdge("c.py", "a.py", before, after, "c.py", "a.py"),)
+    )
 
     await persist_incremental_edges(async_session, repo.id, gb, parsed, ["b.py"])
     await async_session.commit()
@@ -709,3 +740,26 @@ async def test_a_short_graph_leaves_the_anchor_edges_alone(async_session, tmp_pa
     await async_session.commit()
 
     assert ("framework:nextjs", "a.py", "framework") in await _db_edge_set(async_session, repo.id)
+
+
+async def test_a_full_write_has_edge_statistics_before_it_ends(async_session, tmp_path):
+    """The health rows written next read the edges through the planner."""
+    (tmp_path / "a.py").write_text("import b\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("x = 1\n", encoding="utf-8")
+    repo = await insert_repo(async_session)
+    gb, parsed = _build_graph(tmp_path)
+
+    await persist_ingestion(
+        SimpleNamespace(
+            parsed_files=parsed,
+            graph_builder=gb,
+            external_systems=[],
+            execution_flow_report=None,
+            source_map={},
+        ),
+        async_session,
+        repo.id,
+    )
+
+    rows = await async_session.execute(sql("SELECT DISTINCT tbl FROM sqlite_stat1"))
+    assert [row[0] for row in rows] == ["graph_edges"]

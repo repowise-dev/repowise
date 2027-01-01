@@ -2,6 +2,16 @@
 
 All notable changes to the Repowise Claude Code plugin are documented here.
 
+## 0.66.0
+
+### Added
+- `/repowise:dead-code` takes "methods" (`--kind unused_method`, C# only) and "all" (`--min-confidence 0.4`), and the dead-code cleanup skill lists `kind="unused_method"` (#8042, #8818).
+
+### Changed
+- `/repowise:init` builds the documentation from code unless a provider is chosen or configured. A key that is only found is named, not used (#8225).
+- `/repowise:dead-code` and the cleanup skill use the 0.5 default, read a finding's evidence in place of the date of its last commit, and take whole files last, since those are never marked safe to delete (#8818).
+- `/repowise:doctor` says that `--repair` brings an index behind HEAD up to date without paid calls (#8497).
+
 ## 0.65.0
 
 ### Changed

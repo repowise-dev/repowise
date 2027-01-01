@@ -6,6 +6,7 @@ import { EmptyState } from "../shared/empty-state";
 import { formatLOC, truncatePath } from "../lib/format";
 import { FilePath } from "../shared/file-path";
 import { SYMBOL_FIX_TITLE } from "../git/fix-history-badge";
+import { Inbound } from "./file-inbound";
 import { FileSection, Fig } from "./file-section";
 import { FileSourceCode } from "./file-source-code";
 
@@ -170,8 +171,7 @@ export function FileOverviewTab({
           title="Nearest neighbours"
           description={
             <>
-              <Fig>{data.graph.in_degree}</Fig>{" "}
-              {data.graph.in_degree === 1 ? "file depends" : "files depend"} on this one and it
+              <Inbound graph={data.graph} />, and it
               depends on <Fig>{data.graph.out_degree}</Fig>. Up to five of each are below; the
               Dependencies tab lists up to twenty.
             </>

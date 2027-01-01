@@ -11,7 +11,9 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
+from repowise.core.analysis.risk_semantics import dependents_clause
 from repowise.core.ingestion.git_indexer._constants import PRIOR_DEFECT_WINDOW_LABEL
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 #: A file carrying this many counted bug fixes reads as bug-prone. Same trigger
 #: the PR bot uses for prior defects, so the two surfaces agree on "a lot".
@@ -61,6 +63,12 @@ def _compute_trend(meta: Any) -> str:
     elif ratio < 0.5:
         return "decreasing"
     return "stable"
+
+
+def coupling_count(path: str, dep_count: int) -> int:
+    """The dependents that say *path* itself is highly coupled: none when they
+    are its package's or module's."""
+    return 0 if REGISTRY.import_unit(path) else dep_count
 
 
 def _classify_risk_type(meta: Any, dep_count: int, team_size: int | None = None) -> str:
@@ -262,7 +270,9 @@ def _history_tier_card(target: str, meta: Any, security_signals: list[dict]) -> 
     }
 
 
-def history_fields(meta: Any, dep_count: int, team_size: int | None) -> dict[str, Any]:
+def history_fields(
+    target: str, meta: Any, dep_count: int, team_size: int | None
+) -> dict[str, Any]:
     """Ownership, trend, classification and change-shape fields, in wire order."""
     fields: dict[str, Any] = {
         "primary_owner": meta.primary_owner_name or "unknown",
@@ -273,7 +283,7 @@ def history_fields(meta: Any, dep_count: int, team_size: int | None) -> dict[str
         "bus_factor": getattr(meta, "bus_factor", 0) or 0,
         "contributor_count": getattr(meta, "contributor_count", 0) or 0,
         "trend": _compute_trend(meta),
-        "risk_type": _classify_risk_type(meta, dep_count, team_size),
+        "risk_type": _classify_risk_type(meta, coupling_count(target, dep_count), team_size),
         "change_pattern": _derive_change_pattern(_load_commit_categories(meta)),
         "change_magnitude": {
             "lines_added_90d": getattr(meta, "lines_added_90d", 0) or 0,
@@ -317,7 +327,7 @@ def risk_summary(
     return (
         f"{target} — {_fix_clause(defect_profile)}"
         f"{_churn_clause(card['hotspot_score'], card['is_hotspot'], card['trend'])}"
-        f"{dep_count} direct dependents, {risk_type}{card['change_pattern']}, "
+        f"{dependents_clause(dep_count, REGISTRY.import_unit(target))}, {risk_type}{card['change_pattern']}, "
         f"{co_changes_total} co-change partners"
         f"{f' since {co_change_since}' if co_change_since else ''}, "
         f"{_owner_clause(owner, card['owner_pct'], card['owner_line_pct'])}"

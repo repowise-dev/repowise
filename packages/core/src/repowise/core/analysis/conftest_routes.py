@@ -71,7 +71,7 @@ import os
 import re
 import symtable
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -1124,9 +1124,7 @@ def with_importers(
     """
     stack = list(picks)
     while stack:
-        fresh = [
-            p for p in sorted(parents.get(stack.pop(), ())) if p not in picks and p not in blocked
-        ]
+        fresh = sorted(frozenset(parents.get(stack.pop(), ())).difference(picks, blocked))
         picks.update(dict.fromkeys(fresh, "import-graph"))
         stack.extend(fresh)
     return list(picks.items())
@@ -1293,7 +1291,10 @@ async def _load_scope(
     )
     # Asked only when a conftest's fixtures show no recorded request at all.
     recorded = await _records_fixture_requests(session, repo_id) if unstamped else True
-    return _Scope(edges, parents, test_files, recorded)
+    into: dict[str, list[_Edge]] = {}
+    for edge in edges:
+        into.setdefault(edge.target, []).append(edge)
+    return _Scope(into, parents, test_files, recorded)
 
 
 def _note(key: tuple[str, str], targets: list[str]) -> str:
@@ -1304,9 +1305,9 @@ def _note(key: tuple[str, str], targets: list[str]) -> str:
 
 @dataclass(frozen=True)
 class _Scope:
-    """What every target's narrowing reads: the fetched edges and the test-file facts."""
+    """What every target's narrowing reads: the fetched edges by target, and the test-file facts."""
 
-    edges: list[_Edge]
+    into: Mapping[str, Sequence[_Edge]]
     parents: Mapping[str, Collection[str]]
     test_files: Collection[str]
     # The index stamps fixture requests (see :func:`_records_fixture_requests`).
@@ -1314,7 +1315,7 @@ class _Scope:
     _first: dict[str, str | None] = field(default_factory=dict, compare=False)
 
     def unresolved_conftest_import(self) -> str | None:
-        return next((e.source for e in self.edges if e.target.startswith("external:")), None)
+        return next((e[0].source for t, e in self.into.items() if t.startswith("external:")), None)
 
     def first_test_under(self, prefix: str) -> str | None:
         """The first runnable test file by path under *prefix*, asked once per conftest."""
@@ -1393,10 +1394,8 @@ def _test_importers(conf: str, scope: _Scope) -> set[str]:
     """The files importing *conf* itself, not the ones pytest links to it as their conftest."""
     framework = {
         e.source
-        for e in scope.edges
-        if e.target == conf
-        and e.edge_type == "framework"
-        and e.hint in (CONFTEST_HINT, UNRECORDED_HINT)
+        for e in scope.into.get(conf, ())
+        if e.edge_type == "framework" and e.hint in (CONFTEST_HINT, UNRECORDED_HINT)
     }
     return set(scope.parents.get(conf, ())) - framework - {conf}
 
@@ -1451,8 +1450,8 @@ def _hidden_requesters(conf: str, scope: _Scope) -> set[str]:
     """
     return {
         e.source
-        for e in scope.edges
-        if e.target == conf and e.edge_type == "framework" and e.hint == UNRECORDED_HINT
+        for e in scope.into.get(conf, ())
+        if e.edge_type == "framework" and e.hint == UNRECORDED_HINT
     }
 
 
@@ -1469,10 +1468,10 @@ def _fixture_users(conf: str, use: ConftestUse, scope: _Scope) -> set[str] | str
         return set()
     if not scope.recorded:
         return "the index was built before fixture requests were recorded; run `repowise update`"
-    wanted = {make_symbol_id(conf, n) for n in use.fixtures}
+    wanted = sorted(make_symbol_id(conf, n) for n in use.fixtures)
     users: set[str] = _hidden_requesters(conf, scope)
-    for edge in scope.edges:
-        if edge.target not in wanted or edge.edge_type == "framework":
+    for edge in (e for target in wanted for e in scope.into.get(target, ())):
+        if edge.edge_type == "framework":
             continue
         source_file = file_of_symbol(edge.source)
         if source_file == conf:

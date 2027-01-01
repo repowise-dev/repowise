@@ -13,7 +13,7 @@ import pytest
 from repowise.core.cost_estimator import build_generation_plan
 from repowise.core.generation.context_assembler import ContextAssembler
 from repowise.core.generation.models import GenerationConfig
-from repowise.core.generation.page_generator import PageGenerator
+from repowise.core.generation.page_generator import PageGenerator, PriorPage
 from repowise.core.generation.selection.selector import eligible_file_page_paths
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import ParsedFile, RepoStructure
@@ -93,6 +93,54 @@ async def test_generation_plan_and_scope_count_the_same_file_pages(hotspot: bool
     assert gen.selection.eligible_file_pages == len(eligible)
     assert planned["file_page"] == len(eligible)
     assert _selected_file_pages_written(gen.selection, pages, None) == len(eligible)
+
+
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [
+        ({"a.py"}, set()),
+        # A page that is there is kept current.
+        ({"a.py", "b.py"}, {"b.py"}),
+        # The file kept for the group has no page: the group must not be left without.
+        (set(), {"b.py", "c.py"}),
+    ],
+)
+async def test_an_update_gives_a_near_copy_no_new_page(
+    stored: set[str], written: set[str]
+) -> None:
+    parsed = _repo_files()
+    builder = GraphBuilder()
+    for p in parsed:
+        builder.add_file(p)
+    builder.build()
+    config = GenerationConfig(max_tokens=256, token_budget=500, max_concurrency=2)
+    names = ("a.py", "b.py", "c.py")
+    kept = eligible_file_page_paths(parsed, builder.pagerank(), hotspots=set())
+    assert kept & {f"pkg/adapters/{name}" for name in names} == {"pkg/adapters/a.py"}
+    prior = {f"file_page:pkg/adapters/{name}": PriorPage("", "", "") for name in stored}
+    gen = PageGenerator(
+        MockProvider(), ContextAssembler(config), config, prior_pages=prior
+    )
+
+    # The slice an update renders: two of the group, not the one that keeps the page.
+    changed = [p for p in parsed if p.file_info.path in ("pkg/adapters/b.py", "pkg/adapters/c.py")]
+    pages = await gen.generate_all(
+        changed,
+        {p.file_info.path: b"def f(): pass" for p in changed},
+        builder,
+        RepoStructure(
+            is_monorepo=False,
+            packages=[],
+            root_language_distribution={"python": 1.0},
+            total_files=len(parsed),
+            total_loc=50,
+            entry_points=[],
+        ),
+        "r",
+    )
+
+    paths = {p.target_path for p in pages if p.page_type == "file_page"}
+    assert paths == {f"pkg/adapters/{name}" for name in written}
 
 
 def test_a_selected_file_without_a_page_is_still_a_gap() -> None:

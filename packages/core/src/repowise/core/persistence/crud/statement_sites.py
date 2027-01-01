@@ -119,6 +119,18 @@ async def stamp_sites_fingerprint(
     await session.flush()
 
 
+async def clear_statement_sites(session: AsyncSession, repository_id: str) -> None:
+    """Delete the repository's rows and their stamp: the table reads as never read.
+
+    Writes nothing when there are none, since any write drops the stored views
+    (``read_snapshots``) a finished run left for its readers.
+    """
+    for model in (StatementSiteRow, StatementSitesStamp):
+        ours = model.repository_id == repository_id
+        if (await session.execute(select(model.repository_id).where(ours).limit(1))).first():
+            await session.execute(delete(model).where(ours))
+
+
 async def list_statement_sites(
     session: AsyncSession, repository_id: str, files: Collection[str] | None = None
 ) -> list[StatementSite]:
@@ -207,6 +219,7 @@ async def stored_sites_fingerprint(session: AsyncSession, repository_id: str) ->
 
 
 __all__ = [
+    "clear_statement_sites",
     "list_statement_sites",
     "relationship_loads",
     "replace_statement_sites",

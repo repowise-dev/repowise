@@ -787,6 +787,38 @@ async def test_decision_extraction_completion_tracking(sf, monkeypatch):
     assert await ctrl2.has_completed_decision_extraction() is True
 
 
+async def test_a_stopped_decision_source_is_read_again_on_resume(sf):
+    from types import SimpleNamespace
+
+    from repowise.core.persistence.crud import bulk_upsert_decisions
+
+    repo_id = await _make_repo(sf)
+    async with get_session(sf) as session:
+        # A finished source's row must not stand in for the one that was stopped.
+        await bulk_upsert_decisions(
+            session, repo_id, [{"title": "Integers", "source": "adr", "decision": "Use integers"}]
+        )
+    controller = ResumeController(sf, repo_id, resume=False)
+    stopped = SimpleNamespace(decisions=[], failures={"pr": "stopped at the 300 s limit"})
+    await controller.checkpoint_analysis(
+        parsed_files=[],
+        dead_code_report=None,
+        health_report=None,
+        decision_report=stopped,
+        git_metadata_list=[],
+        progress=_RecordingProgress(),
+    )
+    assert await controller.has_completed_decision_extraction() is False
+
+    assert await controller.checkpoint_decision_backfill(stopped)
+    assert await controller.has_completed_decision_extraction() is False
+
+    assert await controller.checkpoint_decision_backfill(
+        SimpleNamespace(decisions=[], failures={})
+    )
+    assert await controller.has_completed_decision_extraction() is True
+
+
 async def test_stored_git_meta_for_reads_only_the_paths(sf):
     repo_id = await _make_repo(sf)
     async with get_session(sf) as session:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sys
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import TypeVar
@@ -44,8 +44,12 @@ CLOSURE_DEPTH = sys.maxsize
 # Seeds one closure walk carries. Every node keeps the set of seeds it was
 # reached from, so a walk's memory grows with seeds times files; more targets
 # than this are walked in batches of it. Ceiling: the batches repeat the walk
-# over shared ancestors; a seed bitset per node is the upgrade path.
+# over shared ancestors.
 CLOSURE_SEED_CAP = 200
+
+# Seeds one walk carries as bits. A node's set is as wide as its highest seed, so
+# without a bound many seeds with few shared callers would take memory squared.
+SEEDS_PER_WALK = 2048
 
 _V = TypeVar("_V")
 
@@ -67,15 +71,11 @@ def call_walk(
     declares, and the walk carries the seed from there.
 
     Each test carries the fewest call hops it took and how many of its symbols
-    made a call at that depth. Every node records each seed's distance, not
-    the level it was found at: one level's batch can carry a seed through a
-    node another seed entered, so the level alone overstates how close a test
-    is. A shorter distance found later re-queues the node; which tests reach
-    which seed is unchanged by that, only how far.
+    made a call at that depth.
 
     *symbol_seeds* enters the named targets at exactly those symbol ids. *avoid*
     names files reach does not pass through, except into a target's own
-    symbols. Each level reads the distances it started with, so a seed moves
+    symbols. Each level carries what the one before it added, so a seed moves
     one hop per level: no test is reached past *max_depth*, and the answer
     depends neither on which other seeds share the walk nor on edge order.
 
@@ -86,54 +86,115 @@ def call_walk(
     Ceiling: *avoid* keeps only seeds named for the file itself, so a group's
     label carries nothing through an avoided file.
     """
-    # node -> seed -> call hops from the node to the seed.
+    if len(seeds) > SEEDS_PER_WALK:
+        found = {}
+        for batch in _batched(seeds):
+            found |= yield from call_walk(
+                batch,
+                test_files,
+                max_depth,
+                symbol_seeds=symbol_seeds,
+                avoid=avoid,
+                fan_in_cap=fan_in_cap,
+                groups=groups,
+            )
+        return found
     origins = yield from _call_origins(seeds, symbol_seeds, groups)
     if not origins:
         return {}
 
-    found: dict[str, dict[str, tuple[int, set[str]]]] = {}
-    frontier = list(origins)
-    for _ in range(max_depth):
-        if not frontier:
+    # A set of seeds is an int, one bit a seed. Every seed starts at distance 0
+    # and each level moves it one hop, so the level a seed first arrives at a
+    # node is its distance, and only what just arrived moves on.
+    bits = _SeedBits(seeds)
+    known = {node: bits.mask(held) for node, held in origins.items()}
+    arrived = dict(known)
+    met: dict[str, int] = {}
+    found = {}
+    for hops in range(1, max_depth + 1):
+        if not arrived:
             break
-        level, frontier = frontier, []
-        queued: set[str] = set()
-        start = {node: dict(origins[node]) for node in level}
-        pairs = yield Need("callers", tuple(level))
+        pairs = yield Need("callers", tuple(arrived))
         if fan_in_cap is not None:
             fan_in = Counter(callee for _, callee in pairs)
-            start = {n: c for n, c in start.items() if fan_in[n] <= fan_in_cap}
+            arrived = {n: m for n, m in arrived.items() if fan_in[n] <= fan_in_cap}
+        moved: dict[str, int] = {}
         for caller, callee in pairs:
-            carried = start.get(callee)
-            if not carried:
-                continue
+            if carried := arrived.get(callee):
+                moved[caller] = moved.get(caller, 0) | carried
+        arrived = {}
+        hits: dict[str, list[int]] = {}
+        for caller, carried in moved.items():
             owner = file_of_symbol(caller)
             if owner in test_files:
-                _record_test_hit(found, owner, caller, carried)
                 # A test is a leaf. Walking through one would let "test A calls
                 # shared helper B" drag B's unrelated targets in.
+                if fresh := carried & ~met.get(owner, 0):
+                    hits.setdefault(owner, []).append(fresh)
                 continue
             if owner in avoid:
                 # A hub carries on only the seeds it declares itself.
-                carried = {s: d for s, d in carried.items() if file_of_symbol(s) == owner}
-            if not _carry_closer(origins, caller, carried):
-                continue
-            if caller not in queued:
-                queued.add(caller)
-                frontier.append(caller)
-    return {
-        seed: {test: ReachDistance(depth, len(callers)) for test, (depth, callers) in tests.items()}
-        for seed, tests in found.items()
-    }
+                carried &= bits.owned_by(owner)
+            if fresh := carried & ~known.get(caller, 0):
+                known[caller] = known.get(caller, 0) | fresh
+                arrived[caller] = fresh
+        for test, masks in hits.items():
+            callers = Counter(seed for mask in masks for seed in bits.seeds(mask))
+            for seed, count in callers.items():
+                found.setdefault(seed, {})[test] = ReachDistance(hops, count)
+            for mask in masks:
+                met[test] = met.get(test, 0) | mask
+    return found
+
+
+def _batched(seeds: list[str]) -> Iterable[list[str]]:
+    return (seeds[i : i + SEEDS_PER_WALK] for i in range(0, len(seeds), SEEDS_PER_WALK))
+
+
+class _SeedBits:
+    """Sets of one walk's seeds as ints. Many nodes hold the same set, so each is
+    unpacked once."""
+
+    def __init__(self, seeds: Collection[str]) -> None:
+        self._seeds = tuple(dict.fromkeys(seeds))
+        self._bit = {seed: 1 << i for i, seed in enumerate(self._seeds)}
+        self._unpacked: dict[int, tuple[str, ...]] = {}
+        self._by_file: dict[str, int] | None = None
+
+    def mask(self, seeds: Iterable[str]) -> int:
+        out = 0
+        for seed in seeds:
+            out |= self._bit[seed]
+        return out
+
+    def seeds(self, mask: int) -> tuple[str, ...]:
+        held = self._unpacked.get(mask)
+        if held is None:
+            found, left = [], mask
+            while left:
+                low = left & -left
+                found.append(self._seeds[low.bit_length() - 1])
+                left ^= low
+            held = self._unpacked[mask] = tuple(found)
+        return held
+
+    def owned_by(self, file: str) -> int:
+        """The seeds named for *file* or a symbol of it."""
+        if self._by_file is None:
+            self._by_file = {}
+            for seed, bit in self._bit.items():
+                owner = file_of_symbol(seed)
+                self._by_file[owner] = self._by_file.get(owner, 0) | bit
+        return self._by_file.get(file, 0)
 
 
 def _call_origins(
     seeds: list[str],
     symbol_seeds: Mapping[str, Collection[str]] | None,
     groups: Mapping[str, Collection[str]] | None = None,
-) -> Walk[dict[str, dict[str, int]]]:
-    """The symbols each seed enters the call walk at, each at distance 0 from its seed."""
-    origins: dict[str, dict[str, int]] = {}
+) -> Walk[dict[str, set[str]]]:
+    """The symbols each seed enters the call walk at, with the seeds entering there."""
+    origins: dict[str, set[str]] = {}
     # A caller that knows which symbol in the file it cares about enters there,
     # so a test reaching an unrelated symbol in the same file does not count.
     # An empty entry names no symbol, so that file is unseeded and keeps the
@@ -141,12 +202,11 @@ def _call_origins(
     seeded = {seed: symbol_seeds[seed] for seed in seeds if symbol_seeds and symbol_seeds.get(seed)}
     for seed, symbol_ids in seeded.items():
         for symbol in symbol_ids:
-            origins.setdefault(symbol, {})[seed] = 0
+            origins.setdefault(symbol, set()).add(seed)
     files = _seed_nodes([seed for seed in seeds if seed not in seeded], groups)
     if files:
         for file, symbol in (yield Need("declared", tuple(files))):
-            for seed in files[file]:
-                origins.setdefault(symbol, {})[seed] = 0
+            origins.setdefault(symbol, set()).update(files[file])
     return origins
 
 
@@ -167,39 +227,6 @@ def _seed_nodes(
     return nodes
 
 
-def _record_test_hit(
-    found: dict[str, dict[str, tuple[int, set[str]]]],
-    test: str,
-    caller: str,
-    carried: Mapping[str, int],
-) -> None:
-    """Keep the fewest hops *test* took to each carried seed, and its callers at that depth."""
-    for seed, distance in carried.items():
-        hops = distance + 1
-        by_test = found.setdefault(seed, {})
-        best = by_test.get(test)
-        if best is None or hops < best[0]:
-            by_test[test] = (hops, {caller})
-        elif hops == best[0]:
-            best[1].add(caller)
-
-
-def _carry_closer(
-    origins: dict[str, dict[str, int]], caller: str, carried: Mapping[str, int]
-) -> bool:
-    """Record the seeds *caller* reaches closer than before; True when any did."""
-    if not carried:
-        return False
-    known = origins.setdefault(caller, {})
-    closer = {
-        seed: distance + 1
-        for seed, distance in carried.items()
-        if seed not in known or distance + 1 < known[seed]
-    }
-    known.update(closer)
-    return bool(closer)
-
-
 def import_walk(
     seeds: list[str],
     test_files: Collection[str],
@@ -211,47 +238,43 @@ def import_walk(
     Also ``{seed: {test: the files it imports on a route to the seed}}``.
     *groups* lets a seed stand for a set of files (:func:`_seed_nodes`).
     """
-    origins = _seed_nodes(seeds, groups)
-    # (test, file it imports) -> seeds carried in: one set union per edge, not
-    # a dict write per seed; split per seed once the walk ends.
-    reached: dict[tuple[str, str], set[str]] = {}
-    frontier = list(origins)
-
+    entries: dict[str, dict[str, set[str]]] = {}
+    if len(seeds) > SEEDS_PER_WALK:
+        for batch in _batched(seeds):
+            entries |= (yield from import_walk(batch, test_files, max_depth, groups))[1]
+        return {seed: set(tests) for seed, tests in entries.items()}, entries
+    # Sets of seeds as ints, as in :func:`call_walk`: only what just arrived moves on.
+    bits = _SeedBits(seeds)
+    known = {node: bits.mask(held) for node, held in _seed_nodes(seeds, groups).items()}
+    arrived = dict(known)
+    # (test, file it imports) -> seeds carried in; split per seed once the walk ends.
+    reached: dict[tuple[str, str], int] = {}
     for _ in range(max_depth):
-        if not frontier:
+        if not arrived:
             break
-        level, frontier = frontier, []
-        queued: set[str] = set()
-        # Read each level against the origins it started with, so a seed that
-        # imports another seed moves one hop per level, whatever the edge order.
-        start = {f: frozenset(origins[f]) for f in level}
-        for dependent, dependency in (yield Need("importers", tuple(level))):
-            carried = start.get(dependency)
+        moved: dict[str, int] = {}
+        for dependent, dependency in (yield Need("importers", tuple(arrived))):
+            carried = arrived.get(dependency)
             if not carried:
                 continue
             if dependent in test_files:
-                reached.setdefault((dependent, dependency), set()).update(carried)
-                continue
-            # Another seed is an ordinary node here: a route through it must
-            # reach the same tests a one-seed walk would.
-            known = origins.setdefault(dependent, set())
-            fresh = carried - known
-            if not fresh:
-                # Already reached carrying nothing new. Without this, a diamond
-                # in the import graph re-walks the whole subtree once per path
-                # into it.
-                continue
-            known |= fresh
-            if dependent not in queued:
-                queued.add(dependent)
-                frontier.append(dependent)
-    found: dict[str, set[str]] = {}
-    entries: dict[str, dict[str, set[str]]] = {}
+                route = (dependent, dependency)
+                reached[route] = reached.get(route, 0) | carried
+            else:
+                # Another seed is an ordinary node here: a route through it must
+                # reach the same tests a one-seed walk would.
+                moved[dependent] = moved.get(dependent, 0) | carried
+        arrived = {}
+        for node, carried in moved.items():
+            # Nothing new: without this, a diamond in the import graph re-walks
+            # the whole subtree once per path into it.
+            if fresh := carried & ~known.get(node, 0):
+                known[node] = known.get(node, 0) | fresh
+                arrived[node] = fresh
     for (test, dependency), carried in reached.items():
-        for seed in carried:
-            found.setdefault(seed, set()).add(test)
+        for seed in bits.seeds(carried):
             entries.setdefault(seed, {}).setdefault(test, set()).add(dependency)
-    return found, entries
+    return {seed: set(tests) for seed, tests in entries.items()}, entries
 
 
 def helper_walk(

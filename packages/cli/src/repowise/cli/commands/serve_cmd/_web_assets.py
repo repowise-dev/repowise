@@ -21,6 +21,8 @@ from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 from repowise.core.fsutils import replace_with_retry
 from repowise.core.platform.offline import OfflineError, is_offline, require_online
 from repowise.core.procutils import try_lock_file, unlock_file
+from repowise.core.programs import find_program
+from repowise.core.source_checkout import checkout_root
 
 _GITHUB_REPO = "repowise-dev/repowise"
 WEB_BUNDLE_ENV = "REPOWISE_WEB_BUNDLE"
@@ -37,7 +39,7 @@ _NODE_MIN_MAJOR = 20  # Next.js 15 (see packages/web/package.json engines.node)
 
 def _node_available() -> str | None:
     """Return the path to node binary, or None."""
-    return shutil.which("node")
+    return find_program("node")
 
 
 def _node_major_version(node: str) -> int | None:
@@ -67,7 +69,7 @@ def _node_major_version(node: str) -> int | None:
 
 def _npm_available() -> str | None:
     """Return the path to npm binary, or None."""
-    return shutil.which("npm")
+    return find_program("npm")
 
 
 def _web_is_cached(version: str) -> bool:
@@ -82,17 +84,10 @@ def _web_is_cached(version: str) -> bool:
 
 
 def _find_local_web() -> Path | None:
-    """Check if running from the repo with packages/web available."""
-    # Check from both __file__ (source installs) and cwd (pip-installed runs)
-    roots = [Path(__file__).resolve(), Path.cwd().resolve()]
-    for start in roots:
-        candidate = start
-        for _ in range(10):
-            candidate = candidate.parent
-            pkg_web = candidate / "packages" / "web"
-            if (pkg_web / "package.json").exists():
-                return pkg_web
-    return None
+    """``packages/web`` of the repowise checkout this code runs from, None for an installed copy."""
+    root = checkout_root()
+    web = root / "packages" / "web" if root else None
+    return web if web and (web / "package.json").is_file() else None
 
 
 def _local_build_is_stale(web_dir: Path) -> bool:

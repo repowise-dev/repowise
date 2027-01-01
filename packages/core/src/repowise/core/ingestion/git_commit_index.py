@@ -165,6 +165,9 @@ _MIN_WALKED_RUN = 400
 #: so past this many runs one full walk is cheaper. A deeper window, with or
 #: without new commits on top, leaves at most two.
 _MAX_WALKED_RUNS = 8
+#: A walk for *known_shas* reads the cached records past this depth. One new commit
+#: is cheaper to ask of git than the cache is to load.
+_MIN_CACHED_DEPTH = 100
 #: A message line that reads as a numstat row, for ``git log -E --grep``.
 _ROW_IN_MESSAGE = "^([0-9]+|-)\t([0-9]+|-)\t"
 #: The path of a numstat row.
@@ -607,65 +610,18 @@ def _report(stats_sink: dict[str, int | bool] | None, *, succeeded: bool, commit
         stats_sink.update(succeeded=succeeded, commits=commits)
 
 
-def _depth_newer_than(
-    repo: object,
-    commit_limit: int,
-    since_ts: int,
-    *,
-    known_shas: frozenset[str] | set[str] | None = None,
-) -> int | None:
-    """How deep in the window the commits newer than *since_ts* reach.
+def _depth_lacking(repo: object, commit_limit: int, known_shas: set[str]) -> int | None:
+    """How deep in the window the commits *known_shas* lacks reach; ``None`` when git fails.
 
-    ``None`` when git fails. A ``%H %ct``-only pass is cheap next to the numstat
-    walk, and both traverse the same revisions in the same order, so every
-    commit past this depth is one the walk's ``ts <= since_ts`` check drops.
+    A pass over the shas alone is cheap next to the numstat walk, and both
+    traverse the same revisions in the same order.
     """
-    fmt = "%H %ct" if known_shas is not None else "%ct"
     try:
-        lines = repo.git.log(  # type: ignore[attr-defined]
-            f"-{commit_limit}", "--no-merges", f"--format={fmt}"
-        ).splitlines()
+        order = _slice_order(repo, "HEAD", 0, commit_limit)
     except Exception as exc:
         logger.warning("repo_commit_index_failed", error=str(exc))
         return None
-    return max(
-        (
-            position + 1
-            for position, line in enumerate(lines)
-            if _entry_needed(line, since_ts, known_shas)
-        ),
-        default=0,
-    )
-
-
-def _entry_needed(
-    entry: str,
-    since_ts: int,
-    known_shas: frozenset[str] | set[str] | None,
-) -> bool:
-    parts = entry.split()
-    if not parts:
-        return False
-    if len(parts) == 1:
-        return _stamp_after(parts[0], since_ts, allow_equal=known_shas is not None)
-    sha, stamp = parts[0], parts[1]
-    try:
-        val = int(stamp)
-    except ValueError:
-        return True
-    if val > since_ts:
-        return True
-    if val == since_ts:
-        return sha not in (known_shas if known_shas is not None else ())
-    return False
-
-
-def _stamp_after(stamp: str, since_ts: int, *, allow_equal: bool = False) -> bool:
-    try:
-        val = int(stamp)
-        return val >= since_ts if allow_equal else val > since_ts
-    except ValueError:  # unparseable stamp: keep it in the window
-        return True
+    return max((at + 1 for at, sha in enumerate(order) if sha not in known_shas), default=0)
 
 
 def _numstat_counts(cols: list[str]) -> tuple[int, int]:
@@ -865,7 +821,6 @@ def load_commit_index(
     indexable_files: set[str],
     *,
     commit_sink: list[dict] | None = None,
-    since_ts: int | None = None,
     known_shas: set[str] | None = None,
     provenance_classifier: object | None = None,
     trace_index: object | None = None,
@@ -896,11 +851,10 @@ def load_commit_index(
     no extra git pass — and lets the caller build per-commit rows downstream
     (see :mod:`git_indexer.commit_rows`).
 
-    When *since_ts* is supplied (unix seconds), commits at or before it are
-    skipped — used by the incremental path to capture only commits newer than
-    the newest already-persisted one, so the commits surface stays current
-    without re-walking the full window. Default (``None``) processes the whole
-    depth.
+    When *known_shas* is supplied, only the window's commits it lacks are
+    processed. The incremental path passes every persisted sha, so the commits
+    surface follows the window without re-walking all of it. By sha, not by
+    date: a merge brings in older commits, and same-second ones exist (#6150).
 
     *provenance_classifier* (an
     :class:`~.git_indexer.agent_provenance.AgentProvenanceClassifier`) labels
@@ -911,8 +865,8 @@ def load_commit_index(
 
     *cache_dir*, when given, keeps the window's raw records between runs so
     only the commits since the last walk are asked of git (see
-    :func:`_window_records`). Ignored with *since_ts*, whose own bound already
-    keeps that walk short.
+    :func:`_window_records`). With *known_shas* it is only read, and only for a
+    deep walk.
 
     *renames*, when given, files each commit under the path its file has at
     HEAD and learns the window's renames, so a deeper walk can continue it.
@@ -923,15 +877,14 @@ def load_commit_index(
     """
     _report(stats_sink, succeeded=False, commits=0)
 
-    # With *since_ts* only the prefix newer than it is asked of git; the
-    # ``ts <= since_ts`` check in the walk stays, this only stops git from
-    # diffing commits whose fate is already known.
+    # With *known_shas* git diffs only the prefix that reaches the deepest commit
+    # it lacks.
     depth = commit_limit
-    if since_ts is not None:
-        newer = _depth_newer_than(repo, commit_limit, since_ts, known_shas=known_shas)
-        if newer is None:
+    if known_shas is not None:
+        lacking = _depth_lacking(repo, commit_limit, known_shas)
+        if lacking is None:
             return {}
-        depth = newer
+        depth = lacking
         if depth == 0:
             _report(stats_sink, succeeded=True, commits=0)
             logger.debug(
@@ -946,8 +899,8 @@ def load_commit_index(
         records = _window_records(
             repo,
             depth,
-            cache_dir if since_ts is None else None,
-            cache_writable=cache_writable,
+            cache_dir if known_shas is None or depth > _MIN_CACHED_DEPTH else None,
+            cache_writable=cache_writable and known_shas is None,
         )
     except Exception as exc:
         logger.warning("repo_commit_index_failed", error=str(exc))
@@ -960,7 +913,7 @@ def load_commit_index(
     labeler = _CommitLabeler(repo, depth, provenance_classifier, trace_index, commit_sink)
     buckets = _FileBuckets(indexable_files)
     commits_parsed = 0
-    for header, numstat_lines in _commits_after(records, since_ts, known_shas=known_shas):
+    for header, numstat_lines in _commits_lacking(records, known_shas):
         commits_parsed += 1
         # The full footprint (every file, not just the indexable subset): the
         # agent-trace overlap check and the commit sink both need it.
@@ -984,33 +937,15 @@ def load_commit_index(
     return buckets.records
 
 
-def _commits_after(
-    records: list[str],
-    since_ts: int | None,
-    *,
-    known_shas: set[str] | None = None,
+def _commits_lacking(
+    records: list[str], known_shas: set[str] | None
 ) -> Iterator[tuple[dict, list[str]]]:
-    """``(header, numstat_lines)`` of each parseable record newer than *since_ts*.
-
-    Skips rather than stops at an older commit: the walk is newest first, but
-    commit times can be slightly out of order. When *known_shas* is supplied,
-    commits occurring at *since_ts* whose shas are not in *known_shas* are
-    retained so same-second commits are not dropped (#6150).
-    """
+    """``(header, numstat_lines)`` of each parseable record *known_shas* lacks."""
     from .git_indexer import _parse_commit_record
 
     for record in records:
         parsed = _parse_commit_record(record)
-        if parsed is None:
-            continue
-        ts = parsed[0]["ts"]
-        sha = parsed[0].get("sha")
-        if since_ts is None:
-            yield parsed
-        elif known_shas is not None:
-            if ts > since_ts or (ts == since_ts and sha not in known_shas):
-                yield parsed
-        elif ts > since_ts:
+        if parsed is not None and (known_shas is None or parsed[0]["sha"] not in known_shas):
             yield parsed
 
 
@@ -1089,7 +1024,7 @@ def load_deep_commit_index(
     labeler = _CommitLabeler(repo, skip + deep_limit, provenance_classifier, trace_index)
     buckets = _FileBuckets(wanted_files, cap=per_file_limit)
     commits_parsed = 0
-    for header, numstat_lines in _commits_after(records, None):
+    for header, numstat_lines in _commits_lacking(records, None):
         commits_parsed += 1
         raw_changes, moved = _parse_numstat(numstat_lines)
         changes = _resolved(raw_changes, renames)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from ...definitions import NEVER, Frame
@@ -53,8 +53,8 @@ class Php:
         """What no reader is written for."""
         return None
 
-    def called(self, name: str) -> str:
-        return name.removesuffix("()").lower()
+    def called(self, names: set[str]) -> Iterable[str]:
+        return {name.removesuffix("()").lower() for name in names}
 
     def spelled(self, info: TypeInfo) -> str:
         return full_name(info.key)

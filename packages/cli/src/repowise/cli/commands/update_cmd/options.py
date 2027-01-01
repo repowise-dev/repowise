@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from repowise.core.ingestion.extractor_claims import ClaimChanges
 from repowise.core.pipeline import PhaseTimings
+from repowise.core.pipeline.incremental.rescore import LeftOutPass
 from repowise.core.pipeline.index_ahead import IndexAhead
 
 from .config_changes import ConfigChanges
@@ -49,6 +51,8 @@ class UpdateRun:
     start: float
     timings: PhaseTimings
     emitter: Any = None
+    # Shows the completion panel, once nothing is left to wait for.
+    show_completion: Callable[[], None] | None = None
     repo_path: Path = field(init=False, repr=False)
 
     # Preflight: stored state, the resolved mode and the commit range.
@@ -77,21 +81,40 @@ class UpdateRun:
     # The repair marker this run could not check, so it keeps it (see
     # ``unchecked_repair_marker``).
     unchecked_repair: dict | None = None
+    # The run gave the marker up, and the stored state still names it.
+    repair_dropped: bool = False
+    # A docs update keeps its base and also reads the files changed since this, the
+    # marker's commit.
+    repair_from: str | None = None
+    # The files only that repair brings: for the steps that ask no model.
+    repair_only: frozenset[str] = frozenset()
     config: ConfigChanges = field(init=False, repr=False)
     prev_renderer_fp: str | None = None
     curr_renderer_fp: str = ""
     renderer_changed: bool = False
     # An upgrade asked this run to rebuild the wiki once (see wiki_rebuild.py).
     wiki_rebuild: bool = False
+    # The whole wiki is due with the weekly health re-score, and this run renders it
+    # (see wiki_refresh.py).
+    wiki_refresh_due: bool = False
+    wiki_refresh: bool = False
+    # The page plan before the refresh widened it, for a run that has to give the refresh up.
+    ordinary_plan: Any = None
 
     # Change detection.
     detector: Any = None
     working_tree_diffs: list = field(default_factory=list)
+    # Files an earlier update read with an edit that has been undone since.
+    undone_reads: list = field(default_factory=list)
+    # The files this run reads from disk to redo them, None when it analyses none.
+    redone_paths: set[str] | None = None
     analyzer_changed: bool = False
     history_stale: bool = False
     refresh_git: bool = False
     git_is_current: bool = False
     extraction_changed: bool = False
+    # Health has not read the stored coverage of some file, and no commit brings it to.
+    coverage_unread: bool = False
     # Extensions whose document extractor moved since the last index.
     claim_changes: ClaimChanges = field(default_factory=ClaimChanges)
     scanner_changed: bool = False
@@ -127,6 +150,10 @@ class UpdateRun:
     dead_code_report: Any = None
     # The dead-code pass was asked for and raised.
     dead_code_failed: bool = False
+    # The health pass raised.
+    health_failed: bool = False
+    # Set when that pass was left out: this run re-scores every file.
+    left_out_health: LeftOutPass | None = None
     doc_drift_report: Any = None
     persisted_git_meta: Any = None
     knowledge_graph_result: Any = None
@@ -156,6 +183,25 @@ class UpdateRun:
         config = getattr(self, "config", None)
         return bool(config and config.generation_changed) or self.wiki_rebuild
 
+    @property
+    def user_asked_for_wiki(self) -> bool:
+        """Whether a generation config edit asks for every page again.
+
+        Not a new release, nor an index whose commit is gone: those are no reason to
+        replace a page a model wrote.
+        """
+        return self.config.generation_changed and not self.index_lost
+
+    @property
+    def whole_wiki(self) -> bool:
+        """Whether this run renders every page of a wiki built from code."""
+        return self.full_generation or self.renderer_changed or self.wiki_refresh
+
+
+def own_diffs(run: UpdateRun) -> list:
+    """``file_diffs`` without a repair's: all that pages and decisions may ask a model about."""
+    return [fd for fd in run.file_diffs if fd.path not in run.repair_only]
+
 
 def rework_pending(run: UpdateRun, *, defer_renderer: bool = False) -> bool:
     """Whether a moved version stamp or a forced re-read owes work no commit explains.
@@ -167,6 +213,7 @@ def rework_pending(run: UpdateRun, *, defer_renderer: bool = False) -> bool:
     return bool(
         run.analyzer_changed
         or run.extraction_changed
+        or run.coverage_unread
         or (run.renderer_changed and not defer_renderer)
         or run.wiki_rebuild
         or run.docs_base_lost

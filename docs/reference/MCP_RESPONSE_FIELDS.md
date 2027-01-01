@@ -33,7 +33,7 @@ Routine responses carry a lean envelope. `get_overview` (called once per session
 | `newer_release` | Once per server process | A newer repowise is published. Restart the server after upgrading |
 | `default_repo_note` | A call without `repo` on a shared HTTP server with 2+ repos fell back to the default, or the client's roots spanned several repos | Which repo answered, why, and how to pick one (`repo=` or the URL's `?repo=`). See [Workspace mode](../agent/MCP_TOOLS.md#workspace-mode) |
 | `server_stale` | Every response, once repowise's code changed on disk after the server started | The server mixes old and new code until it restarts |
-| `keyless_note` | Keyless `get_answer`, `get_overview` until a model writes the prose, the first natural-language `search_codebase` with rows on an index with no embedder | How to add answers and docs: set a provider key, run `repowise generate` (`repowise update --full` on an Index only repo), restart the MCP server. On search, that rows are keyword matches only |
+| `keyless_note` | Keyless `get_answer`, `get_overview` until a model writes the prose, the first natural-language `search_codebase` with rows on an index with no embedder | How to add answers and docs: set a provider and its key, run `repowise generate` (`repowise update --full` on an Index only repo), restart the MCP server. On search, that rows are keyword matches only |
 | `omitted` | Content was cut | `refs`, `tokens`, `restore`. See [Truncation and recovery](#truncation-and-recovery) |
 | `recovery_unavailable` | The omission store could not be written | Cut rows cannot be restored |
 | `complete` | Whole units were served | Verified symbol bodies or whole files. Do not re-read them. Slices never count |
@@ -170,6 +170,7 @@ In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serv
 | `fix_history` | When the question asks why or how often a named file breaks or changes: per file `{path, fix_count, window, last_fix_days_ago, bug_magnet?, top_symbols}`, as `get_risk` reports |
 | `covering_tests` | When the question asks which tests cover one named function: up to 3 tests that call it, with file and line, how many are stored, and the `get_context` call for more. Keyless, `answer` opens with it instead |
 | `degraded` | Synthesis could not run (no provider, or the call failed) |
+| `unused_key` | With `degraded: no-llm-provider`, when an API key was found that is not set up for repowise: the key's variable, that it was not used, and the command that turns it on |
 | `grounding` | No-synthesis answers: `exact_symbol` (bodies of an exactly named symbol), `extracted` (a live source line quoted verbatim) or `git_history` (an origin question answered from git) |
 | `origin` | When the question asks which change introduced a named symbol or file, when, or who added it: `{subject, commit, author, date, resolved_from?, change?}`, the oldest commit whose diff adds it and the change record that landed it. `resolved_from: "question"` when the question described a behaviour and `subject` is the symbol it resolved to |
 | `measured` | When the question is about speed and a stored run ranks functions: up to 3 rows `{symbol_id, share, next?, verdict?}`, the route or function the question names first, with the `runs` they came from and `more` naming the `get_health(include=["performance"])` call when the session lists `get_health`. A question naming a route with no measured row under it gets `{asked_route, more}` saying why. With nothing to rank, `{status, command?}` says why and what to run (`status`: `no_runtime_data`, `no_program_run`, `stale`, `needs_update`, `ahead_of_index`, `not_ranked`) |
@@ -244,7 +245,7 @@ Top level: `targets`, `_meta`, `ignored_arguments`, `suspects` when asked, and `
 
 ### references
 
-Every live line naming a symbol target, as `{path, line, kind, text}` with kind `definition`, `import`, `call`, `reference` or `string` (a string holding only the name, such as a mock patch target). A `complete` list is the whole rename edit set. Otherwise `reasons` says why, and `hint` gives the `search_codebase` regex query that lists every live line naming the symbol. Three more kinds follow the code sites:
+Every live line naming a symbol target, as `{path, line, kind, text}` with kind `definition`, `import`, `call`, `reference` or `string` (a string holding only the name, such as a mock patch target). A `complete` list is the whole rename edit set, apart from the private files `not_searched` names. Otherwise `reasons` says why, and `hint` gives the `search_codebase` regex query that lists every live line naming the symbol. Three more kinds follow the code sites:
 
 - `reexport`: a barrel that hands the symbol on without naming it (`export * from`, `from module import *`)
 - `same_name`: another symbol with the same name, listed when at most 5 exist
@@ -359,6 +360,7 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 | `matched_as` | `alternation` or `regex`: how a grep-shaped query was read |
 | `unmatched` | Alternatives with no line. With `complete: true` they occur nowhere |
 | `complete`, `reasons` | Whether `lines` is every match (in `scope`, when one is given), and why not |
+| `not_searched` | Always there beside `complete`: the [private files](../agent/MCP_TOOLS.md#private-files) no search reads |
 | `scope_note`, `scope_suggestions` | The prefixes of `scope` no indexed file lives under. With none left nothing is searched, `note` says so and the suggestions are the nearest directories. A scoped search that finds nothing names where it looked |
 
 | Row | Fields |
@@ -386,6 +388,7 @@ Per file:
 | `hotspot_score` | 0 to 1 churn percentile |
 | `health_score` | 0 to 10 |
 | `dependents_count` | Direct structural dependents. A floor |
+| `dependents_of` | Go and Swift files only: `package` or `module`. An import there names that and not the file, so the dependent counts and lists are its, and the file's own are not known |
 | `co_change_partners` | Top three: `file_path`, `support` (shared commits), `conf_ab`, `has_import_link`. Shipped code first. `co_change_partners_total` counts all. Correlation only |
 | `co_change_window` | Only with `since`: `since` and `target_commits`, and `support` counts that window. `applied: false` with a `reason` when no checkout could be walked |
 | `primary_owner` | Always, with the owner clause in `risk_summary` |
@@ -740,11 +743,12 @@ Counts of different windows are listed side by side, never summed. No message, u
 
 | Field | Meaning |
 |-------|---------|
-| `headline` | What is shown, of how many match, how many were withheld, and the production languages no pass judges with their file counts |
+| `headline` | What is shown, of how many match, how many were withheld, how many more need a look, and the production languages no pass judges with their file counts |
 | `coverage` | When the tiers list every match: the languages judged, what no pass judges, and the languages not judged at all |
-| `tiers` | `high` (0.7+), `medium` (0.4 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id` |
+| `tiers` | `high` (0.7+), `medium` (0.5 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id` |
 | `finding` | With `finding_id`: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days`, `last_meaningful_change`, and `ran` when stored runtime evidence saw the code run |
-| `summary` | Totals over open findings in production code: `filtered_findings`, `filters`, `scope` |
+| `summary` | Totals over the listed open findings in production code: `filtered_findings`, `filters`, `scope` |
+| `summary.need_a_look` | Stored findings under 0.5, counted and not listed. `min_confidence=0.4` lists them. Absent at zero |
 | `summary.outside_production` | Open findings outside production code, counted by `code_origin`, not listed |
 | `summary.withheld_types` | Finding types held back, with their count. `kind=` shows a provisional one, marked unverified; a hidden one (`unused_internal`) stays out |
 | `summary.gated` | Gated-language findings per language. `include_unverified=true` shows them |

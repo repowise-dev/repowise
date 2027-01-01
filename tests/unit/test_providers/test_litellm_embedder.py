@@ -224,7 +224,10 @@ def test_the_embedding_model_variable_selects_it(monkeypatch):
     assert "litellm" not in resolve.EMBEDDER_KEY_ENVS
 
 
-def test_kwargs_come_from_the_repo_env(tmp_path):
+def test_kwargs_come_from_the_repo_env(tmp_path, monkeypatch):
+    from repowise.core.providers.llm.resolve import trust_base_url
+
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
     rw = tmp_path / "repo" / ".repowise"
     rw.mkdir(parents=True)
     (rw / ".env").write_text(
@@ -234,6 +237,7 @@ def test_kwargs_come_from_the_repo_env(tmp_path):
         "LITELLM_API_KEY=sk-gateway\n",
         encoding="utf-8",
     )
+    trust_base_url(rw.parent, "https://llm-gateway.internal")
     kwargs = resolve.embedder_kwargs("litellm", rw.parent)
     assert kwargs == {
         "model": "azure/our-embeddings",

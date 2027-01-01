@@ -68,6 +68,9 @@ class Relation:
     lazy: bool
 
 
+_UNREAD = ("unread", "", "")
+
+
 @dataclass(frozen=True, slots=True)
 class ModelIndex:
     # Django models by class name, and their relations.
@@ -84,6 +87,17 @@ class ModelIndex:
     foreign_tables: dict[str, frozenset[str]] = field(default_factory=dict)
     # The repo's SQLAlchemy models, or None when it declares none.
     sqlalchemy: Models | None = None
+    # What the loops judged with this index asked it, by file (``model_reads``): the kind,
+    # the model and the attribute, or ``""`` for the model itself. ``_UNREAD`` is a file
+    # that could not be read, so its questions are not known.
+    asked: dict[str, set[tuple[str, str, str]]] = field(default_factory=dict)
+
+    def note(self, path: str, kind: str, name: str = "", attr: str = "") -> None:
+        self.asked.setdefault(path, set()).add((kind, name, attr))
+
+    def django_model(self, name: str) -> bool:
+        """Whether rows of the Django model *name* load no relation on their own."""
+        return name in self.models and name not in self.custom_managers
 
     def sqlalchemy_model(self, path: str, name: str) -> str | None:
         """The key (``path::Class``) of the mapped class *name* spells in the
@@ -360,12 +374,14 @@ def build_model_index(parsed_files: Iterable[Any], read_source: SourceReader) ->
     raw: dict[str, list[_RawClass]] = {}
     pending: list[tuple[str, str, Relation]] = []
     paths: dict[str, str] = {}
+    asked: dict[str, set[tuple[str, str, str]]] = {}
     for pf in parsed_files:
         info = pf.file_info
         if info.language != "python":
             continue
         source = read_source(info.abs_path)
         if source is None:
+            asked[info.path] = {_UNREAD}
             continue
         paths[info.path] = info.abs_path
         if not any(h in source for h in _RELATION_HINTS + _MANAGER_HINTS):
@@ -382,8 +398,9 @@ def build_model_index(parsed_files: Iterable[Any], read_source: SourceReader) ->
     merged = _merge_collisions(raw)
     cache: dict[str, dict[str, Relation]] = {}
     resolved = {name: _resolve_inherited(name, merged, cache) for name in merged}
-    sqlalchemy = _sqlalchemy_models(_Sources(paths, read_source))
+    sqlalchemy = _sqlalchemy_models(_Sources(paths, read_source, asked))
     return ModelIndex(
+        asked=asked,
         relations=resolved,
         models=frozenset(merged),
         custom_managers=_with_custom_manager(raw, merged),
@@ -1076,13 +1093,20 @@ class _Sources(Mapping[str, str]):
     """Repo-relative path -> source text, read when asked: only the files the
     reader parses stay in memory (as their parsed modules)."""
 
-    def __init__(self, paths: dict[str, str], read_source: SourceReader) -> None:
+    def __init__(
+        self,
+        paths: dict[str, str],
+        read_source: SourceReader,
+        asked: dict[str, set[tuple[str, str, str]]],
+    ) -> None:
         self._paths = paths
         self._read = read_source
+        self._asked = asked
 
     def __getitem__(self, path: str) -> str:
         source = self._read(self._paths[path])
         if source is None:
+            self._asked.setdefault(path, set()).add(_UNREAD)
             raise KeyError(path)
         return source.decode("utf-8", "replace")
 

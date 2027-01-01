@@ -85,3 +85,29 @@ async def test_a_triaged_assertion_block_names_no_partner(tmp_path) -> None:
     stored = (await load_stored_file_signals(tmp_path))["a.py"]
 
     assert stored.assertion_partners == {"here.py"}
+
+
+def _gap(line: int, status: str, *actions: tuple[str, str]) -> dict:
+    return {
+        "biomarker_type": "coverage_gap",
+        "line_start": line,
+        "line_end": line + 9,
+        "status": status,
+        "days": 0,
+        "details": {"actions": [{"kind": kind, "target_test": test} for kind, test in actions]},
+    }
+
+
+async def test_the_tests_that_open_findings_name_are_known_by_their_lines(tmp_path) -> None:
+    add = ("add-tests", "tests/test_a.py")
+    rows = [
+        _gap(1, "open", ("split", "tests/other.py"), add),
+        _gap(20, "acknowledged", add),
+        _gap(40, "open"),
+    ]
+    rows[2]["details"]["actions"] = [None]
+    await _seed(tmp_path, rows)
+
+    stored = (await load_stored_file_signals(tmp_path))["a.py"]
+
+    assert stored.named_tests == {(1, 10): "tests/test_a.py"}

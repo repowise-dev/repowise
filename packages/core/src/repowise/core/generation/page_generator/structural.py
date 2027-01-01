@@ -28,6 +28,7 @@ from typing import Any
 
 import structlog
 
+from ...ingestion.languages.registry import REGISTRY
 from ..models import (
     GENERATION_LEVELS,
     TEMPLATE_PAGE_CONFIDENCE,
@@ -478,6 +479,13 @@ def group_paths(paths: Iterable[str], limit: int = 25) -> list[dict[str, Any]]:
     )
 
 
+def takes_an(name: str) -> bool:
+    """Whether *name* reads with "an": "an Elixir file", "an F# file", but "a C# file"."""
+    letter, following = name[:1], name[1:2]
+    spelled_out = not following.islower()
+    return bool(letter) and (letter in "AEIOaeio" or (spelled_out and letter in "FHLMNRS"))
+
+
 def register_filters(env: Any) -> None:
     """Register every filter the deterministic templates use on *env*.
 
@@ -490,6 +498,8 @@ def register_filters(env: Any) -> None:
 
     for name, fn in (
         ("oneline", oneline),
+        ("language_name", REGISTRY.display_name),
+        ("takes_an", takes_an),
         ("as_markdown", as_markdown),
         ("signature", signature),
         # Page shaping the templates cannot express: the split between
@@ -631,50 +641,6 @@ def stale_file_page_paths(
             continue
         if stored != structural_content_hash(subject_hash, fingerprint):
             stale.append(path)
-    return stale
-
-
-def stale_spotlight_paths(
-    stored_keys_by_path: Mapping[str, Iterable[str]],
-    parsed_files: Iterable[Any],
-    *,
-    language: str = "en",
-    style_fingerprint: str = "",
-    template_dir: Path | None = None,
-) -> list[str]:
-    """Files whose stored symbol spotlights came from an older renderer.
-
-    The same idea as :func:`stale_file_page_paths` and deliberately a separate
-    function, because the two are keyed differently. A file page is one page
-    per path, so it can be looked up by page id. A file has many spotlights,
-    one per selected symbol, and which symbols were selected on the run that
-    wrote them is not reconstructible here — so the caller groups the stored
-    keys by defining file and this compares against the set.
-
-    Returns **file paths**, not page ids, because regeneration is driven by
-    file: ``update`` re-parses a path and re-renders every page derived from
-    it. One stale spotlight therefore makes its defining file the unit of work.
-    """
-    fingerprint = structural_fingerprint(
-        SYMBOL_SPOTLIGHT_TEMPLATE,
-        language=language,
-        style_fingerprint=style_fingerprint,
-        template_dir=template_dir,
-    )
-    stale: list[str] = []
-    for parsed in parsed_files:
-        subject_hash = getattr(parsed, "content_hash", "") or ""
-        if not subject_hash:
-            # Same reasoning as the file-page sweep: no stable subject means no
-            # stable expectation, and treating it as stale re-renders forever.
-            continue
-        stored = stored_keys_by_path.get(parsed.file_info.path)
-        if not stored:
-            # No spotlight stored for this file is absent, not stale.
-            continue
-        expected = structural_content_hash(subject_hash, fingerprint)
-        if any(key != expected for key in stored):
-            stale.append(parsed.file_info.path)
     return stale
 
 
