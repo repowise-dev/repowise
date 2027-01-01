@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from .framework_routes import match_paren, scan_code
@@ -130,10 +130,19 @@ def js_object_at(content: str, brace: int) -> JsObject | None:
     return last if last is not None and last.open == brace else None
 
 
-def js_object_named(content: str, name: str) -> JsObject | None:
-    """The object literal ``const <name> = {...}`` binds in *content*."""
-    m = re.search(rf"\b(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=;\n]+)?=\s*\{{", content)
-    return js_object_at(content, m.end() - 1) if m else None
+def js_object_named(
+    content: str, name: str, *, skip: Callable[[int], bool] | None = None
+) -> JsObject | None:
+    """The object literal ``const <name> = {...}`` binds in *content*.
+
+    *skip*, given an offset, says whether a declaration there does not count
+    (one inside a comment, say); the first declaration it lets through is read.
+    """
+    pattern = rf"\b(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=;\n]+)?=\s*\{{"
+    for m in re.finditer(pattern, content):
+        if skip is None or not skip(m.start()):
+            return js_object_at(content, m.end() - 1)
+    return None
 
 
 def call_arg_spans(content: str, paren: int) -> list[tuple[int, int]] | None:

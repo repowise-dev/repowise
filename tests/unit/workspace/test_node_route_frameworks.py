@@ -387,6 +387,79 @@ class TestHapi:
         )
         assert set(_providers(root)) == {"http::GET::/v1/u"}
 
+    def test_a_plugin_declared_in_the_same_file_takes_its_prefix(self, tmp_path: Path) -> None:
+        plugin = (
+            "const Hapi = require('@hapi/hapi');\n"
+            "const server = Hapi.server();\n"
+            "const users = {\n"
+            "  name: 'users',\n"
+            "  register: async (srv) => {\n"
+            "    srv.route({ method: 'GET', path: '/users/{id}', handler: show });\n"
+            "  },\n"
+            "};\n"
+            "server.route({ method: 'GET', path: '/health', handler: health });\n"
+        )
+        for register in (
+            "await server.register(users, { routes: { prefix: '/api' } });\n",
+            "await server.register({ plugin: users, routes: { prefix: '/api' } });\n",
+        ):
+            root = _write(tmp_path / str(len(register)), {"server.js": plugin + register})
+            assert set(_providers(root)) == {"http::GET::/api/users/{param}", "http::GET::/health"}
+
+    def test_a_local_plugin_nested_in_another_takes_both_prefixes(self, tmp_path: Path) -> None:
+        root = _write(
+            tmp_path,
+            {
+                "server.js": (
+                    "const Hapi = require('@hapi/hapi');\n"
+                    "const server = Hapi.server();\n"
+                    "const api = { name: 'api', register: async (srv) => {\n"
+                    "  const users = { name: 'users', register: async (s) => {\n"
+                    "    s.route({ method: 'GET', path: '/{id}', handler: show });\n"
+                    "  } };\n"
+                    "  await srv.register(users, { routes: { prefix: '/users' } });\n"
+                    "  srv.route({ method: 'GET', path: '/ping', handler: ping });\n"
+                    "} };\n"
+                    "await server.register(api, { routes: { prefix: '/api' } });\n"
+                ),
+            },
+        )
+        assert set(_providers(root)) == {"http::GET::/api/users/{param}", "http::GET::/api/ping"}
+
+    def test_a_commented_out_plugin_declaration_is_skipped(self, tmp_path: Path) -> None:
+        root = _write(
+            tmp_path,
+            {
+                "server.js": (
+                    "const Hapi = require('@hapi/hapi');\n"
+                    "const server = Hapi.server();\n"
+                    "// const users = { name: 'old', register: async (srv) => {} };\n"
+                    "const users = { name: 'users', register: async (srv) => {\n"
+                    "  srv.route({ method: 'GET', path: '/users', handler: list });\n"
+                    "} };\n"
+                    "await server.register(users, { routes: { prefix: '/api' } });\n"
+                ),
+            },
+        )
+        assert set(_providers(root)) == {"http::GET::/api/users"}
+
+    def test_a_local_plugin_under_two_prefixes_is_not_guessed(self, tmp_path: Path) -> None:
+        root = _write(
+            tmp_path,
+            {
+                "server.js": (
+                    "const Hapi = require('@hapi/hapi');\n"
+                    "const server = Hapi.server();\n"
+                    "const users = { name: 'users', register: async (srv) => {\n"
+                    "  srv.route({ method: 'GET', path: '/users', handler: list });\n"
+                    "} };\n"
+                    "await server.register(users, { routes: { prefix: '/v1' } });\n"
+                    "await server.register(users, { routes: { prefix: '/v2' } });\n"
+                ),
+            },
+        )
+        assert _providers(root) == {}
+
     def test_route_table_factory_module(self, tmp_path: Path) -> None:
         # hapi 16 style: a plugin passes `Routes(server)` to `server.route`.
         root = _write(
