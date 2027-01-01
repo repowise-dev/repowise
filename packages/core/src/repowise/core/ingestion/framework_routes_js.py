@@ -22,6 +22,8 @@ JS_EXTS = (".tsx", ".jsx", ".mjs", ".cjs", ".ts", ".js")
 
 # A key opening an object entry: `method:`, `'method':`, `"url":`.
 _KEY_RE = re.compile(r"""\s*(?:(?P<q>['"])(?P<qkey>[\w$]+)(?P=q)|(?P<key>[\w$]+))\s*:(?!:)""")
+# `{ handler }` and `{ handler(req) {} }`, where the key is its own value.
+_SHORTHAND_RE = re.compile(r"\s*(?:async\s+)?(?P<key>[A-Za-z_$][\w$]*)\s*[,}(]")
 _STR_RE = re.compile(r"""\s*(?P<q>['"`])(?P<text>[^'"`]*)(?P=q)""")
 _STR_LIST_RE = re.compile(r"""\s*\[(?P<items>(?:\s*['"`]\w+['"`]\s*,?)+)\s*\]""")
 _LIST_ITEM_RE = re.compile(r"""['"`](\w+)['"`]""")
@@ -115,6 +117,10 @@ def js_objects(content: str, start: int = 0, end: int | None = None) -> Iterator
             m = _KEY_RE.match(content, i + 1)
             if m is not None:
                 top.key, top.value = m.group("key") or m.group("qkey"), m.end()
+                continue
+            m = _SHORTHAND_RE.match(content, i + 1)
+            if m is not None:
+                top.obj.keys[m.group("key")] = m.span("key")
 
 
 def js_object_at(content: str, brace: int) -> JsObject | None:
