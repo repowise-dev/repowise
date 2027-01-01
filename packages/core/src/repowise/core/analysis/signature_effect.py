@@ -379,6 +379,8 @@ def _top_level(
         elif ch in quotes:
             quote = ch
         elif ch in "([{":
+            # The opening delimiter itself can start a top-level method signature.
+            top[i] = not stack
             stack.append((ch, i))
         elif ch == "<" and _opens_generic(text, i, lang, operators):
             stack.append(("<", i))
@@ -990,8 +992,8 @@ def _members(literal: str, lang: str | None) -> dict[str, tuple[bool, str]] | No
     for part in parts:
         part = re.sub(r"^readonly\s+", "", part)
         at = _find_top(part, lang, ":")
-        paren = part.find("(")
-        if paren >= 0 and (at is None or paren < at):
+        paren = _find_top(part, lang, "(")
+        if paren is not None and (at is None or paren < at):
             name, mtype = part[:paren].strip(), part[paren:].strip()
         elif at is not None:
             name, mtype = part[:at].strip(), part[at + 1 :].strip()
