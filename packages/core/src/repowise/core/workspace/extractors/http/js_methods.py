@@ -19,6 +19,9 @@ _NAMES_A_METHOD_RE = re.compile(
     r"""(?<![\w$.])(['"]?)method\1\s*(?:[,}]|:\s*(?!['"`](?!(?:get|post|put|patch|delete|head)\b)))""",
     re.IGNORECASE,
 )
+_NAME_RE = re.compile(r"[A-Za-z_$][\w$]*")
+# `apiPost`, `postJson`: in `loadPost` the word is what is read, not how.
+_VERB_NAME_RE = re.compile(r"\$?(?:api|http)?_?(?:get|post|put|patch|delete|head)", re.IGNORECASE)
 _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 
 
@@ -61,10 +64,10 @@ def _named_method(content: str, options: str, at: int) -> tuple[str, int] | None
 def _held(content: str, arg: str, start: int) -> tuple[str, int]:
     """*arg*, or the value of the local it names, and the offset its own names are read at."""
     text = TS_CAST_RE.sub("", arg).strip()
-    value = js_local_value(content, text, start) if text.isidentifier() else None
+    value = js_local_value(content, text, start) if _NAME_RE.fullmatch(text) else None
     if value is None:
         return text, start
-    written = re.compile(rf"(?<![\w$]){text}\b[^=\n]*=\s*{re.escape(value)}")
+    written = re.compile(rf"(?<![\w$]){re.escape(text)}(?![\w$])[^=\n]*=\s*{re.escape(value)}")
     at = [m.start() for m in written.finditer(content, 0, start)]
     return TS_CAST_RE.sub("", value), at[-1] if at else start
 
@@ -89,7 +92,7 @@ def option_entries(options: list[str]) -> list[str]:
 def verbs_of(content: str, value: str, start: int) -> list[str | None]:
     """The verbs a method entry's *value* gives the call at *start*, ``[""]`` when unsettled."""
     value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
-    if value.isidentifier():
+    if _NAME_RE.fullmatch(value):
         value = js_local_value(content, value, start) or value
     if "${" not in value:
         value = value.replace("`", "'")
@@ -98,9 +101,15 @@ def verbs_of(content: str, value: str, start: int) -> list[str | None]:
     return [*dict.fromkeys(verbs)] if all(verbs) else [""]
 
 
+def verb_of_name(callee: str) -> str | None:
+    """The verb a wrapper's name gives its calls (``apiPost``), None when it gives none."""
+    return (_VERB_NAME_RE.match(callee) and method_from_callee(callee, "")) or None
+
+
 def writes_method(arg: str) -> bool:
     """Whether *arg* is an object with a ``method`` entry of its own, not one it spreads."""
-    return arg.lstrip().startswith("{") and option_value([arg], "method") is not None
+    written = TS_CAST_RE.sub("", arg).strip()
+    return written.startswith("{") and option_value([written], "method") is not None
 
 
 _BODY_FIELD_RE = re.compile(r"""(['"`])[^'"`A-Z]*\1""")
@@ -117,7 +126,7 @@ def argument_methods(
     callback holds calls of its own: neither names the verb. When *callee* names it itself
     (``apiPost(url, hook)``), only a settled one written in the call says otherwise.
     """
-    named = bool(method_from_callee(callee, ""))
+    named = verb_of_name(callee) is not None
     for arg in reversed(args):
         if named and not writes_method(arg):
             continue
@@ -141,6 +150,7 @@ __all__ = [
     "option_entries",
     "option_value",
     "options_methods",
+    "verb_of_name",
     "verbs_of",
     "writes_method",
     "written_options",

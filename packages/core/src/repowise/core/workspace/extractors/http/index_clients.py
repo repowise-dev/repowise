@@ -44,9 +44,9 @@ from ..strings import (
     split_top_level,
 )
 from .client_calls import VERBS, is_rooted_url, join_base, method_from_options
-from .dialect import build_consumer_contract, method_from_callee
+from .dialect import build_consumer_contract
 from .js_clients import based_url, wrapper_prefixes
-from .js_methods import argument_methods, fetch_methods
+from .js_methods import argument_methods, fetch_methods, verb_of_name
 from .node_clients import FieldScope
 from .thin_wrappers import ThinCalls, imported_constants, thin_wrapper_calls
 from .wrappers import (
@@ -304,7 +304,7 @@ def extract_consumers(
         if "" in methods:
             ctx.note_unread_verb(m.start("name"))  # where the text readers note it
             continue
-        default = "GET" if is_python else method_from_callee(name)
+        default = (not is_python and verb_of_name(name)) or "GET"
         for method in methods:
             resolved.append(
                 (name, url, method or default, line, ContractOrigin.TYPED_CLIENT, m.start())

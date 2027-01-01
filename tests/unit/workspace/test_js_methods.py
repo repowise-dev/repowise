@@ -112,6 +112,22 @@ CASES = [
         id="nor does one spread into the body, or make a call of a function that is no client",
     ),
     pytest.param(
+        IMPORTED + 'export const put = () => apiPost("/put", { method: "PUT" } as RequestInit);',
+        {"PUT /put"},
+        id="a method written in the call, whatever the name",
+    ),
+    pytest.param(
+        "function loadPost(path: string) { return fetch(new URL(path, location.origin)); }\n"
+        'export const first = () => loadPost("/posts/1");',
+        {"GET /posts/1"},
+        id="a name that says what is read",
+    ),
+    pytest.param(
+        AXIOS + 'export function add() {\n  const $config = { url: "/add", method: "POST" };\n  return axios($config);\n}',
+        {"POST /add"},
+        id="a local with a dollar sign",
+    ),
+    pytest.param(
         IMPORTED
         + 'export function add(target) {\n  const hook = { url: target, method: "GET" };\n'
         '  return apiFetch("/hooks", hook, { method: "POST" });\n}',
