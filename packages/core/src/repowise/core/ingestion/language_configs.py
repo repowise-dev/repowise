@@ -175,6 +175,8 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
             # Overload signatures (the .scm keeps method ones to class bodies).
             "function_signature": "function",
             "method_signature": "method",
+            # ``abstract run(): T;``, the member an abstract class asks for.
+            "abstract_method_signature": "method",
         },
         import_node_types=["import_statement"],
         export_node_types=["export_statement"],

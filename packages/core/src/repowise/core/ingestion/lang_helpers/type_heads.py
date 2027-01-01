@@ -39,6 +39,7 @@ _PARAM_ORIGIN_BY_ANCESTOR: dict[str, str] = {
     "function_declaration": "return_type",
     "method_definition": "return_type",
     "method_signature": "return_type",
+    "abstract_method_signature": "return_type",
     "arrow_function": "return_type",
     "function_signature": "return_type",
     "type_alias_declaration": "type_alias",

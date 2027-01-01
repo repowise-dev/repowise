@@ -248,6 +248,16 @@
   ) @symbol.def
 )
 
+; An abstract class's ``abstract run(): T;``. Bodiless like an overload, but it
+; is the member itself: subclasses implement it and callers dispatch through it,
+; as with an abstract method in Java, C# or Kotlin. Not a declaration, so the
+; overload rule that drops an unimplemented signature leaves it alone.
+(abstract_method_signature
+  (accessibility_modifier)? @symbol.modifiers
+  name: [(property_identifier) (private_property_identifier)] @symbol.name
+  parameters: (formal_parameters) @symbol.params
+) @symbol.def
+
 ; ---------------------------------------------------------------------------
 ; Imports
 ; ---------------------------------------------------------------------------
@@ -535,6 +545,8 @@
 (method_definition
   return_type: (type_annotation (_) @param.type))
 (method_signature
+  return_type: (type_annotation (_) @param.type))
+(abstract_method_signature
   return_type: (type_annotation (_) @param.type))
 (arrow_function
   return_type: (type_annotation (_) @param.type))
