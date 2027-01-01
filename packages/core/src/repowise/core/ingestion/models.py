@@ -880,7 +880,8 @@ class TypeReference:
         "mixin",  # Ruby ``include`` / ``extend`` / ``prepend``
         "constant",  # Ruby: any other constant mention
     ] = "ctor_param"
-    qualifier: str | None = None  # Rust: the path before the name ("crate::a")
+    # Rust: the path before the name ("crate::a"); Go: the package ("bytes").
+    qualifier: str | None = None
 
 
 #: How a :class:`TypeMention` names its type. ``extends`` covers both

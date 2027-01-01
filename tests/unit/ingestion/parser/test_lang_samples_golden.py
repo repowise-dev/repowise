@@ -64,8 +64,8 @@ def _parse_language(parser: ASTParser, language: str) -> dict:
             # Keep Java-only mention metadata out of other languages' snapshots.
             for mention in row["type_mentions"]:
                 assert mention.pop("header_of") is None
-        if info.language != "rust":
-            # Keep the Rust-only written path out of other languages' snapshots.
+        if info.language not in ("go", "rust"):
+            # Keep the path or package that Go and Rust write out of other languages' snapshots.
             for ref in row["type_refs"]:
                 assert ref.pop("qualifier") is None
         if info.language != "python":
