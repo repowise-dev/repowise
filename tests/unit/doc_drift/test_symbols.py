@@ -399,6 +399,18 @@ def test_a_failed_blame_of_a_committed_document_is_unanswered(history, monkeypat
 
 
 @git_required
+def test_a_name_the_index_holds_is_answered_without_git(history: Path, monkeypatch):
+    monkeypatch.setattr(symbols_mod, "_head_mentions", lambda *_a: None)
+    report = DocDriftAnalyzer(
+        source_map={"docs/guide.md": _DOC.encode()},
+        repo_root=history,
+        symbols=SymbolOptions({*_INDEXED, "load_items"}),
+    ).analyze()
+    assert "load_items" not in report.unanswered_names
+    assert ("docs/guide.md", "load_items") not in report.unanswered
+
+
+@git_required
 def test_a_document_no_commit_holds_is_not_asked_again(history: Path):
     (history / "new.md").write_text("Call `load_items` first.\n", encoding="utf-8")
     report = DocDriftAnalyzer(

@@ -44,7 +44,8 @@ def test_an_update_answers_what_the_last_one_could_not(tmp_path, monkeypatch) ->
     assert [row[2] for row in now] == ["load_items"]
     assert now == _found(repo.fresh())
 
-    repo.commit(_START)
+    # A file that is no document names it again: only the search can tell.
+    repo.commit({"app/names.txt": "load_items\n"})
     assert _without_an_answer(repo, monkeypatch, _UPDATE) == now
     repo.commit({"app/other.py": None})
     assert _found(repo.run(repo.path, _UPDATE)) == _found(repo.fresh()) == []
