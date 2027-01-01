@@ -55,6 +55,7 @@ from . import (
     hyperfine,
     jest_json,
     jfr,
+    jmh,
     junit,
     micrometer,
     otlp_json,
@@ -203,6 +204,7 @@ profile_formats.register(
     "sentry-event", ProfileFormat(sentry.sniff_event, read_errors=sentry.read_events)
 )
 profile_formats.register("otlp-json", ProfileFormat(otlp_json.sniff, read_errors=otlp_json.read))
+profile_formats.register("jmh", ProfileFormat(jmh.sniff, to_v1=jmh.to_v1))
 
 
 def detect_profile_format(head: bytes) -> str | None:
