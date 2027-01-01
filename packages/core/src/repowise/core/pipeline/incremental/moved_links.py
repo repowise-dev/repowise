@@ -110,7 +110,8 @@ async def _stored_file_links(repo_path: Any) -> set[FileLink] | None:
 async def _edges_lost(session: Any, repo_id: str) -> bool:
     """Whether the store holds no edge though it should: a symbol has one from its file.
 
-    Files that define and import nothing have none to lose.
+    Ceiling: in a repository without a symbol nothing tells the two apart. It reads as
+    never linked, so a lost graph marks its pages stale rather than miss a first import.
     """
     from sqlalchemy import select
 
