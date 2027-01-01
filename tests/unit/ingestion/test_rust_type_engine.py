@@ -1040,3 +1040,59 @@ def test_files_that_include_each_other_end_a_walk_up(asked: Asked) -> None:
         }
     )
     assert found["a"] == "own@3"
+
+
+def test_into_uses_the_destination_and_the_source_of_from(asked: Asked) -> None:
+    found = asked("""pub struct Ink; pub struct Dye; pub struct Color;
+impl From<Ink> for Color { fn from(_: Ink) -> Self { Color } }
+impl From<Dye> for Color { fn from(_: Dye) -> Self { Color } }
+fn mix(ink: Ink, dye: Dye) {
+    let a: Color = ink./*ink*/into();
+    let b: Color = dye./*dye*/into();
+}
+""")
+    assert found == {
+        "ink": "Color::from#impl(From<Ink>)@2",
+        "dye": "Color::from#impl(From<Dye>)@3",
+    }
+
+
+def test_into_keeps_the_method_rust_picked(asked: Asked) -> None:
+    found = asked("""pub struct Ink; pub struct Color;
+impl From<Ink> for Color { fn from(_: Ink) -> Self { Color } }
+impl Ink { fn into(self) -> Color { Color } }
+fn mix(ink: Ink) { let a: Color = ink./*own*/into(); }
+""")
+    assert found == {"own": "Ink::into@3"}
+
+
+def test_into_does_not_guess_a_conversion(asked: Asked) -> None:
+    found = asked("""pub struct Ink; pub struct Dye; pub struct Color;
+impl From<Ink> for Color { fn from(_: Ink) -> Self { Color } }
+fn mix(ink: Ink, dye: Dye) {
+    let x = ink./*unknown*/into();
+    let y: Color = dye./*wrong*/into();
+}
+""")
+    assert found == {"unknown": "outside", "wrong": "outside"}
+
+
+def test_into_preserves_a_direct_impl_and_does_not_conflate_borrows(asked: Asked) -> None:
+    found = asked("""pub struct Ink; pub struct Color;
+impl From<&Ink> for Color { fn from(_: &Ink) -> Self { Color } }
+impl Into<Color> for Ink { fn into(self) -> Color { Color } }
+fn mix(ink: Ink) { let a: Color = ink./*explicit*/into(); }
+""")
+    assert found == {"explicit": "Ink::into@3"}
+
+
+def test_into_does_not_use_a_conversion_for_a_different_receiver_form(asked: Asked) -> None:
+    found = asked("""pub struct Ink; pub struct Color; pub struct Tint;
+impl From<&Ink> for Color { fn from(_: &Ink) -> Self { Color } }
+impl From<Ink> for Tint { fn from(_: Ink) -> Self { Tint } }
+fn mix(ink: Ink, borrowed: &Ink) {
+    let a: Color = ink./*owned*/into();
+    let b: Tint = borrowed./*borrowed*/into();
+}
+""")
+    assert found == {"owned": "outside", "borrowed": "outside"}

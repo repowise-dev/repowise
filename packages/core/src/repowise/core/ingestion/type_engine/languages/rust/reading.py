@@ -785,10 +785,10 @@ class RustReader:
         item = self._value_item(names, env)
         return OUTSIDE if item is not None and item[0] == "outside" else Answer(unknown="no_name")
 
-    def _method_call(self, callee: Any, args: Any, env: _Env, wanted: Type) -> Type:
-        _, value, name, targs, site = callee
-        on = self._infer.known(self._read(value, env))
-        scope = self._modules.scope_of(env.at)
+    def _receiver_methods(
+        self, value: tuple[Any, ...], env: _Env, on: Type, name: str, scope: Scope
+    ) -> tuple[tuple[Pick, ...], bool]:
+        """Narrow candidate methods by dereferencing and receiver form."""
         picks, outside = self._methods(on, name, scope)
         if picks and value[:2] == ("unary", "*") and self._form(value[2], env) is None:
             # ``*x`` is what ``x`` refers to, or what a smart pointer holds.
@@ -796,15 +796,48 @@ class RustReader:
             picks, outside = (picks, outside) if held == picks else ((), False)
         if len({_owner_form(p) for p in picks} | {VALUE}) > 1:
             picks = _of_form(picks, self._form(value, env))
+        return picks, outside
+
+    def _method_call(self, callee: Any, args: Any, env: _Env, wanted: Type) -> Type:
+        _, value, name, targs, site = callee
+        on = self._infer.known(self._read(value, env))
+        scope = self._modules.scope_of(env.at)
+        picks, outside = self._receiver_methods(value, env, on, name, scope)
         if not picks:
             self._answers[site] = OUTSIDE if outside else Answer(unknown="receiver")
             self._each(args, env)
             return None
         picks = self._traits.in_scope(picks, scope)
+        if name == "into":
+            picks = self._via_from(picks, value, args, env, on, wanted)
         found = self._called(picks, targs, env)
         found.params = found.params[1:]
         self._ran[id(callee)] = picks[0].member
         return self._run(found, args, env, wanted, site)
+
+    def _via_from(
+        self, picks: tuple[Pick, ...], value: Expr, args: Any, env: _Env, source: Type, wanted: Type
+    ) -> tuple[Pick, ...]:
+        """Only the standard blanket Into delegates to the destination's From<Self>."""
+        if len(picks) != 1 or args or self._form(value, env) != VALUE:
+            return picks
+        pick = picks[0]
+        if not pick.member.library or pick.on != source or not self._is_std(pick.trait, "Into"):
+            return picks
+        return self._local_from(source, self._infer.known(wanted)) or picks
+
+    def _local_from(self, source: Type, target: Type) -> tuple[Pick, ...]:
+        """Require an exact by-value match even if of_trait falls back to namesakes."""
+        if not _plain_conversion(source, target):
+            return ()
+        trait = self._std("From", source)
+        found = self._traits.of_trait(target, trait, "from")
+        if len(found) != 1 or found[0].trait != trait or found[0].member.library:
+            return ()
+        params = found[0].member.decl.params
+        if len(params) != 1 or params[0].mode or _owner_form(found[0]) != VALUE:
+            return ()
+        return found
 
     def _run(self, callee: _Callee, args: Any, env: _Env, wanted: Type, site: int | None) -> Type:
         """Read the arguments of a call and give what it returns."""
@@ -1081,6 +1114,13 @@ def _is_primitive(t: Type) -> bool:
 def _form_of(mods: Iterable[str]) -> str:
     """The form of a type written with *mods*."""
     return next((m for m in ("&mut", "&", POINTER) if m in mods), VALUE)
+
+
+def _plain_conversion(source: Type, target: Type) -> bool:
+    """Two distinct nominal types, neither with unresolved or generic arguments."""
+    return source != target and all(
+        t is not None and t[0] == "c" and not t[2] for t in (source, target)
+    )
 
 
 def _owner_form(pick: Pick) -> str:
