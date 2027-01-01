@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from ..perf.dialects import PERF_DIALECTS
 from ..perf.dialects.base import BasePerfDialect as BasePerfDialectClass
-from ..perf.loop_facts import BatchForm, LoopFacts, LoopSource, combined_magnitude
+from ..perf.loop_facts import ROW_SOURCES, BatchForm, LoopFacts, LoopSource, combined_magnitude
 from ..perf.table_scale import small_table_candidate
 from .ast_utils import (
     _dart_signature_sibling,
@@ -745,8 +745,8 @@ class _PerfWalk:
         self.do_loop_facts = self.do_chunked or self.do_magnitude or self.do_batch or self.do_bound
         self.do_in_place = _overrides(dialect, "runs_in_place")
         self.do_on_event = _overrides(dialect, "runs_on_event")
-        self.do_runs_once = bool(dialect.statement_block_kinds) or _overrides(
-            dialect, "runs_once_in_loop"
+        self.do_runs_once = dialect.drops_run_once_calls and (
+            bool(dialect.statement_block_kinds) or _overrides(dialect, "runs_once_in_loop")
         )
         self.comp_kinds = (
             dialect.comprehension_kinds
@@ -789,6 +789,8 @@ class _PerfWalk:
         self.keyed_lines: dict[int, set[int]] = {}
         # func_start -> {call_line: loop header line} for the same targets.
         self.call_loop_lines: dict[int, dict[int, int]] = {}
+        # ``(callee, call line)`` of the calls each pass makes on another object.
+        self.other_receivers: dict[int, set[tuple[str, int]]] = {}
         # func_start -> {method: (call_line, comprehension line)}: helper calls a
         # comprehension makes per item. A statement loop's call of the same name
         # wins in ``_fn_facts``, so the findings it gave stay as they were.
@@ -1240,6 +1242,13 @@ class _PerfWalk:
         loops = _enclosing_loops(
             call.node, self.dialect, self.loop_kinds, self.fn_kinds, self.do_block_loop
         )
+        # In a loop around this one the calls could still be one per element.
+        if (
+            len(loops) == 1
+            and self.dialect.asks_collaborator(call.node, loops[0])
+            and self.source(loops[0]).iterates not in ROW_SOURCES
+        ):
+            self.other_receivers.setdefault(start, set()).add((call.method, line))
         this_keyed = bool(loops) and _loop_key_feeds(call.node, loops[0])
         if this_keyed:
             self.keyed_lines.setdefault(start, set()).add(line)
@@ -1409,6 +1418,7 @@ class _PerfWalk:
                 loop_call_facts=tuple(sorted(self.call_facts.get(start, {}).items())),
                 loop_call_lines=tuple(sorted(loop_lines.items())),
                 event_calls=tuple(sorted(event_calls.get(start, ()))),
+                other_receiver_calls=tuple(sorted(self.other_receivers.get(start, ()))),
             )
             for start, (name, stmt_targets, lock_targets, sink, misc) in self.fn_acc.items()
             for loop_targets, loop_lines in (self._loop_entries(start, stmt_targets),)

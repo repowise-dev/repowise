@@ -231,10 +231,20 @@ def performance_fix_suggestions(
             continue
         fix = opportunity.fix
         confidence = "high" if fix and fix.safety == "proven" else "medium"
-        if fix is None or not opportunity.evidence or confidence_order[confidence] < floor:
+        if fix is None or confidence_order[confidence] < floor:
             continue
-        out.append(_suggestion(opportunity, fix, confidence))
+        evidence = _fixable(opportunity, fix)
+        if evidence:
+            out.append(_suggestion(opportunity, fix, confidence, evidence))
     return out
+
+
+def _fixable(opportunity: PerformanceOpportunity, fix: PerformanceFix) -> list[dict[str, Any]]:
+    """The evidence the fix applies to. A call no batch can hold shares the cause
+    with calls one can, but not their edit."""
+    if fix.strategy != "batch_or_prefetch_io":
+        return list(opportunity.evidence)
+    return [item for item in opportunity.evidence if not item.get("loop_not_batchable")]
 
 
 def _intervention(opportunity: PerformanceOpportunity, fix: PerformanceFix) -> str | None:
@@ -332,13 +342,18 @@ def _statement_step(
 
 
 def _suggestion(
-    opportunity: PerformanceOpportunity, fix: PerformanceFix, confidence: str
+    opportunity: PerformanceOpportunity,
+    fix: PerformanceFix,
+    confidence: str,
+    evidence: list[dict[str, Any]],
 ) -> RefactoringSuggestion:
-    anchor = opportunity.evidence[0]
+    anchor = evidence[0]
     intervention = _intervention(opportunity, fix)
     target_file = file_of_symbol(intervention) if intervention else anchor["file_path"]
     in_anchor_file = target_file == anchor["file_path"]
-    locations = _site_locations(opportunity.evidence)
+    locations = _site_locations(evidence)
+    left_out = len(_site_locations(opportunity.evidence)) - len(locations)
+    total = opportunity.affected_call_sites_total - left_out
     # A bulk form belongs on the per-key callee: the shared helper, else the one
     # sink the loop reaches. The loop's own function is where the keys are
     # collected, never what gains the bulk form.
@@ -358,7 +373,7 @@ def _suggestion(
     # One edit per site, as before, less the sites a loop's one step covers.
     # Sites past the evidence cap stay one each: nothing says which share a loop.
     per_site = len(locations) if edits else 0
-    sites = opportunity.affected_call_sites_total - (per_site - len(edits))
+    sites = total - (per_site - len(edits))
     mechanical = sum(step["applicability"] == "mechanical" for step in steps)
     return RefactoringSuggestion(
         refactoring_type="performance_fix",
@@ -373,7 +388,7 @@ def _suggestion(
             "api": fix.api,
             "intervention_symbol": intervention,
             "affected_locations": locations,
-            "affected_locations_total": opportunity.affected_call_sites_total,
+            "affected_locations_total": total,
             "paths": [item["path"] for item in opportunity.evidence if item.get("path")],
             "paths_total": opportunity.observations_total,
             "evidence_truncated": opportunity.evidence_truncated,
