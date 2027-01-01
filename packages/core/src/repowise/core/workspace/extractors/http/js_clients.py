@@ -50,6 +50,7 @@ from .js_methods import (
     option_entries,
     option_value,
     verbs_of,
+    writes_method,
     written_options,
 )
 from .node_clients import (
@@ -423,9 +424,8 @@ def _options_methods(
 
 
 def _writes_method(content: str, paren: int) -> bool:
-    """Whether the call opening at *paren* writes a ``method`` itself, not through a local."""
-    args = (call_arguments(content, paren) or [])[1:]
-    written = [a for a in args if a.lstrip().startswith("{")]
+    """Whether the call opening at *paren* writes a verb itself, not through a local."""
+    written = [a for a in (call_arguments(content, paren) or [])[1:] if writes_method(a)]
     return bool(argument_methods(content, written, paren)[0])
 
 
@@ -475,7 +475,7 @@ def _outer_wrapper(
 def _with_verb(ctx: ScanContext, calls: list[ClientCallMatch]) -> list[ClientCallMatch]:
     """*calls* without those whose verb the file does not settle, which are noted."""
     for m in calls:
-        if m.method == "":
+        if m.method == "" and not ctx.in_comment(m.offset):
             ctx.note_unread_verb(m.offset)
     return [m for m in calls if m.method != ""]
 

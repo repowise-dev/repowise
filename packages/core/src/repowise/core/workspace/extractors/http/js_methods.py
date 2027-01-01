@@ -98,6 +98,11 @@ def verbs_of(content: str, value: str, start: int) -> list[str | None]:
     return [*dict.fromkeys(verbs)] if all(verbs) else [""]
 
 
+def writes_method(arg: str) -> bool:
+    """Whether *arg* is an object with a ``method`` entry of its own, not one it spreads."""
+    return arg.lstrip().startswith("{") and option_value([arg], "method") is not None
+
+
 _BODY_FIELD_RE = re.compile(r"""(['"`])[^'"`A-Z]*\1""")
 _FUNCTION_RE = re.compile(r"=>|\bfunction\b")
 
@@ -114,7 +119,7 @@ def argument_methods(
     """
     named = bool(method_from_callee(callee, ""))
     for arg in reversed(args):
-        if named and not arg.lstrip().startswith("{"):
+        if named and not writes_method(arg):
             continue
         options, _ = _held(content, arg, start)
         if not options.startswith("{") and _FUNCTION_RE.search(options):
@@ -137,5 +142,6 @@ __all__ = [
     "option_value",
     "options_methods",
     "verbs_of",
+    "writes_method",
     "written_options",
 ]

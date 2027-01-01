@@ -107,6 +107,13 @@ CASES = [
     pytest.param(
         IMPORTED
         + 'export function add(target) {\n  const hook = { url: target, method: "GET" };\n'
+        '  audit("/hooks", { ...hook, on: true });\n  return apiPost("/hooks", { ...hook, on: true });\n}',
+        {"POST /hooks"},
+        id="nor does one spread into the body, or make a call of a function that is no client",
+    ),
+    pytest.param(
+        IMPORTED
+        + 'export function add(target) {\n  const hook = { url: target, method: "GET" };\n'
         '  return apiFetch("/hooks", hook, { method: "POST" });\n}',
         {"POST /hooks"},
         id="the options come after the body",
@@ -158,6 +165,11 @@ async def test_an_unknown_verb_is_counted_once_and_never_a_get(
     tmp_path: Path, source: str
 ) -> None:
     assert await _calls(tmp_path, source) == (set(), 1)
+
+
+async def test_a_call_in_a_comment_is_not_counted(tmp_path: Path) -> None:
+    source = IMPORTED + '// apiFetch("/act", { method: verb });\nexport const all = () => apiFetch("/all");'
+    assert await _calls(tmp_path, source) == ({"GET /all"}, 0)
 
 
 async def test_an_unknown_verb_of_a_method_is_counted_once(tmp_path: Path) -> None:
