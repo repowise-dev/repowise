@@ -71,3 +71,19 @@ and use `/`. Lines start at 1 and are where a function is declared.
 | `caller_aliases` | The same for callers, when the key files a constructor's calls under its class |
 
 `baseline.json` stores the bundle's SHA-256, so a new bundle needs a new baseline.
+
+## Optional Rust smoke benchmark
+
+With Cargo and rust-analyzer on PATH, run
+`uv run python scripts/benchmark_rust_calls.py` from the repository root.
+This runs independently of the accuracy gate and needs no answer key.
+It creates a temporary dependency-free crate and asks rust-analyzer for
+definitions at marked calls with Cargo offline, build scripts and procedural
+macros disabled. It compares each local definition with the graph for the
+same source. The command prints JSON and exits nonzero for missing or
+unexpected edges or incomplete coverage.
+
+Each probe has one call. A wrong target counts as both a missing expected
+edge and an unexpected edge. A location with no unique local definition or
+no matching graph symbol is reported separately. The fixture checks selected
+patterns and does not estimate accuracy across whole projects.
