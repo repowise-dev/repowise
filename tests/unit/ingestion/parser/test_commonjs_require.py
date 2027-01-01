@@ -301,6 +301,7 @@ def test_a_call_of_the_files_own_require_leaves_the_other_deferred(parser: ASTPa
     "declared",
     [
         "const require = createRequire(import.meta.url);\n",
+        "const require = createRequire(__filename);\n",
         "const require: NodeRequire = module.createRequire(import.meta.url);\n",
         "declare const require: any;\n",
         "declare function require(name: string): any;\n",
@@ -330,6 +331,7 @@ def test_a_require_made_by_node_is_a_require(parser: ASTParser, declared: str) -
         "const { load: require } = custom;\n",
         "function require(k) { return all[k]; }\n",
         "if (cached) { var require = custom; }\n",
+        "const require = createRequire(new URL('../app/package.json', import.meta.url));\n",
     ],
 )
 def test_a_require_of_the_file_itself_loads_nothing(parser: ASTParser, declared: str) -> None:

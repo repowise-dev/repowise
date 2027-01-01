@@ -25,6 +25,10 @@ from .generic import _generic_import
 _CJS_LANGUAGES = ("javascript", "typescript")
 _CJS_STATEMENTS = ("assignment_expression", "call_expression")
 _REQUIRE_NAME = re.compile(rb"\brequire\b")
+# Made for another path, it would resolve ``./x`` from there.
+_NODE_REQUIRE = re.compile(
+    rb"(?:\w+\.)?createRequire\(\s*(?:import\.meta\.(?:url|filename)|__filename)\s*,?\s*\)"
+)
 _NAME_TYPES = ("identifier", "shorthand_property_identifier_pattern")
 _PATTERN_TYPES = (
     "object_pattern",
@@ -268,7 +272,7 @@ def _own_require_scopes(root: Node) -> tuple[tuple[int, int], ...]:
     """The byte ranges in which ``require`` is one that the file declares itself.
 
     A parameter is none: bundler and AMD wrappers pass the real one in. Nor are Node's
-    ``createRequire`` and an ambient ``declare const require``.
+    ``createRequire`` for this file and an ambient ``declare const require``.
     """
     scopes = []
     for match in _REQUIRE_NAME.finditer(root.text or b""):
@@ -292,9 +296,8 @@ def _scope_declaring(name: Node) -> Node | None:
         return None
     if owner.type == "variable_declarator":
         value = owner.child_by_field_name("value")
-        made_by = value.child_by_field_name("function") if value is not None else None
         if owner.child_by_field_name("name") != node or (
-            made_by is not None and (made_by.text or b"").endswith(b"createRequire")
+            value is not None and _NODE_REQUIRE.fullmatch(value.text or b"")
         ):
             return None
     elif owner.type == "import_specifier":
