@@ -37,7 +37,7 @@ from .json_merge import json_deep_equal
 
 def _toml_string(text: str) -> str:
     """A basic string. Characters stay as they are: TOML has no surrogate pair escapes."""
-    return json.dumps(text, ensure_ascii=False)
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def _toml_key(key: str) -> str:
@@ -181,7 +181,8 @@ _TRAILING_NOISE = re.compile(r"^[ \t]*(#.*)?$")
 
 def _keep_trailing_noise(match: re.Match[str]) -> str:
     """The comments and blank lines that end a matched table: they may belong to the next one."""
-    lines = match.group(0).splitlines(keepends=True)
+    # Not ``splitlines``: it cuts a string value at characters that end no line in TOML.
+    lines = re.findall(r"[^\n]*\n|[^\n]+", match.group(0))
     cut = len(lines)
     while cut > 0 and _TRAILING_NOISE.match(lines[cut - 1].rstrip("\r\n")):
         cut -= 1
@@ -329,7 +330,7 @@ def table_is_bare(existing_text: str, table_name: str) -> bool:
         return False
     return all(
         _TRAILING_NOISE.match(line.rstrip("\r\n")) and not line.strip().startswith("#")
-        for line in match.group(1).splitlines()
+        for line in match.group(1).split("\n")
     )
 
 
