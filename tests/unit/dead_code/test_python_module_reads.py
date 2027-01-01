@@ -52,6 +52,14 @@ def _run(line: str, use: str) -> str:
         ("import shop.actions as acts", "acts.__dict__[f'do_{name}'](1)"),
         ("import shop.actions", "dispatch(shop.actions, name)"),
         ("from shop import actions", "dispatch(actions, name)"),
+        ("import shop.actions as acts", "getattr(dispatch(acts, name), 'result')"),
+        ("from ..shop import actions as acts", "dispatch(acts, name)"),
+        (
+            "try:\n    import shop.actions as acts\n"
+            "except ImportError:\n    import admin.actions as acts",
+            "dispatch(acts, name)",
+        ),
+        ("import shop.actions as acts\nprint 'old'", "getattr(acts, name)"),
         ("from shop import (\n    actions as acts,\n)", "dispatch(acts, name)"),
     ],
 )
@@ -61,7 +69,7 @@ def test_a_module_handed_on_keeps_its_names_for_review(tmp_path, line, use):
     assert finding.safe_to_delete is False
     assert finding.confidence == 1.0
     assert finding.evidence[-1] == (
-        "`tools/run.py` passes this whole module on, so it may read any name in it"
+        "`tools/run.py` may read any name of this module without writing it"
     )
 
 
@@ -72,6 +80,8 @@ def test_a_module_handed_on_keeps_its_names_for_review(tmp_path, line, use):
         ("import shop.actions as acts", "getattr(acts, 'used')(name)"),
         ("import shop.actions as acts", "acts.used(getattr(name, name))"),
         ("import shop.actions", "shop.actions.used(name)"),
+        ("import shop.actions as acts", "patch.object(acts, 'used')"),
+        ("import shop.actions as acts\nfrom . import actions as own", "acts.used(dispatch(own))"),
         ("from shop.actions import used", "dispatch(used, name)"),
         ("from shop.actions import used\nimport other.actions as acts", "used(dispatch(acts))"),
         ("from shop.actions import used", "used(1)  # dispatch(actions)"),
