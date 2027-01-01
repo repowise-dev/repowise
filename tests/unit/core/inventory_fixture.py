@@ -47,6 +47,9 @@ SOURCES = {
     "import yaml\n",
     "src/old/legacy.py": "import requests\n",
     "tests/test_util.py": "import requests\n",
+    # Outside every component (not under src/ or tests/), but still a test
+    # file the index marks: its imports must count as test-only.
+    "scripts/check_fixtures.py": "import pytest\n",
 }
 
 
@@ -98,7 +101,7 @@ def rows(root: Path) -> list:
                 node_type="file",
                 language="python",
                 is_entry_point=path == "src/app/main.py",
-                is_test=path.startswith("tests/"),
+                is_test=path.startswith("tests/") or path == "scripts/check_fixtures.py",
             )
         )
     for node_id, system in (
@@ -106,6 +109,7 @@ def rows(root: Path) -> list:
         ("external:requests.adapters", 1),
         ("external:yaml", None),
         ("external:requests.compat", None),
+        ("external:pytest", 3),
     ):
         out.append(
             GraphNode(
@@ -123,6 +127,7 @@ def rows(root: Path) -> list:
         ("src/app/util.py", "external:requests.compat", '["urljoin"]'),
         ("src/old/legacy.py", "external:requests", "[]"),
         ("tests/test_util.py", "external:requests", "[]"),
+        ("scripts/check_fixtures.py", "external:pytest", "[]"),
     ):
         out.append(
             GraphEdge(
