@@ -47,6 +47,12 @@ def place_symbols(contract: Contract) -> list[str]:
     return [symbol for place in places if (symbol := place.get("symbol_id"))]
 
 
+def place_lines(contract: Contract) -> list[int]:
+    """The lines of the further places of *contract* that lie in a function."""
+    places = contract.meta.get(PLACES_KEY, ())
+    return [place["line"] for place in places if place.get("symbol_id")]
+
+
 def link_callers(link: Mapping[str, Any]) -> list[str]:
     """The functions of the consumer file that make the call of the stored *link*."""
     first = link.get("consumer_symbol_id")

@@ -29,7 +29,7 @@ from repowise.core.workspace.config import (
     WorkspaceConfig,
     ensure_workspace_data_dir,
 )
-from repowise.core.workspace.contract_places import bind_places, place_symbols
+from repowise.core.workspace.contract_places import bind_places, place_lines, place_symbols
 from repowise.core.workspace.contract_schema import ContractSchema
 from repowise.core.workspace.origins import (
     EXTRACTION_LAYER_KEY,
@@ -296,8 +296,9 @@ class ContractLink:
 
     def add_callers(self, consumer: Contract) -> None:
         """Name the functions of *consumer*, its further places included, as making this call."""
-        if consumer.line and consumer.line not in self.consumer_lines:
-            self.consumer_lines.append(consumer.line)
+        for line in (consumer.line, *place_lines(consumer)):
+            if line and line not in self.consumer_lines:
+                self.consumer_lines.append(line)
         known = self.more_consumer_symbol_ids
         for symbol_id in (consumer.symbol_id, *place_symbols(consumer)):
             if symbol_id and symbol_id != self.consumer_symbol_id and symbol_id not in known:

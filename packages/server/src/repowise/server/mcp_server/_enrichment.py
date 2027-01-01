@@ -804,7 +804,10 @@ class CrossRepoEnricher:
         return sorted(self.link_sites(link, side))
 
     def link_sites(self, link: dict, side: str) -> dict[int, str | None]:
-        """Each line the *side* end of *link* was read at, with the function there."""
+        """Each line the *side* end of *link* was read at, with the function there.
+
+        A stored link without its lines does not say whose calls they are: no function then.
+        """
         contract_id = (
             link.get("consumer_contract_id") or link.get("contract_id")
             if side == "consumer"
@@ -812,8 +815,10 @@ class CrossRepoEnricher:
         )
         key = (link.get(f"{side}_repo"), link.get(f"{side}_file"), contract_id, side)
         sites = self._contract_lines_index.get(key, {})
-        lines = link.get("consumer_lines") if side == "consumer" else None
-        return {line: sites.get(line) for line in lines} if lines else sites
+        if side == "provider":
+            return sites
+        lines = link.get("consumer_lines")
+        return {line: sites.get(line) for line in lines} if lines else dict.fromkeys(sites)
 
     def get_cross_repo_partners(self, repo_alias: str, file_path: str) -> list[dict]:
         """Return cross-repo co-change partners for a file.

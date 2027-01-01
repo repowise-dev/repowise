@@ -56,7 +56,8 @@ def test_a_link_with_one_caller_stores_no_list() -> None:
 
 def test_the_further_places_of_a_row_are_callers() -> None:
     places = [{"line": 9, "verb": "read", "symbol_id": "client.ts::reset"}]
-    link = _link(_contract("consumer", "save", **{PLACES_KEY: places}))
+    link = _link(replace(_contract("consumer", "save", **{PLACES_KEY: places}), line=4))
+    assert link.consumer_lines == [4, 9]
     assert link.more_consumer_symbol_ids == ["client.ts::reset"]
 
 
