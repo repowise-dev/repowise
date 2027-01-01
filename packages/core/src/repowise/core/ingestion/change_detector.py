@@ -244,8 +244,9 @@ class ChangeDetector:
         The index holds a link as a file of its own, and git reports only the file it
         points at.
 
-        Ceiling: an uncommitted edit of a file no index would read (``data.dat``) is not
-        in *diffs*, so a link that gives it a source name waits for the commit.
+        Ceiling: *diffs* lacks an uncommitted change that leaves a file no index would
+        read (an edit of ``data.dat``, a rename to it), so its link waits for the commit,
+        as the file itself does.
         """
         known = {path for diff in diffs for path in (diff.path, diff.old_path) if path}
         out: list[FileDiff] = []
@@ -265,7 +266,9 @@ class ChangeDetector:
         scope = ("--", self._prefix) if self._prefix else ()
         listing = self._get_repo().git.ls_files("--stage", "-z", *scope)
         entries = (e.partition("\t") for e in listing.split("\0") if e.startswith("120000 "))
-        links = filter(None, (self._within(path) for _, _, path in entries))
+        # A name that is not valid UTF-8 is in no index.
+        names = (path for _, _, path in entries if clean_git_text(path) == path)
+        links = filter(None, map(self._within, names))
         # Folded: a disk that ignores case follows a link to ``Core.py`` to ``core.py``.
         wanted = {path.casefold() for path in paths}
         return {
