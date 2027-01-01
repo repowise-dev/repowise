@@ -580,12 +580,15 @@ def test_csharp_anonymous_locals():
         var fixedRows = Enumerable.Where(query, x => x.r.Ok);
         var pairs = query.Zip(numbers);
         var flipped = Enumerable.Zip(numbers, query);
+        var second = numbers.Zip(query, (n, x) => x);
+        var inner = Enumerable.Join(numbers, query, n => n, x => x.r.Id, (n, x) => x);
 
         var count = query.Count();
         var others = Enumerable.Range(0, 10).ExceptBy(new[] { new { A = 1 } }, i => new { A = i });
         var rest = Enumerable.ExceptBy(numbers, new[] { new { A = 1 } }, i => new { A = i });
         var firsts = Enumerable.DistinctBy(numbers, i => new { A = i });
         var halves = numbers.Zip(query, (n, x) => n);
+        var wholes = query.Zip(numbers, (x, n) => n);
         var ids = query.Select(x => x.r.Id).ToList();
         var typed = from Row x in query select x;
         var names = query.ToDictionary(x => x.r.Id, x => x.r.Name);
@@ -601,7 +604,7 @@ def test_csharp_anonymous_locals():
     assert tied.anonymous == {
         *("one", "items", "query", "groups", "found"),
         *("lookup", "body", "either", "each", "keys", "task", "fixedRows"),
-        *("pairs", "flipped"),
+        *("pairs", "flipped", "second", "inner"),
     }
 
 

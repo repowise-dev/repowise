@@ -34,7 +34,9 @@ _TRANSPARENT = frozenset(
     }
 )
 # LINQ calls whose result is what their last argument, a selector, returns.
-_SELECTS = frozenset({"Select", "SelectMany", "Join", "GroupJoin", "Zip", "Aggregate"})
+_SELECTS = frozenset({"Select", "SelectMany", "Aggregate"})
+# The same over several sources: the selector's parameters follow them in order.
+_PAIRS = frozenset({"Join", "GroupJoin", "Zip"})
 # Calls keyed by their first selector, holding the source's elements unless a
 # second selector replaces them.
 _GROUPS = frozenset({"GroupBy", "ToDictionary", "ToLookup"})
@@ -176,12 +178,16 @@ def _call(node: Node, names: set[str]) -> bool:
         return False  # ``Cast<Row>()`` writes its type
     args = node.child_by_field_name("arguments")
     values = [a.named_children[-1] for a in args.named_children if a.named_children]
-    static = node_text(source) in _STATIC_SOURCES
-    # A later argument of a static call can be keys (``ExceptBy``), not elements.
-    held = any(_anonymous(v, names) for v in (values[:1] if static else (source,)))
-    selected = [_selected(v, names, held) for v in values if v.type == _LAMBDA]
-    if name == "Zip" and not selected:  # a tuple of both sources' elements
-        return held or any(_anonymous(v, names) for v in values)
+    sources = [v for v in values if v.type != _LAMBDA]
+    lambdas = [v for v in values if v.type == _LAMBDA]
+    if node_text(source) not in _STATIC_SOURCES:
+        sources.insert(0, source)
+    holds = [_anonymous(v, names) for v in sources]
+    if name in _PAIRS:
+        return _selected(lambdas[-1], names, holds) if lambdas else any(holds)
+    # A later argument can be keys (``ExceptBy``), not elements.
+    held = holds[:1] == [True]
+    selected = [_selected(v, names, [held]) for v in lambdas]
     if name in _SELECTS:
         return selected[-1:] == [True]
     if name in _GROUPS:
@@ -189,19 +195,19 @@ def _call(node: Node, names: set[str]) -> bool:
     return held
 
 
-def _selected(selector: Node, names: set[str], held: bool) -> bool:
-    """Whether lambda *selector* returns an anonymous value, its parameters
-    being elements of a source that holds them (*held*)."""
+def _selected(selector: Node, names: set[str], held: list[bool]) -> bool:
+    """Whether lambda *selector* returns an anonymous value. Its parameters are
+    elements of sources that hold them or not (*held*, the last one repeated)."""
     params = selector.child_by_field_name("parameters")
     body = selector.child_by_field_name("body")
     if body is None:
         return False
-    taken = (
-        {node_text(n) for n in _walk(params) if n.type in ("identifier", "implicit_parameter")}
-        if params is not None
-        else set()
-    )
-    inner = names | taken if held else names - taken
+    inner = set(names)
+    for i, param in enumerate((params.named_children or [params]) if params is not None else ()):
+        taken = {
+            node_text(n) for n in _walk(param) if n.type in ("identifier", "implicit_parameter")
+        }
+        inner = inner | taken if held[min(i, len(held) - 1)] else inner - taken
     if body.type != "block":
         return _anonymous(body, inner)
     return any(
