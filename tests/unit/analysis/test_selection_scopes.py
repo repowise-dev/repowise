@@ -835,3 +835,83 @@ def test_a_manifest_in_a_test_data_tree_runs_the_tests_reading_it(path) -> None:
 def test_build_code_in_a_test_data_tree_keeps_its_rule() -> None:
     path = "tests/fixtures/app/build.gradle.kts"
     assert full_run_reason(path) == "build or test configuration can change any test"
+
+
+def test_go_embed_names_the_markdown_it_compiles() -> None:
+    """A ``//go:embed`` of Markdown is a reader, so editing only that file is not skipped (#9079)."""
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.test_collection import Checkout, plan_scopes
+    from repowise.core.pytest_roots import read_pytest_roots
+
+    files = {
+        "go.mod": "module banner\n",
+        "banner.go": (
+            'package banner\n\nimport _ "embed"\n\n'
+            "//go:embed docs/help.md\nvar help string\n\n"
+            "func Help() string { return help }\n"
+        ),
+        "banner_test.go": (
+            'package banner\n\nimport "testing"\n\n'
+            'func TestHelp(t *testing.T) {\n    if Help() != "hello" { t.Fatal("unexpected") }\n}\n'
+        ),
+        "docs/help.md": "hello",
+        "docs/unreferenced.md": "other",
+        "other/docs/help.md": "elsewhere",
+        "pkg/banner.go": (
+            'package pkg\n\nimport _ "embed"\n\n//go:embed docs/help.md\nvar help string\n'
+        ),
+    }
+    checkout = Checkout(sorted(files), [], read_pytest_roots([]), files.get, files.__contains__)
+    change = SimpleNamespace(
+        files=["docs/help.md"], deleted=[], added=[], head="HEAD", label="base"
+    )
+    plan = plan_scopes(change, _NONE, checkout)
+    assert plan.namers["docs/help.md"] == ["banner.go"]
+    assert plan.scopes["docs/help.md"].basis == "named-by"
+    assert plan.scopes["docs/help.md"].namers == ("banner.go",)
+
+    reached = _select(
+        ["docs/help.md"],
+        _tiers(("banner.go", "banner_test.go")),
+        namers={"docs/help.md": ["banner.go"]},
+        known_tests=["banner_test.go"],
+    )
+    assert not reached.run_all, reached.reasons
+    assert reached.test_files == ("banner_test.go",)
+    assert reached.basis == {"docs/help.md": "named-by"}
+
+    unread = SimpleNamespace(
+        files=["docs/unreferenced.md"], deleted=[], added=[], head="HEAD", label="base"
+    )
+    assert "docs/unreferenced.md" not in plan_scopes(unread, _NONE, checkout).namers
+    skipped = _select(["docs/unreferenced.md"])
+    assert skipped.basis["docs/unreferenced.md"] == "no-tests-needed"
+
+
+def test_go_embed_directive_is_not_an_ordinary_comment() -> None:
+    """A real ``//go:embed`` names the file; a comment, a string, or another directory does not."""
+    sources = [
+        ("banner.go", "//go:embed docs/help.md extra.md\nvar help string\n"),
+        ("quoted.go", '//go:embed "docs/help.md"\nvar help string\n'),
+        ("spaces.go", '//go:embed "docs/with spaces.md"\nvar help string\n'),
+        ("glob.go", "//go:embed docs/*\nvar f embed.FS\n"),
+        ("dir.go", "//go:embed docs\nvar f embed.FS\n"),
+        ("indent.go", "\t//go:embed docs/help.md\nvar help string\n"),
+        ("comment.go", "// see docs/help.md\nvar x = 1\n"),
+        ("spaced.go", "// go:embed docs/help.md\nvar x = 1\n"),
+        ("string.go", 'var s = "//go:embed docs/help.md"\n'),
+        ("block.go", "/*\n//go:embed docs/help.md\n*/\nvar x = 1\n"),
+        ("raw.go", "var s = `\n//go:embed docs/help.md\n`\n"),
+        ("trail.go", "var x = 1 //go:embed docs/help.md\n"),
+        ("pkg/banner.go", "//go:embed docs/help.md\nvar help string\n"),
+    ]
+    named = file_namers(["docs/help.md", "docs/with spaces.md"], sources)
+    assert named["docs/help.md"] == [
+        "banner.go",
+        "dir.go",
+        "glob.go",
+        "indent.go",
+        "quoted.go",
+    ]
+    assert named["docs/with spaces.md"] == ["dir.go", "glob.go", "spaces.go"]
