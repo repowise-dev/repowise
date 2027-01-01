@@ -167,6 +167,7 @@ async def _backfill_git(
     repo_id: str,
     repo_path: Path,
     *,
+    exclude_patterns: list[str],
     commit_limit: int | None,
     follow_renames: bool,
 ) -> tuple[dict[str, dict], dict[str, Any] | None]:
@@ -197,6 +198,7 @@ async def _backfill_git(
         commit_limit=commit_limit,
         follow_renames=follow_renames,
         tier=GitIndexTier.FULL,
+        exclude_patterns=exclude_patterns,
         tracker_fixes=tracker_fixes,
     )
 
@@ -328,6 +330,7 @@ async def _run_upgrade(
         sf,
         repo_id,
         repo_path,
+        exclude_patterns=exclude_patterns,
         commit_limit=commit_limit,
         follow_renames=follow_renames,
     )

@@ -398,6 +398,7 @@ async def _load_git_meta(
     from sqlalchemy import select
 
     from repowise.core.analysis.health.history_refresh import git_meta_rows_to_map
+    from repowise.core.persistence.crud import recompute_git_percentiles
     from repowise.core.persistence.crud._shared import _batch_delete_in
     from repowise.core.persistence.models import GitMetadata
     from repowise.core.pipeline.resume.rehydrate import (
@@ -406,25 +407,26 @@ async def _load_git_meta(
     )
     from repowise.core.workspace.update.state import read_repo_state
 
-    rows = await session.execute(select(GitMetadata).where(GitMetadata.repository_id == repo_id))
-    git_rows = list(rows.scalars().all())
-
-    def excluded(path: str) -> bool:
-        return exclude_spec is not None and exclude_spec.match_file(path)
-
-    excluded_paths = [gm.file_path for gm in git_rows if excluded(gm.file_path)]
+    of_repo = GitMetadata.repository_id == repo_id
+    excluded_paths: list[str] = []
+    if exclude_spec is not None:
+        stored = await session.scalars(select(GitMetadata.file_path).where(of_repo))
+        excluded_paths = [path for path in stored if exclude_spec.match_file(path)]
     if excluded_paths:
         await _batch_delete_in(
             session,
             GitMetadata,
             GitMetadata.file_path,
             excluded_paths,
-            prefilter=(GitMetadata.repository_id == repo_id,),
+            prefilter=(of_repo,),
         )
+        # The files left were ranked among the deleted ones, which hid hotspots.
+        await recompute_git_percentiles(session, repo_id)
+    git_rows = await session.scalars(select(GitMetadata).where(of_repo))
 
     # Every stored column, so a gate added with a new column reaches the
     # detectors here as it does on a full index.
-    git_meta_map = git_meta_rows_to_map(gm for gm in git_rows if not excluded(gm.file_path))
+    git_meta_map = git_meta_rows_to_map(git_rows)
     for path, signals in (blame or {}).items():
         if path in git_meta_map:
             git_meta_map[path].update(signals)
