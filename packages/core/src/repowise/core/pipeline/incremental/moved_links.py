@@ -96,11 +96,8 @@ async def _stored_file_links(repo_path: Any) -> set[FileLink] | None:
                 )
             )
             links = {tuple(row) for row in rows}
-            # A file is linked to what it defines too, so a store without any edge lost them,
-            # and every link of the build would look new.
-            any_edge = select(GraphEdge.id).where(GraphEdge.repository_id == repo.id).limit(1)
-            if not links and await session.scalar(any_edge) is None:
-                return None
+            if not links and await _edges_lost(session, repo.id):
+                return None  # Every link of the build would look new.
             return links
     except Exception as exc:
         logger.debug("stored_links_unread", error=str(exc))
@@ -108,3 +105,19 @@ async def _stored_file_links(repo_path: Any) -> set[FileLink] | None:
     finally:
         if engine is not None:
             await engine.dispose()
+
+
+async def _edges_lost(session: Any, repo_id: str) -> bool:
+    """Whether the store holds no edge though it should: a symbol has one from its file.
+
+    Files that define and import nothing have none to lose.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GraphEdge, GraphNode
+
+    edge = select(GraphEdge.id).where(GraphEdge.repository_id == repo_id).limit(1)
+    if await session.scalar(edge) is not None:
+        return False
+    kinds = select(GraphNode.node_type).where(GraphNode.repository_id == repo_id).distinct()
+    return set(await session.scalars(kinds)) != {"file"}
