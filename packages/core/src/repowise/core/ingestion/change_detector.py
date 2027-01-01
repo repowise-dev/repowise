@@ -266,7 +266,13 @@ class ChangeDetector:
         listing = self._get_repo().git.ls_files("--stage", "-z", *scope)
         entries = (e.partition("\t") for e in listing.split("\0") if e.startswith("120000 "))
         links = filter(None, (self._within(path) for _, _, path in entries))
-        return {link for link in links if not paths.isdisjoint(self._link_steps(link))}
+        # Folded: a disk that ignores case follows a link to ``Core.py`` to ``core.py``.
+        wanted = {path.casefold() for path in paths}
+        return {
+            link
+            for link in links
+            if not wanted.isdisjoint(step.casefold() for step in self._link_steps(link))
+        }
 
     def _link_steps(self, link: str) -> set[str]:
         """Every path of the index that *link* goes through to its file, each link on the
@@ -285,7 +291,10 @@ class ChangeDetector:
                 steps.add(here.relative_to(root).as_posix())
             if here.is_symlink():
                 hops += 1
-                target = Path(os.readlink(here).removeprefix("\\\\?\\"))
+                try:
+                    target = Path(os.readlink(here).removeprefix("\\\\?\\"))
+                except OSError:
+                    break  # Gone since the look above.
                 here = Path(target.anchor) if target.is_absolute() else here.parent
                 ahead += reversed(target.relative_to(target.anchor).parts)
         return steps

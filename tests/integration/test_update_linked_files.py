@@ -125,3 +125,20 @@ def test_a_link_that_now_leaves_the_folder_is_dropped_unread(tmp_path) -> None:
     (alias,) = (d for d in ChangeDetector(module).get_changed_files() if d.path == "alias.py")
     assert (alias.status, alias.new_parsed) == ("deleted", None)
     repo.close()
+
+
+def test_a_link_in_another_casing_is_found(tmp_path) -> None:
+    repo = git.Repo.init(tmp_path)
+    (tmp_path / "core.py").write_text(_CORE, encoding="utf-8")
+    try:
+        (tmp_path / "alias.py").symlink_to("Core.py")
+    except OSError:
+        pytest.skip("this machine makes no symbolic links")
+    if not (tmp_path / "alias.py").is_file():
+        pytest.skip("this disk tells cases apart")
+    repo.git.add("-A")
+    repo.git.execute(["git", *_WHO, "commit", "-qm", "start"])
+    (tmp_path / "core.py").write_text(_LONGER, encoding="utf-8")
+    found = {diff.path for diff in ChangeDetector(tmp_path).get_working_tree_changes()}
+    assert found == {"alias.py", "core.py"}
+    repo.close()
