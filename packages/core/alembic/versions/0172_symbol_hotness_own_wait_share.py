@@ -21,6 +21,10 @@ def _has_column() -> bool:
 
 
 def upgrade() -> None:
+    # The earlier Speedscope branch also stamped 0171, without wait_share.
+    columns = sa.inspect(op.get_bind()).get_columns("workload_hotness")
+    if not any(c["name"] == "wait_share" for c in columns):
+        op.add_column("workload_hotness", sa.Column("wait_share", sa.Float(), nullable=True))
     if not _has_column():
         op.add_column(_TABLE, sa.Column(_COLUMN, sa.Float(), nullable=True))
     # Preserve known waits on databases already running 0171. Older basis runs

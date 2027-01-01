@@ -81,3 +81,14 @@ def test_symbol_wait_share_migrates_only_the_matching_basis(tmp_path: Path) -> N
         assert "own_wait_share" not in {r[1] for r in db.execute("PRAGMA table_info(symbol_hotness)")}
         command.upgrade(config, "0172")
         assert db.execute(query).fetchall() == [(0.9, 0.65), (0.9, None)]
+
+
+def test_upgrade_from_alternate_0171(tmp_path: Path) -> None:
+    path = tmp_path / "wiki.db"
+    config = _alembic_config(path)
+    command.upgrade(config, "0170")
+    command.stamp(config, "0171")
+    command.upgrade(config, "0172")
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("SELECT wait_share FROM workload_hotness")
+        db.execute("SELECT own_wait_share FROM symbol_hotness")
