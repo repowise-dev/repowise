@@ -83,19 +83,29 @@ def command_for_call(tool: str, command: str, text: str, at: int) -> tuple[str, 
         return None
     if sum(name is None for name, _ in arguments) > 1:
         return None
+    return " ".join([command, *map(_shell_word, _command_words(form, arguments))]), end
+
+
+def _command_words(form: CallForm, arguments: list[tuple[str | None, list[str]]]) -> list[str]:
+    """*arguments* as the command takes them: what needs no flag, then the options."""
     positional, options = [], []
     for name, values in arguments:
         name = name or form.positional[0]
-        said, flag = form.switches.get(name, (None, ""))
         if name in form.positional:
             positional += values
-        elif values == [said]:
-            options.append(flag)
-        elif name == "repo" and values == ["all"]:
-            continue  # only ``search`` reads every repo at once
-        elif name in form.flags:
-            options += [part for value in values for part in (form.flags[name], value)]
-    return " ".join([command, *map(_shell_word, positional), *map(_shell_word, options)]), end
+        else:
+            options += _option(form, name, values)
+    return positional + options
+
+
+def _option(form: CallForm, name: str, values: list[str]) -> list[str]:
+    said, switch = form.switches.get(name, (None, ""))
+    if values == [said]:
+        return [switch]
+    if name == "repo" and values == ["all"]:
+        return []  # only ``search`` reads every repo at once
+    flag = form.flags.get(name)
+    return [part for value in values for part in (flag, value)] if flag else []
 
 
 def _arguments(text: str, at: int) -> tuple[list[tuple[str | None, list[str]]], int]:
@@ -103,23 +113,8 @@ def _arguments(text: str, at: int) -> tuple[list[tuple[str | None, list[str]]], 
     tokens = _tokens(text, at)
     found: list[tuple[str | None, list[str]]] = []
     kind, value, end = next(tokens)
-    while value != ")" or kind != "mark":
-        name = None
-        after = next(tokens)
-        if kind == "word" and after[:2] == ("mark", "="):
-            name = value
-            kind, value, end = next(tokens)
-            after = next(tokens)
-        if (kind, value) == ("mark", "["):
-            values = []
-            while after[:2] != ("mark", "]"):
-                values.append(_scalar(*after[:2]))
-                after = next(tokens)
-                if after[:2] == ("mark", ","):
-                    after = next(tokens)
-            after = next(tokens)
-        else:
-            values = [_scalar(kind, value)] if value != "None" else []
+    while (kind, value) != ("mark", ")"):
+        name, values, after = _argument(kind, value, tokens)
         found.append((name, values))
         if after[:2] == ("mark", ","):
             after = next(tokens)
@@ -127,6 +122,32 @@ def _arguments(text: str, at: int) -> tuple[list[tuple[str | None, list[str]]], 
             raise _UnreadableCallError
         kind, value, end = after
     return found, end
+
+
+def _argument(
+    kind: str, value: str, tokens: Iterator[tuple[str, str, int]]
+) -> tuple[str | None, list[str], tuple[str, str, int]]:
+    """``(name or None, values, the token after it)`` for the argument that starts here."""
+    name = None
+    after = next(tokens)
+    if kind == "word" and after[:2] == ("mark", "="):
+        name = value
+        kind, value, _ = next(tokens)
+        after = next(tokens)
+    if (kind, value) == ("mark", "["):
+        return name, _list_values(after, tokens), next(tokens)
+    return name, [_scalar(kind, value)] if value != "None" else [], after
+
+
+def _list_values(token: tuple[str, str, int], tokens: Iterator[tuple[str, str, int]]) -> list[str]:
+    """The values from *token*, the first after the ``[``, through the closing ``]``."""
+    values = []
+    while token[:2] != ("mark", "]"):
+        values.append(_scalar(*token[:2]))
+        token = next(tokens)
+        if token[:2] == ("mark", ","):
+            token = next(tokens)
+    return values
 
 
 def _tokens(text: str, at: int) -> Iterator[tuple[str, str, int]]:
