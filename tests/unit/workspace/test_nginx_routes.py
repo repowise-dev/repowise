@@ -162,6 +162,19 @@ def test_dockerfile_env_forms() -> None:
     assert all(c.kind == ENV for c in claims)
 
 
+def test_dockerfile_comments_between_continued_lines() -> None:
+    text = (
+        "FROM node\n"
+        "# ENV OLD_HOST=old \\\n"
+        "ENV CATALOGUE_HOST=catalogue \\\n    # the cart\n    CART_HOST=cart\n"
+        'CMD ["node", "server.js"]\n'
+        "HEALTHCHECK --interval=5s \\\n  # probe\n  CMD curl localhost\n"
+    )
+    image, *claims = dockerfile.read(SourceFile(Path("Dockerfile"), text))
+    assert image == Image(base="node", command="node server.js")
+    assert [(c.name, c.ref) for c in claims] == [("catalogue_host", "catalogue"), ("cart_host", "cart")]
+
+
 def test_a_key_compose_sets_to_another_host_is_dropped(tmp_path: Path) -> None:
     for name in ("web", "catalogue", "catalogue-v2"):
         (tmp_path / name).mkdir()
