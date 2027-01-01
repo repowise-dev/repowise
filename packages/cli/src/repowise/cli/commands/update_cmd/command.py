@@ -2506,10 +2506,8 @@ def _prose_before_and_now(run: UpdateRun) -> list[tuple[bool, bytes, bytes]] | N
 
 
 def _paths_written(text: Words) -> set[bytes]:
-    """The paths of *text*, without the full stop of a sentence, which would make its
-    last word one."""
-    written = {token.removesuffix(b".") for token in text.paths}
-    return {token for token in written if b"." in token or b"/" in token}
+    """The paths of *text* as written. The last word of a sentence is none for its full stop."""
+    return {token for token in text.paths if b"/" in token or b"." in token.rstrip(b".")}
 
 
 def _names_a_computed_script(run: UpdateRun, names: set[bytes]) -> bool:
