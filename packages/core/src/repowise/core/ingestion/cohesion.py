@@ -138,7 +138,7 @@ def records_no_use(data: Any, source: str, target: str) -> bool:
     hint = data.get("hint_source")
     if hint in NON_USE_HINTS:
         return True
-    return hint == SAME_PACKAGE_HINT and source.endswith(".go") and target.endswith(".go")
+    return hint == SAME_PACKAGE_HINT and source.endswith((".go", ".templ")) and target.endswith((".go", ".templ"))
 
 
 #: ``hint_source`` values on an ``imports`` edge no import statement names: the

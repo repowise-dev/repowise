@@ -11,7 +11,7 @@ SPEC = LanguageSpec(
     # golang-standards layout: internal/ and pkg/ hold application-internal
     # and exported library code (cmd/ → CLI is already a generic token).
     layer_dir_hints=(("internal", "Service"), ("pkg", "Service")),
-    extensions=frozenset({".go"}),
+    extensions=frozenset({".go", ".templ"}),
     grammar_package="tree_sitter_go",
     scm_file="go.scm",
     heritage_node_types=frozenset({"type_spec"}),

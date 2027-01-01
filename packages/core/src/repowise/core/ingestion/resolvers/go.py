@@ -130,7 +130,7 @@ def resolve_go_import(module_path: str, importer_path: str, ctx: ResolverContext
             suffix = module_path[len(mod_path) :].lstrip("/")
             rel_dir = f"{module_dir}/{suffix}" if module_dir and suffix else module_dir or suffix
             for p in ctx.sorted_paths:
-                if p.endswith(".go"):
+                if p.endswith((".go", ".templ")):
                     p_dir = str(Path(p).parent.as_posix())
                     if p_dir == rel_dir or (rel_dir and p_dir.endswith(f"/{rel_dir}")):
                         return p
@@ -148,7 +148,7 @@ def resolve_go_import(module_path: str, importer_path: str, ctx: ResolverContext
     if not ctx.go_modules and ctx.go_module_path and module_path.startswith(ctx.go_module_path):
         suffix = module_path[len(ctx.go_module_path) :].lstrip("/")
         for p in ctx.sorted_paths:
-            if p.endswith(".go"):
+            if p.endswith((".go", ".templ")):
                 p_dir = str(Path(p).parent.as_posix())
                 if p_dir == suffix or p_dir.endswith(f"/{suffix}"):
                     return p

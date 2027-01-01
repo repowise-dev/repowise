@@ -40,11 +40,11 @@ def _pkg_dir(node: str) -> str:
 
 
 def build_go_package_files(graph: Any) -> dict[str, list[str]]:
-    """Group every ``.go`` file node in *graph* by its package directory."""
+    """Group every ``.go`` and ``.templ`` file node in *graph* by its package directory."""
     packages: dict[str, list[str]] = {}
     for node in graph.nodes():
         s = str(node)
-        if not s.endswith(".go"):
+        if not s.endswith((".go", ".templ")):
             continue
         packages.setdefault(_pkg_dir(s), []).append(s)
     return packages
