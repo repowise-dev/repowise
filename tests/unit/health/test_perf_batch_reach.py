@@ -126,6 +126,15 @@ def test_a_java_fallback_that_returns_the_call_is_not_batchable(tmp_path: Path) 
     assert dict(fact.loop_call_facts)[5].not_batchable == "first_match"
 
 
+@pytest.mark.parametrize(
+    "body", ["if (id > 3) return Lookup(id); Record(id);", "Record(id); return Lookup(id);"]
+)
+def test_a_line_with_a_call_the_loop_ends_with_is_not_batchable(body: str) -> None:
+    src = f"class A {{ int F(List<int> ids) {{\n foreach (var id in ids) {{ {body} }}\n return 0; }} }}"
+    (fact,) = walk_file("A.cs", "csharp", src.encode()).perf_fn_facts
+    assert dict(fact.loop_call_facts)[2].not_batchable == "first_match"
+
+
 def test_a_plan_leaves_out_the_site_no_batch_can_hold() -> None:
     sink = "core/db.py::delete"
     rows = [

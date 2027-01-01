@@ -564,7 +564,22 @@ def _call_line_facts(
     this_keyed: bool,
     line_keyed: bool,
 ) -> LoopFacts | None:
-    """One ``LoopFacts`` per call line. Key-free only when every call on it is.
+    """One ``LoopFacts`` per call line: :func:`_keyed_line_facts`, where a call
+    the loop ends with (``first_match``) keeps the whole line from batch advice."""
+    merged = _keyed_line_facts(prev, facts, this_keyed=this_keyed, line_keyed=line_keyed)
+    if any(f is not None and f.not_batchable == "first_match" for f in (prev, facts)):
+        return replace(merged or LoopFacts(), not_batchable="first_match")
+    return merged
+
+
+def _keyed_line_facts(
+    prev: LoopFacts | None,
+    facts: LoopFacts | None,
+    *,
+    this_keyed: bool,
+    line_keyed: bool,
+) -> LoopFacts | None:
+    """The facts of the calls on a line. Key-free only when every call on it is.
 
     The same-line sink dedupe keeps the hit the loop key reaches. Here that
     rule applies to helper calls: a keyed call (``_loop_key_feeds``) clears
