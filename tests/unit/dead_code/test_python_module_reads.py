@@ -54,11 +54,8 @@ def _run(line: str, use: str) -> str:
         ("from shop import actions", "dispatch(actions, name)"),
         ("import shop.actions as acts", "getattr(dispatch(acts, name), 'result')"),
         ("from ..shop import actions as acts", "dispatch(acts, name)"),
-        (
-            "try:\n    import shop.actions as acts\n"
-            "except ImportError:\n    import admin.actions as acts",
-            "dispatch(acts, name)",
-        ),
+        ("import shop.actions as acts", "getattr(acts, '__dict__')[f'do_{name}'](1)"),
+        ("import shop.actions as acts", "registry.object(acts, 'export')"),
         ("import shop.actions as acts\nprint 'old'", "getattr(acts, name)"),
         ("import shop.actions as acts", "f'{dispatch(acts, name)}'"),
         ("import shop.actions as acts", "7 // dispatch(acts, name)"),
@@ -85,6 +82,8 @@ def test_a_module_handed_on_keeps_its_names_for_review(tmp_path, line, use):
         ("import shop.actions as acts", "acts.used(getattr(name, name))"),
         ("import shop.actions", "shop.actions.used(name)"),
         ("import shop.actions as acts", "patch.object(acts, 'used')"),
+        ("import shop.actions as acts", "mock.patch.object(acts, 'used')"),
+        ("import shop.actions as acts", "monkeypatch.setattr(acts, 'used', name)"),
         ("import shop.actions as acts\nfrom . import actions as own", "acts.used(dispatch(own))"),
         ("from shop.actions import used", "dispatch(used, name)"),
         ("from shop.actions import used\nimport other.actions as acts", "used(dispatch(acts))"),
@@ -96,6 +95,21 @@ def test_a_module_handed_on_keeps_its_names_for_review(tmp_path, line, use):
 )
 def test_an_importer_that_writes_the_names_it_uses_withholds_nothing(tmp_path, line, use):
     assert [f.safe_to_delete for f in _found(tmp_path, _run(line, use))] == [True]
+
+
+def test_one_name_for_two_modules_keeps_both_for_review(tmp_path):
+    (tmp_path / "admin").mkdir()
+    (tmp_path / "admin/actions.py").write_text(ACTIONS, encoding="utf-8")
+    line = (
+        "try:\n    import shop.actions as acts\n"
+        "except ImportError:\n    import admin.actions as acts"
+    )
+    found = _found(tmp_path, _run(line, "dispatch(acts, name)"))
+
+    assert {f.file_path: f.safe_to_delete for f in found} == {
+        "shop/actions.py": False,
+        "admin/actions.py": False,
+    }
 
 
 def test_a_module_of_the_same_package_is_followed(tmp_path):

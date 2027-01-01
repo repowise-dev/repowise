@@ -20,13 +20,14 @@ from typing import Any
 
 from .models import DeadCodeFindingData, DeadCodeKind
 
-#: Called on the module with a written name, these touch that name only.
-_NAMED_ACCESS = frozenset({"getattr", "hasattr", "setattr", "delattr", "object"})
+#: Called on the module with a written name, these touch that name only: the
+#: built-ins, ``mock.patch.object``, ``monkeypatch.setattr``.
+_NAMED_ACCESS_RE = re.compile(r"(?:[gs]et|has|del)attr|(?:.+\.)?\w*patch\.(?:object|[sd]e[tl]attr)")
 
 #: Read on the module, these give any of its names.
 _OPEN_ATTRIBUTES = frozenset({"__dict__", "__getattribute__"})
 
-_FROM_PACKAGE_RE = re.compile(r"from\s+\.+\s+import\b")
+_FROM_PACKAGE_RE = re.compile(r"from[\s\\]+\.+[\s\\]+import\b")
 
 
 def withhold_handed_on_modules(
@@ -40,6 +41,7 @@ def withhold_handed_on_modules(
     Mutates in place and returns the same list.
     """
     handed_on: dict[str, set[str]] = {}
+    readers: dict[str, str | None] = {}
     for finding in findings:
         path = finding.file_path
         if not (
@@ -49,15 +51,19 @@ def withhold_handed_on_modules(
             and path in graph
         ):
             continue
-        for importer in sorted(str(p) for p in graph.predecessors(path) if p in parsed_files):
-            if importer not in handed_on:
-                handed_on[importer] = _handed_on(parsed_files[importer], source_map.get(importer))
-            if path in handed_on[importer]:
-                finding.safe_to_delete = False
-                finding.evidence.append(
-                    f"`{importer}` may read any name of this module without writing it"
-                )
-                break
+        if path not in readers:
+            importers = sorted(str(p) for p in graph.predecessors(path) if p in parsed_files)
+            for importer in importers:
+                if importer not in handed_on:
+                    handed_on[importer] = _handed_on(
+                        parsed_files[importer], source_map.get(importer)
+                    )
+            readers[path] = next((p for p in importers if path in handed_on[p]), None)
+        if readers[path] is not None:
+            finding.safe_to_delete = False
+            finding.evidence.append(
+                f"`{readers[path]}` may read any name of this module without writing it"
+            )
     return findings
 
 
@@ -127,9 +133,10 @@ def _touches_a_written_name(node: ast.AST) -> bool:
     """``getattr(module, "name")``, ``patch.object(module, "name")``."""
     return (
         isinstance(node, ast.Call)
-        and _written(node.func).rpartition(".")[2] in _NAMED_ACCESS
+        and _NAMED_ACCESS_RE.fullmatch(_written(node.func)) is not None
         and len(node.args) > 1
         and isinstance(node.args[1], ast.Constant)
+        and node.args[1].value not in _OPEN_ATTRIBUTES
     )
 
 
