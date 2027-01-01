@@ -13,6 +13,7 @@ from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCod
 from repowise.core.analysis.dead_code.risk_factors import path_risk_factors
 from repowise.core.analysis.dead_code.serving import (
     PRODUCTION_ORIGIN,
+    SYMBOL_KINDS,
     CrossRepoLookup,
     ServedFinding,
     coverage_line,
@@ -374,7 +375,8 @@ async def shown_production_findings(
     figures, graph node signals and the chat ``dead_code`` dataset all count
     these, so their totals agree. In a workspace, *lookup* and *alias* apply
     the cross-repo cut first. ``file_paths`` scopes the read to those files and
-    ``kinds`` to those finding kinds.
+    ``kinds`` keeps those finding kinds of the list, so a count of unused
+    exports leaves out those a dead file's row covers, as the list does.
     """
     production, outside = await stored_production_findings(
         session,
@@ -383,9 +385,18 @@ async def shown_production_findings(
         lookup=lookup,
         alias=alias,
         file_paths=file_paths,
-        kinds=kinds,
+        kinds=_read_kinds(kinds),
     )
-    return split_listed(production)[0], outside
+    listed = split_listed(production)[0]
+    return [f for f in listed if kinds is None or f.kind in kinds], outside
+
+
+def _read_kinds(kinds: Sequence[str] | None) -> list[str] | None:
+    """*kinds*, and the unreachable files that may cover a symbol among them."""
+    if kinds is None:
+        return None
+    covered = {"unreachable_file"} if SYMBOL_KINDS & set(kinds) else set()
+    return sorted({*kinds, *covered})
 
 
 async def stored_production_findings(
@@ -451,7 +462,7 @@ async def production_counts_by_repo(
         .where(
             DeadCodeFinding.status == "open",
             DeadCodeFinding.kind.not_in(excluded_types(include_provisional=False)),
-            DeadCodeFinding.kind.in_(list(kinds)),
+            DeadCodeFinding.kind.in_(_read_kinds(kinds)),
             ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
         )
     )
@@ -463,7 +474,7 @@ async def production_counts_by_repo(
     for repo_id, rows in by_repo.items():
         cut = cut_for(repo_id) if cut_for else {}
         listed, _rest = split_listed(serve_findings(rows, cut.get("lookup"), cut.get("alias")))
-        counts[repo_id] = len(listed)
+        counts[repo_id] = sum(1 for f in listed if f.kind in kinds)
     return counts
 
 

@@ -92,11 +92,12 @@ def split_listed(served: Iterable[Any]) -> tuple[list, list]:
 
     The one split behind every list, rollup and count. Pass
     :func:`serve_findings` rows, so a finding a cross-repo or runtime cut
-    lowered counts under what it is shown with.
+    lowered counts under what it is shown with. A dead file counts once
+    (:func:`fold_dead_files`).
     """
     listed: list = []
     rest: list = []
-    for f in served:
+    for f in fold_dead_files(served):
         (listed if (field(f, "confidence") or 0.0) >= LIST_FLOOR else rest).append(f)
     return listed, rest
 
@@ -110,6 +111,61 @@ def finding_order(f: Any) -> tuple:
         field(f, "start_line", None) or 0,
         field(f, "symbol_name", None) or "",
     )
+
+
+#: The kinds an unreachable file's own row covers.
+SYMBOL_KINDS = frozenset({"unused_export", "unused_internal", "unused_method"})
+
+#: Symbols a dead file's row names before it counts the rest.
+_FOLDED_NAMES_SHOWN = 5
+
+
+def fold_dead_files(findings: Iterable[Any]) -> list:
+    """*findings* with the unused symbols of an unreachable file folded into its row.
+
+    One dead file is one thing to look at, so its row names the symbols in its
+    reason and they are not listed or counted again. Run it on the rows a read
+    kept: with the file's row filtered out (by kind, or by confidence) its
+    symbols stay. Two kinds of symbol are never folded: one that is safe to
+    delete, as the file is not, and one on the default list whose file is not.
+    The store keeps every row, and none is changed here.
+    """
+    findings = list(findings)
+    files = {field(f, "file_path"): f for f in findings if field(f, "kind") == "unreachable_file"}
+    if not files:
+        return findings
+    inside: dict[str, set[str]] = {}
+    kept = []
+    for f in findings:
+        holder = files.get(field(f, "file_path"))
+        if holder is not None and _is_covered_by(f, holder):
+            inside.setdefault(field(f, "file_path"), set()).add(field(f, "symbol_name", None) or "")
+        else:
+            kept.append(f)
+    return [
+        _naming(f, sorted(n for n in inside[field(f, "file_path")] if n))
+        if f is files.get(field(f, "file_path")) and field(f, "file_path") in inside
+        else f
+        for f in kept
+    ]
+
+
+def _is_covered_by(f: Any, dead_file: Any) -> bool:
+    if field(f, "kind") not in SYMBOL_KINDS or is_safe(f):
+        return False
+    return (field(dead_file, "confidence") or 0.0) >= LIST_FLOOR or (
+        (field(f, "confidence") or 0.0) < LIST_FLOOR
+    )
+
+
+def _naming(dead_file: Any, names: list[str]) -> Any:
+    """*dead_file* as served, its reason naming the unused symbols folded into it."""
+    reason = field(dead_file, "reason", None)
+    if not names or not reason:
+        return dead_file
+    more = len(names) - _FOLDED_NAMES_SHOWN
+    shown = ", ".join(names[:_FOLDED_NAMES_SHOWN]) + (f" and {more} more" if more > 0 else "")
+    return ServedFinding.with_reason(dead_file, f"{reason.rstrip('.')}. Unused in it: {shown}")
 
 
 def need_a_look_text(count: int, how: str) -> str | None:
@@ -235,9 +291,10 @@ def _predicates(filters: FindingFilters) -> list[Callable[[Any], bool]]:
 
 
 def apply_filters(findings: list, filters: FindingFilters) -> list:
-    """Keep the findings that pass the kind/safety/confidence/directory/owner filters."""
+    """Keep the findings that pass the kind/safety/confidence/directory/owner
+    filters, a dead file as one row (:func:`fold_dead_files`)."""
     checks = _predicates(filters)
-    return [f for f in findings if all(check(f) for check in checks)]
+    return fold_dead_files(f for f in findings if all(check(f) for check in checks))
 
 
 def summary_counts(served: list) -> dict[str, Any]:
@@ -552,14 +609,10 @@ def split_production(
     says how many it set aside by origin.
     """
     kept: list = []
-    other: dict[str, int] = {}
+    outside: list = []
     for f in findings:
-        origin = finding_origin(f, origins)
-        if origin == PRODUCTION_ORIGIN:
-            kept.append(f)
-        else:
-            other[origin] = other.get(origin, 0) + 1
-    return kept, other
+        (kept if finding_origin(f, origins) == PRODUCTION_ORIGIN else outside).append(f)
+    return kept, dict(Counter(finding_origin(f, origins) for f in fold_dead_files(outside)))
 
 
 def headline_unreachable(
@@ -919,18 +972,29 @@ class ServedFinding:
     and response models take it wherever they take the row.
     """
 
-    __slots__ = ("confidence", "cross_repo_note", "row", "safe_to_delete")
+    __slots__ = ("confidence", "cross_repo_note", "reason", "row", "safe_to_delete")
 
     def __init__(self, row: Any, cut: CrossRepoCut | None) -> None:
         self.row = row
         self.confidence = field(row, "confidence")
         self.safe_to_delete = field(row, "safe_to_delete")
         self.cross_repo_note = None
+        self.reason = field(row, "reason", None)
         if cut is not None:
             if cut.factor != 1.0:
                 self.confidence = round(self.confidence * cut.factor, 2)
             self.safe_to_delete = False
             self.cross_repo_note = cut.note
+
+    @classmethod
+    def with_reason(cls, f: Any, reason: str) -> ServedFinding:
+        """*f*, served or stored, with another *reason*; the row stays as it is."""
+        served = cls(f.row if isinstance(f, cls) else f, None)
+        if isinstance(f, cls):
+            served.confidence, served.safe_to_delete = f.confidence, f.safe_to_delete
+            served.cross_repo_note = f.cross_repo_note
+        served.reason = reason
+        return served
 
     def __getattr__(self, name: str) -> Any:
         row = object.__getattribute__(self, "row")

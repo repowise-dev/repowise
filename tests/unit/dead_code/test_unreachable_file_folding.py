@@ -17,8 +17,14 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-from repowise.core.analysis.dead_code.analyzer import fold_unreachable_file_symbols
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData
+from repowise.core.analysis.dead_code.serving import (
+    FindingFilters,
+    apply_filters,
+    fold_dead_files,
+    split_listed,
+    summary_counts,
+)
 from repowise.core.pipeline.incremental import build_repo_graph
 from tests.unit.dead_code._helpers import _build_graph
 
@@ -43,7 +49,7 @@ def _analyze_files(root: Path, files: dict[str, str], config: dict | None = None
 
 def _shown(report):
     """What a reader presents: the analyzer's findings, folded."""
-    return fold_unreachable_file_symbols(report.findings)
+    return fold_dead_files(report.findings)
 
 
 def test_analyze_keeps_the_symbol_findings_for_the_store() -> None:
@@ -99,7 +105,7 @@ def test_unreachable_java_file_folds_its_unused_export(tmp_path: Path) -> None:
     )
     assert finding.confidence == pytest.approx(0.6)
     assert finding.safe_to_delete is False
-    assert any("ShopKeeperDespawnEvent" in line for line in finding.evidence)
+    assert finding.reason.endswith("Unused in it: ShopKeeperDespawnEvent")
 
 
 def test_unreachable_js_file_folds_its_unused_internals(tmp_path: Path) -> None:
@@ -118,7 +124,7 @@ def test_unreachable_js_file_folds_its_unused_internals(tmp_path: Path) -> None:
     assert finding.file_path == "src/orphan.js"
     assert finding.confidence == pytest.approx(0.6)
     assert finding.safe_to_delete is False
-    assert any("helperOne" in line and "helperTwo" in line for line in finding.evidence)
+    assert finding.reason.endswith("Unused in it: helperOne, helperTwo")
 
 
 def test_reachable_file_keeps_its_unused_export() -> None:
@@ -290,43 +296,114 @@ def test_hidden_low_confidence_symbol_is_not_folded_into_default_report() -> Non
     assert [(f.kind, f.file_path) for f in shown] == [
         (DeadCodeKind.UNREACHABLE_FILE, "pkg/orphan.py")
     ]
-    assert not any("old_fn_DEPRECATED" in line for line in shown[0].evidence)
+    assert "old_fn_DEPRECATED" not in shown[0].reason
 
 
-def test_fold_helper_deduplicates_names_and_keeps_unrelated_findings() -> None:
-    def _finding(kind: DeadCodeKind, path: str, symbol: str | None = None) -> DeadCodeFindingData:
-        return DeadCodeFindingData(
-            kind=kind,
-            file_path=path,
-            symbol_name=symbol,
-            symbol_kind="function" if symbol else None,
-            confidence=0.5,
-            reason="test",
-            last_commit_at=None,
-            commit_count_90d=0,
-            lines=1,
-            evidence=["base"],
-            safe_to_delete=False,
-            primary_owner=None,
-            age_days=None,
-        )
+def _finding(
+    kind: DeadCodeKind,
+    path: str,
+    symbol: str | None = None,
+    confidence: float = 0.6,
+    safe: bool = False,
+) -> DeadCodeFindingData:
+    return DeadCodeFindingData(
+        kind=kind,
+        file_path=path,
+        symbol_name=symbol,
+        symbol_kind="function" if symbol else None,
+        confidence=confidence,
+        reason="Nothing imports it.",
+        last_commit_at=None,
+        commit_count_90d=0,
+        lines=1,
+        evidence=["base"],
+        safe_to_delete=safe,
+        primary_owner=None,
+        age_days=None,
+    )
 
-    file_finding = _finding(DeadCodeKind.UNREACHABLE_FILE, "a.py")
-    zombie = _finding(DeadCodeKind.ZOMBIE_PACKAGE, "pkg")
-    kept = fold_unreachable_file_symbols(
+
+FILE, EXPORT, INTERNAL, METHOD = (
+    DeadCodeKind.UNREACHABLE_FILE,
+    DeadCodeKind.UNUSED_EXPORT,
+    DeadCodeKind.UNUSED_INTERNAL,
+    DeadCodeKind.UNUSED_METHOD,
+)
+
+
+def _rows(findings) -> list[tuple[str, str | None]]:
+    return [(str(f.kind), f.symbol_name) for f in findings]
+
+
+def test_exports_internals_and_methods_fold_and_other_rows_stay() -> None:
+    dead_file = _finding(FILE, "a.py")
+    kept = fold_dead_files(
         [
-            file_finding,
-            _finding(DeadCodeKind.UNUSED_EXPORT, "a.py", "dup"),
-            _finding(DeadCodeKind.UNUSED_INTERNAL, "a.py", "dup"),
-            _finding(DeadCodeKind.UNUSED_INTERNAL, "a.py", "_priv"),
-            _finding(DeadCodeKind.UNUSED_EXPORT, "b.py", "live_file_export"),
-            zombie,
+            dead_file,
+            _finding(EXPORT, "a.py", "dup"),
+            _finding(INTERNAL, "a.py", "dup"),
+            _finding(METHOD, "a.py", "run"),
+            _finding(EXPORT, "b.py", "live_file_export"),
+            _finding(DeadCodeKind.ZOMBIE_PACKAGE, "pkg"),
         ]
     )
 
-    assert [f.kind for f in kept] == [
-        DeadCodeKind.UNREACHABLE_FILE,
-        DeadCodeKind.UNUSED_EXPORT,
-        DeadCodeKind.ZOMBIE_PACKAGE,
+    assert _rows(kept) == [
+        ("unreachable_file", None),
+        ("unused_export", "live_file_export"),
+        ("zombie_package", None),
     ]
-    assert file_finding.evidence == ["base", "Declares unused symbols: dup, _priv"]
+    assert kept[0].reason == "Nothing imports it. Unused in it: dup, run"
+    # What the analysis and the store hold is unchanged.
+    assert dead_file.reason == "Nothing imports it."
+    assert dead_file.evidence == ["base"]
+
+
+def test_the_file_row_names_five_symbols_and_counts_the_rest() -> None:
+    symbols = [_finding(EXPORT, "a.py", f"s{n}") for n in range(8)]
+
+    (row,) = fold_dead_files([*symbols, _finding(FILE, "a.py")])
+
+    assert row.reason.endswith("Unused in it: s0, s1, s2, s3, s4 and 3 more")
+
+
+def test_a_symbol_that_is_safe_to_delete_is_never_folded() -> None:
+    rows = [_finding(FILE, "a.py"), _finding(EXPORT, "a.py", "gone", 1.0, safe=True)]
+
+    assert _rows(fold_dead_files(rows)) == [("unreachable_file", None), ("unused_export", "gone")]
+    counts = summary_counts(rows)
+    assert (counts["total_findings"], counts["safe_to_delete_count"]) == (2, 1)
+
+
+def test_a_listed_symbol_stays_when_its_file_only_needs_a_look() -> None:
+    rows = [_finding(FILE, "a.py", confidence=0.4), _finding(EXPORT, "a.py", "listed", 0.6)]
+
+    listed, rest = split_listed(rows)
+
+    assert _rows(listed) == [("unused_export", "listed")]
+    assert _rows(rest) == [("unreachable_file", None)]
+
+
+def test_the_counts_are_those_of_the_lists() -> None:
+    rows = [
+        _finding(FILE, "a.py"),
+        _finding(EXPORT, "a.py", "one"),
+        _finding(EXPORT, "a.py", "doubtful", 0.4),
+        _finding(EXPORT, "b.py", "two"),
+        _finding(EXPORT, "b.py", "unsure", 0.4),
+    ]
+
+    def listed(**kw) -> list:
+        defaults = dict(kind=None, safe_only=False, min_confidence=0.5, directory=None, owner=None)
+        return apply_filters(rows, FindingFilters(**{**defaults, **kw}))
+
+    counts = summary_counts(rows)
+    assert counts["by_kind"] == {"unreachable_file": 1, "unused_export": 1}
+    assert counts["total_findings"] == len(listed()) == 2
+    assert counts["total_findings"] + counts["need_a_look"] == len(listed(min_confidence=0.4)) == 3
+    # A read that leaves the file out gets its symbols.
+    assert _rows(listed(kind="unused_export")) == [
+        ("unused_export", "one"),
+        ("unused_export", "two"),
+    ]
+    assert len(listed(excluded_kinds={"unreachable_file"})) == 2
