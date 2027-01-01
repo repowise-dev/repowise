@@ -41,6 +41,10 @@ def main() -> None:
     # stdout is the agent's JSON channel: only the hook response goes there.
     # Anything else that prints (structlog's default logger) goes to stderr.
     response_stream = sys.stdout
+    # The payload is UTF-8; Windows would decode the pipe with its code page.
+    from repowise.cli._stdio import _reconfigure
+
+    _reconfigure(sys.stdin)
     with contextlib.redirect_stdout(sys.stderr):
         try:
             if "--health-gate" in sys.argv[1:]:

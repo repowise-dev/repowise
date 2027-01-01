@@ -198,6 +198,25 @@ def test_the_self_heal_widens_a_commit_only_gate_and_keeps_a_live_pin(
     assert not claude_config.migrate_claude_code_hooks()
 
 
+def test_the_self_heal_admits_long_outputs_in_a_git_only_gate_and_keeps_a_live_pin(
+    install, settings_path, tmp_path
+) -> None:
+    other = _elsewhere(tmp_path)
+    current = claude_config._capture_hook_command().replace(
+        _script(install, "repowise-augment"), other
+    )
+    git_only = current.replace(
+        claude_config._CAPTURE_GATE, claude_config._LEGACY_CAPTURE_GATES[-1]
+    )
+    assert git_only != current
+    _write_capture_settings(settings_path, git_only)
+
+    assert claude_config.migrate_claude_code_hooks()
+
+    assert _capture_commands(settings_path) == [current]
+    assert not claude_config.migrate_claude_code_hooks()
+
+
 def test_the_self_heal_widens_and_pins_a_commit_only_gate_on_path(install, settings_path) -> None:
     _write_capture_settings(settings_path, _commit_only_capture())
 

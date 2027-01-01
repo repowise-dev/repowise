@@ -249,7 +249,7 @@ distill:
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
 | `enabled` | `true` |  | Master switch for distill in this repo. |
-| `commands.enabled` | `true` |  | Let the agent hook rewrite noisy shell commands through repowise distill. |
+| `commands.enabled` | `true` |  | Let the agent hooks shorten noisy shell output: rewrite a command through repowise distill (on by default) and shorten a long output after the command ran (only once this is written as true). |
 | `commands.permission` | unset | `ask`, `allow`, `off` | How a rewrite is approved: unset follows your Claude Code rules, ask prompts every rewrite, off stops rewrites. allow is ignored, since this file arrives with every clone. |
 | `commands.families` | `{}` |  | Per output family: allow, ask, off or deny. |
 | `commands.disabled_filters` | `[]` |  | Filters never applied, by name (for example logs). |
@@ -268,7 +268,9 @@ distill:
   `install_output`, `infra_plan`, `git_status`, `git_log`, `git_diff`,
   `git_diff_stat`, `search_results`, `file_listing`, `file_read`, `logs`.
 - Declining the `repowise init` opt-in writes `commands.enabled: false`, so a
-  rewrite hook installed globally from another repo stays inert here.
+  rewrite hook installed globally from another repo stays inert here. Accepting
+  writes `true`, and only then is a long output also shortened after the command
+  ran ([DISTILL.md](../agent/DISTILL.md#4-shortening-after-the-command-ran-claude-code)).
 
 ## The `hooks:` block
 

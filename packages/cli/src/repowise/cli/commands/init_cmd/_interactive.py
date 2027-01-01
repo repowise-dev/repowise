@@ -103,8 +103,8 @@ def _apply_default_verdict(
         "big searches and repeat reads."
     )
     console_obj.print(
-        "  [dim]Commands are rewritten to `repowise distill`; read-only ones run unasked "
-        "unless your rules ask.[/dim]"
+        "  [dim]Commands are rewritten to `repowise distill`, or their output is shortened "
+        "after they ran; read-only rewrites run unasked unless your rules ask.[/dim]"
     )
     enabled = True if yes else _ask_hooks_question(console_obj, len(repo_paths))
     if enabled is None:

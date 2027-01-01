@@ -49,6 +49,10 @@ registers it any more — see :mod:`.codex`.)
       background and say so in one line (opt-in: ``hooks.coverage_reingest: true``).
       Codex only here; Claude Code runs it from ``--coverage-only`` below.
 
+  PostToolUse → Bash / PowerShell (Claude Code)
+    * A long output of a command distill knows is served shortened via
+      updatedToolOutput. The command itself ran untouched; see :mod:`.shell_output`.
+
   PostToolUse / PostToolUseFailure → Bash / PowerShell (``--coverage-only``)
     * The coverage re-ingest alone, from the repo-local Claude Code entries
       ``coverage_reingest.sync_repo_hook`` writes. A failing test run, which
@@ -123,6 +127,7 @@ from .release_notice import record_notice_shown, release_notice
 from .search import _handle_search_post
 from .served_reads import _handle_mcp_read_post, _log_read_after_served
 from .session_start import _handle_claude_session_start, _handle_claude_subagent_start
+from .shell_output import shorten_shell_output
 from .wrong_path import _handle_tool_failure
 
 #: One adapter per hook process, resolved from the ``--client`` marker. Every
@@ -299,9 +304,8 @@ def _run_augment(*, client: str | None = None, coverage_only: bool = False) -> N
         client=client,
         session_id=session_id,
     )
-    if result:
-        _emit_response(event, result, session_id)
-    if result.on_emitted is not None:
+    wrote = bool(result) and _emit_response(event, result, session_id)
+    if result.on_emitted is not None and _owns_bookkeeping(result, wrote, session_id):
         # Post-response bookkeeping, for the same reason _count_run is below:
         # the agent must not wait on accounting.
         with contextlib.suppress(Exception):
@@ -347,6 +351,21 @@ def _count_run(cwd: str, session_id: str, event: str, tool: str, *, emitted: boo
         return
 
 
+def _owns_bookkeeping(result: HookResult, wrote: bool, session_id: str) -> bool:
+    """Whether this process, not a twin of the same hook, writes the saving.
+
+    The twin that claimed the emission writes its own row. One that also had a
+    notice to add is another emission of the same replacement, so the
+    replacement is claimed by itself too.
+    """
+    if not result:
+        return True
+    if not wrote or not isinstance(result.replacement, dict):
+        return wrote
+    mark = json.dumps(result.replacement, sort_keys=True)
+    return _claim_emission("saving", f"{session_id}\x00{mark}")
+
+
 def _emit_response(
     event: str, result: HookResult | str, session_id: str = "", *, system_message: str | None = None
 ) -> bool:
@@ -359,8 +378,8 @@ def _emit_response(
     skeleton.
 
     ``updatedToolOutput`` is typed by the tool being replaced, so it is
-    whatever the handler built (a string for Bash-shaped output, an object for
-    Read's) and is written through unchanged. Claude Code validates it and
+    whatever the handler built (an object for Read and Bash, a string for some
+    other tools) and is written through unchanged. Claude Code validates it and
     falls back to the original output on a mismatch, so getting the shape
     wrong fails *quietly* from the agent's side — the row still says served.
 
@@ -571,7 +590,7 @@ def _handle_post_tool_use(
         _log_read_after_served(tool_input, tool_output, cwd, session_id)
         return _handle_read_post(tool_input, tool_output, cwd, session_id, adapter=adapter)
     if tool_name in adapter.shell_tool_names:
-        return _shell_post(tool_input, tool_output, cwd, client, session_id)
+        return _shell_post(tool_name, tool_input, tool_output, cwd, client, session_id)
     if tool_name in adapter.search_tool_names:
         # The adapter reaches this one because the flood digest can *replace*
         # the tool output, and not every harness's protocol can honour that.
@@ -602,7 +621,12 @@ def _edit_post(tool_input: dict, cwd: str, client: str | None, session_id: str) 
 
 
 def _shell_post(
-    tool_input: dict, tool_output: dict | str, cwd: str, client: str | None, session_id: str
+    tool_name: str,
+    tool_input: dict,
+    tool_output: dict | str,
+    cwd: str,
+    client: str | None,
+    session_id: str,
 ) -> HookResult:
     """The shell surfaces.
 
@@ -610,11 +634,13 @@ def _shell_post(
     shell all surface the same stdout/stderr response shape as Bash, so one
     handler covers them.
     """
-    return as_result(
-        join_notices(
-            _handle_bash_post(tool_input, tool_output, cwd),
-            commit_capture_notice(tool_input, tool_output, cwd, session_id),
-            # Claude Code gets this from its own ``--coverage-only`` entry.
-            coverage_reingest_notice(tool_input, cwd, client) if client == "codex" else None,
-        )
+    notice = join_notices(
+        _handle_bash_post(tool_input, tool_output, cwd),
+        commit_capture_notice(tool_input, tool_output, cwd, session_id),
+        # Claude Code gets this from its own ``--coverage-only`` entry.
+        coverage_reingest_notice(tool_input, cwd, client) if client == "codex" else None,
     )
+    shortened = shorten_shell_output(
+        tool_name, tool_input, tool_output, cwd, session_id, _adapter(client)
+    )
+    return shortened._replace(context=notice)

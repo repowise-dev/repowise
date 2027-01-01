@@ -237,3 +237,9 @@ def test_a_store_that_fails_to_open_closes_its_connection(tmp_path: Path, monkey
     assert len(opened) == 1
     with pytest.raises(sqlite3.ProgrammingError):
         opened[0].execute("SELECT 1")
+
+
+def test_a_zero_wait_is_not_the_default_wait(tmp_path: Path) -> None:
+    store = OmissionStore(tmp_path / "omissions.db", busy_timeout_ms=0)
+    assert store._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 0
+    store.close()

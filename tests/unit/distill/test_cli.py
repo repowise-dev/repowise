@@ -398,6 +398,16 @@ def test_expand_accepts_pasted_marker(repo_cwd: Path) -> None:
     assert "stashed content" in result.output
 
 
+def test_expand_keeps_colour_codes_in_a_pipe(repo_cwd: Path) -> None:
+    store = OmissionStore(repo_cwd / ".repowise" / "omissions" / "omissions.db")
+    ref = store.put(
+        "\x1b[31mFAILED\x1b[0m test_a", source="cli:t", original_tokens=9, kept_tokens=1
+    )
+    store.close()
+    result = CliRunner().invoke(expand_command, [ref])
+    assert "\x1b[31mFAILED\x1b[0m test_a" in result.output
+
+
 def test_expand_with_query_filters_lines(repo_cwd: Path) -> None:
     store = OmissionStore(repo_cwd / ".repowise" / "omissions" / "omissions.db")
     ref = store.put(

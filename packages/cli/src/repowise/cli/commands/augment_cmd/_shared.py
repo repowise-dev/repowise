@@ -27,8 +27,8 @@ class HookResult(NamedTuple):
     two-field response is assembled in exactly one place.
 
     ``replacement`` is ``str | dict`` because Claude Code validates it against
-    the *replaced tool's own* output schema, not a common one: ``Bash`` takes a
-    string, ``Read`` takes ``{"type", "file": {...}}``. Handing Read a string
+    the *replaced tool's own* output schema, not a common one: ``Bash`` takes
+    ``{"stdout", "stderr", ...}``, ``Read`` takes ``{"type", "file": {...}}``. Handing Read a string
     is rejected with ``does not match Read's output shape`` and the original
     output is used — see :func:`read_skeleton.as_read_output`.
 
@@ -285,11 +285,13 @@ def record_saving(
     hook_adapter: str | None = None,
     session_id: str | None = None,
     avoided_file: str | None = None,
+    omission_ref: str | None = None,
 ) -> None:
     """Bill one replacement to the savings ledger so ``repowise saved`` sees it.
 
     *avoided_file* is the repo-relative path whose Read this replacement stood
-    in for, credited once per *session_id* as a file not opened.
+    in for, credited once per *session_id* as a file not opened. *omission_ref*
+    is the stored original a shortened output's marker names.
 
     Writes the legacy row and the canonical event. The legacy one stays until
     the costs endpoint, the overview headline and ``repowise saved`` read the
@@ -333,6 +335,7 @@ def record_saving(
                 hook_adapter=hook_adapter,
                 session_id=session_id,
                 avoided_file=avoided_file,
+                omission_ref=omission_ref,
             )
         finally:
             con.close()
@@ -350,6 +353,7 @@ def _record_event(
     hook_adapter: str | None,
     session_id: str | None = None,
     avoided_file: str | None = None,
+    omission_ref: str | None = None,
 ) -> None:
     """Record the canonical event for one hook replacement. Never raises.
 
@@ -412,6 +416,7 @@ def _record_event(
                 "pre_budget_input_tokens": raw_tokens,
                 "delivered_input_tokens": distilled_tokens,
                 "host_session_id": session_id or None,
+                "omission_refs": (omission_ref,) if omission_ref else (),
                 "avoided_files": ((avoided_file, raw_tokens),) if avoided_file else (),
                 **(pricing.as_payload() if pricing else {}),
             },

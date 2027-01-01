@@ -106,7 +106,7 @@ repowise expand "[repowise#a1b2...]"      # a pasted whole marker works too
 
 It looks in the current repo's store first, then the user-level store. MCP
 clients without a shell resolve the same refs with
-`get_symbol("repowise#<ref>")` (see [MCP](#5-mcp-response-budget-_metaomitted)).
+`get_symbol("repowise#<ref>")` (see [MCP](#6-mcp-response-budget-_metaomitted)).
 
 ### 3. The command-rewrite hook (Claude Code + Codex)
 
@@ -126,6 +126,11 @@ repowise hook rewrite install
 repowise hook rewrite status
 repowise hook rewrite uninstall    # removes only the repowise entries
 ```
+
+`uninstall` stops the rewrite in every repo and switches this repo off. Another
+repo that said yes still shortens output [after the command
+ran](#4-shortening-after-the-command-ran-claude-code) until you run
+`repowise config set distill.commands.enabled false` there.
 
 The hook covers both Claude Code shell tools, Bash and (on Windows) PowerShell.
 
@@ -210,7 +215,40 @@ repo you selected, and `repowise hook rewrite install -w` turns them all back on
 `repowise init` also adds a short "Output Distillation" section to the managed
 `CLAUDE.md`, so any agent can use distill with or without the hook.
 
-### 4. Read intelligence: skeletons and stale-read notices
+### 4. Shortening after the command ran (Claude Code)
+
+The rewrite hook leaves some commands alone. In `auto` mode, for example, every
+test, build and path outside the repo runs as written. For those, a PostToolUse
+hook shortens the output after the command ran.
+
+- **The command is never changed.** It runs exactly as you or your permission
+  mode approved it, so this works the same in every mode and asks nothing.
+- **Same filters, same marker.** The output Claude would have seen is stored
+  first, and `repowise expand <ref>` returns it.
+- **Only stdout is shortened.** Stderr and every other field of the result stay.
+
+It acts on one command that distill knows, with 4,000 characters of output or
+more. These stay as they are:
+
+| Output | Why |
+|---|---|
+| A command that failed | Claude Code gives hooks no way to replace a failed result |
+| Over about 30,000 characters | Claude Code already shows a short preview and the path of the full file |
+| Two or more commands that print (`git log && git status`) | One filter could drop what the other command said |
+| Anything run through `repowise`, or already carrying a marker | It is not shortened twice |
+| A `cat` or `tail` of a source file, images, background and interrupted commands | They are not noisy text output |
+
+A failing test run is therefore shortened only by the rewrite hook or by
+`repowise distill`. To have that in `auto` mode, allow the command (for example
+`Bash(pytest:*)`).
+
+It needs Claude Code 2.1.218 or newer, and older versions show the original
+output. It is on in a repo where the `repowise init` question was answered yes,
+which writes `distill.commands.enabled: true`. The switches in
+[Configuration](#configuration) that turn rewriting, a family or a filter off
+turn this off too.
+
+### 5. Read intelligence: skeletons and stale-read notices
 
 An agent can ask for a **file skeleton**: every signature, the imports, and the
 bodies of only the most central symbols:
@@ -224,7 +262,7 @@ skeletons, collapse repeated reads of unchanged ranges, warn when an earlier
 read is out of date, and can digest grep floods. See
 [HOOKS.md](HOOKS.md#posttooluse-enrichment-on-tool-calls).
 
-### 5. MCP response budget: `_meta.omitted`
+### 6. MCP response budget: `_meta.omitted`
 
 MCP tool responses are token-budgeted, and every drop goes through the same
 omission store:

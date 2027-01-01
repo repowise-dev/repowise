@@ -419,6 +419,10 @@ def rewrite_uninstall(path: str | None, workspace: bool, no_workspace: bool) -> 
             "  [dim]The repowise Claude Code plugin also runs it. Repos below are "
             "opted out; disable the plugin with /plugin to remove it everywhere.[/dim]"
         )
+    console.print(
+        "  [dim]Another repo that said yes still shortens long output after a command ran. "
+        "There, run `repowise config set distill.commands.enabled false`.[/dim]"
+    )
 
     codex = CodexAdapter()
     if codex.detect():

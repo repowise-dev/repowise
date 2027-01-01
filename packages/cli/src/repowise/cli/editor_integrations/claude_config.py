@@ -458,7 +458,8 @@ def remove_tool_search_from_claude_code() -> tuple[bool, str | None]:
 # twice, here and again for the ``repowise-rewrite`` PreToolUse hook.
 # SessionStart already carries the freshness line. A commit, pull, merge,
 # rebase or cherry-pick still reaches the handler through
-# :data:`_CAPTURE_MATCHER`'s entry, which gates in the shell.
+# :data:`_CAPTURE_MATCHER`'s entry, which gates in the shell, and so does an
+# output long enough to shorten.
 #
 # Claude Code only. ``_handle_bash_post`` stays in the augment dispatcher:
 # Codex has no Read/Grep/Glob tools and no SessionStart block, so the shell is
@@ -500,20 +501,21 @@ _FAILURE_MATCHER = "Read|Edit|Write|Grep|Glob|NotebookEdit"
 
 #: The shell tools, as their own PostToolUse entry rather than widened into
 #: :data:`_AUGMENT_MATCHER`. Only the capture prompt and the stale-wiki check
-#: after a Git operation need them, and the narrowing of the shared matcher is
-#: a measured decision this must not quietly reverse: 51% of hook invocations
-#: for 0.7% of emissions. That cost was a Python start on every shell call;
+#: after a Git operation, and the shortening of a long output, need them, and
+#: the narrowing of the shared matcher is a measured decision this must not
+#: quietly reverse: 51% of hook invocations for 0.7% of emissions. That cost was a Python start on every shell call;
 #: :data:`_CAPTURE_HOOK_COMMAND` gates in the shell instead, so a call that
-#: names none of the gated Git operations costs only the shell the host
-#: already spawns for the hook.
+#: names none of the gated Git operations and prints little costs only the shell
+#: the host already spawns for the hook.
 #:
 #: **Never add this to :data:`_LEGACY_AUGMENT_MATCHERS`.** That list is what
 #: the self-heal rewrites to the narrow matcher, and this entry exists
 #: precisely to survive it.
 _CAPTURE_MATCHER = "Bash|PowerShell"
 
-#: The shell entry's filter: the payload mentions one of the Git operations that
-#: can leave the index behind ``HEAD``, the same list the stale-wiki check
+#: The shell entry's filter: the payload is long enough to hold an output worth
+#: shortening (``shell_output.MIN_OUTPUT_CHARS``), or mentions one of the Git
+#: operations that can leave the index behind ``HEAD``, the same list the stale-wiki check
 #: (``bash_staleness``) answers. The capture prompt answers only the commit
 #: and checks the command itself. A substring test over the whole payload,
 #: tool output included, so it is a cheap pre-filter rather than a parser: the
@@ -521,8 +523,8 @@ _CAPTURE_MATCHER = "Bash|PowerShell"
 #: bash's ``read`` takes a pipe one byte at a time, and ``/dev/stdin`` does
 #: not resolve for a Windows pipe under Git Bash.
 _CAPTURE_GATE = (
-    'input=$(cat); case "$input" in '
-    '*"git commit"*|*"git pull"*|*"git merge"*|*"git rebase"*|*"git cherry-pick"*) '
+    'input=$(cat); size=; [ ${#input} -ge 4000 ] && size=big; case "$size$input" in '
+    'big*|*"git commit"*|*"git pull"*|*"git merge"*|*"git rebase"*|*"git cherry-pick"*) '
 )
 
 #: Starts ``repowise-augment`` only past :data:`_CAPTURE_GATE`. The plugin's
@@ -565,21 +567,29 @@ def _stop_hook_command() -> str:
     return hook_shell_command(_AUGMENT, "exec {} --decision-stop")
 
 
-#: The gate releases before :data:`_CAPTURE_GATE` wrote: ``git commit`` alone.
-_COMMIT_ONLY_GATE = 'input=$(cat); case "$input" in *"git commit"*) '
+_CAPTURE_STATUS = "Checking the command result..."
+
+#: The gates earlier releases wrote: ``git commit`` alone, then the Git operations.
+_LEGACY_CAPTURE_GATES = (
+    'input=$(cat); case "$input" in *"git commit"*) ',
+    'input=$(cat); case "$input" in '
+    '*"git commit"*|*"git pull"*|*"git merge"*|*"git rebase"*|*"git cherry-pick"*) ',
+)
 
 
 def _widened_capture_gate(cmd: str) -> str:
-    """*cmd* with a commit-only release's gate widened, else *cmd* unchanged.
+    """*cmd* with an earlier release's gate widened, else *cmd* unchanged.
 
     Only the gate moves. The invocation after it, and the install it pins,
     stay as written: which install a hook runs is :func:`_needs_repin`'s call.
     That call leaves a live pin alone during the self-heal, and an unpinned
     command alone when this install has no script to pin, so a gate left to
-    it would stay commit-only in both cases.
+    it would stay narrow in both cases.
     """
-    if cmd.startswith(_COMMIT_ONLY_GATE) and cmd.endswith(f"| {_AUGMENT}; fi;; esac"):
-        return _CAPTURE_GATE + cmd.removeprefix(_COMMIT_ONLY_GATE)
+    if cmd.endswith(f"| {_AUGMENT}; fi;; esac"):
+        for legacy in _LEGACY_CAPTURE_GATES:
+            if cmd.startswith(legacy):
+                return _CAPTURE_GATE + cmd.removeprefix(legacy)
     return cmd
 
 
@@ -644,6 +654,8 @@ def _refresh_hook_commands(hooks: dict, *, repin: bool) -> bool:
             fresh = want
         if fresh != cmd:
             hook["command"] = fresh
+            if fresh.startswith(_CAPTURE_GATE):
+                hook["statusMessage"] = _CAPTURE_STATUS
             changed = True
     return changed
 
@@ -698,7 +710,7 @@ def _capture_entry() -> dict:
                 "type": "command",
                 "command": _capture_hook_command(),
                 "timeout": 10,
-                "statusMessage": "Checking for a decision to record...",
+                "statusMessage": _CAPTURE_STATUS,
             }
         ],
     }

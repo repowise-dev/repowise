@@ -133,7 +133,9 @@ left alone, and one your allow rules cover runs without a prompt. With no rule,
 read-only commands (git status/log/diff, searches, listings) run without a
 prompt and the rest ask. A rewrite never prompts more than your permission
 mode, so in `auto` and `dontAsk` a command that would ask passes through
-unchanged. Allow a test or build command (for example
+unchanged. There, a `PostToolUse` hook on `Bash|PowerShell` shortens a long
+output after the command ran, in a repo that said yes to the `repowise init`
+question. Allow a test or build command (for example
 `Bash(pytest:*)`) to keep it distilled without a prompt. A repo turns it off with
 `repowise hook rewrite uninstall` or `distill.commands.enabled: false` in
 `.repowise/config.yaml`.
