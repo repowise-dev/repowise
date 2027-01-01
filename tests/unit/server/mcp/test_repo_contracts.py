@@ -135,6 +135,8 @@ def test_each_function_making_the_same_call_is_a_caller(repo: Path) -> None:
     data["contracts"].append(elsewhere)  # the same path on another host, so not in the link
     vendor = {**call, "line": 15, "symbol_id": second}
     data["contracts"].append({**vendor, "meta": {**call["meta"], "external": True}})
+    other = {**call, "line": 18, "symbol_id": second}  # a host nothing places
+    data["contracts"].append({**other, "meta": {**call["meta"], "host": "other-service"}})
     store_path.write_text(json.dumps(data), encoding="utf-8")
 
     cards = _card(repo, ROUTES_FILE, second, include={"callers"})
