@@ -95,6 +95,9 @@ class SetupFacts:
     #: ``(provider, cli_name, quota_note)`` when no provider is configured and a
     #: signed-in agent CLI on a paid plan is available.
     free_route: tuple[str, str, str] | None = None
+    #: The provider named in config has no key (nor is a local/keyless model):
+    #: ``resolve_llm(root, autodetect=False).provider`` when ``provider_ready`` is false.
+    provider_unkeyed: str | None = None
     #: No provider is configured and no key, local model or signed-in agent CLI
     #: on a paid plan is found: nothing here can write an answer.
     provider_none: bool = False

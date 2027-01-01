@@ -365,7 +365,7 @@ def _model(root: Path) -> dict[str, Any]:
         # get_overview and the Setup page read these facts per request.
         route = detect_free_route(root, cached=True)
         if route is None:
-            return {"model_source": None, "provider_none": _nothing_set_up(root)}
+            return _missing_model(root)
         return {
             "model_source": None,
             "free_route": (route.provider, route.cli_name, route.uses(timed=False)),
@@ -379,20 +379,32 @@ def _model(root: Path) -> dict[str, Any]:
             uses = route.uses(timed=False)
             source = (route.provider, uses[0].upper() + uses[1:])
     if source is None:
-        return {"model_source": None, "provider_none": _nothing_set_up(root)}
+        return _missing_model(root)
     provider, line = source
     return {"model_source": (provider, line, f"{model_command(scope)} --provider {provider}")}
 
 
-def _nothing_set_up(root: Path) -> bool:
-    """No provider is configured and no key or local model is set (the agent CLIs were probed).
+def _missing_model(root: Path) -> dict[str, Any]:
+    """Why no model can answer: nothing configured, or the configured one has no key.
 
-    Reads the config and the environment only, no probe of its own.
+    Reads the config, the environment, ``.repowise/.env`` and stored keys;
+    no probe of its own.
     """
-    from repowise.core.providers.llm.resolve import resolve_llm
+    from repowise.core.providers.llm.resolve import provider_ready, resolve_llm
     from repowise.core.providers.llm.subscription import keyed_model_source
 
-    return keyed_model_source(root) is None and resolve_llm(root, autodetect=False).provider is None
+    configured = resolve_llm(root, autodetect=False).provider
+    if configured is None:
+        return {
+            "model_source": None,
+            "provider_none": keyed_model_source(root) is None,
+            "provider_unkeyed": None,
+        }
+    return {
+        "model_source": None,
+        "provider_none": False,
+        "provider_unkeyed": None if provider_ready(configured, root) else configured,
+    }
 
 
 #: The time of the first call this process answered, per checkout, until the

@@ -221,6 +221,47 @@ def test_nothing_set_up_is_the_provider_none_fact_until_a_provider_is_set(
     assert setup_facts._model(tmp_path)["provider_none"] is False
 
 
+@pytest.mark.parametrize("provenance", ["template", "model"])
+def test_configured_provider_without_key_sets_provider_unkeyed_until_key_or_local(
+    monkeypatch, tmp_path, provenance
+) -> None:
+    """When config names a provider with no key, provider_unkeyed names it in both index states."""
+    import repowise.core.index_scope as index_scope
+    from repowise.core.persistence.crud.analysis import setup_facts
+    from repowise.core.providers.llm import resolve, subscription
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda _r: {"content_provenance": provenance}
+    )
+    monkeypatch.setattr(subscription, "keyed_model_source", lambda _r: None)
+    monkeypatch.setattr(subscription, "detect_free_route", lambda _r, *, cached=False: None)
+    monkeypatch.delenv("REPOWISE_PROVIDER", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(resolve, "read_global_config", lambda: {})
+    (tmp_path / ".repowise").mkdir()
+    config = tmp_path / ".repowise" / "config.yaml"
+    config.write_text("provider: anthropic\n", encoding="utf-8")
+
+    # Without a key in env, .repowise/.env, or global config.
+    facts = setup_facts._model(tmp_path)
+    assert facts["provider_unkeyed"] == "anthropic"
+    assert facts["provider_none"] is False
+    assert facts["model_source"] is None
+
+    # With a key in environment (or stored / .repowise/.env): provider_ready is True.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    keyed = setup_facts._model(tmp_path)
+    assert keyed.get("provider_unkeyed") is None
+    assert keyed["provider_none"] is False
+
+    # With a local (keyless) provider: provider_ready is True.
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    config.write_text("provider: ollama\n", encoding="utf-8")
+    local = setup_facts._model(tmp_path)
+    assert local.get("provider_unkeyed") is None
+    assert local["provider_none"] is False
+
+
 def test_the_cached_route_probes_the_clis_once(monkeypatch) -> None:
     from repowise.core.providers.llm import resolve, subscription
 

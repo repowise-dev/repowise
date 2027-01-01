@@ -80,6 +80,7 @@ SETUP_STEP_RULES = EVIDENCE_RULES | {
     "decisions_unchecked",
     "docs_model_ready",
     "provider_missing",
+    "provider_unkeyed",
     "provider_none",
     "settings_suggested",
     "always_load_suggested",

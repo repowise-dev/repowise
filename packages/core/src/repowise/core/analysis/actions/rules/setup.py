@@ -470,6 +470,29 @@ def provider_missing(facts: SetupFacts) -> RuleOutcome:
 PROVIDER_LIST_COMMAND = "repowise config explain provider"
 
 
+def provider_unkeyed(facts: SetupFacts) -> RuleOutcome:
+    """A provider is named in config, but no API key is set for it."""
+    rule = "provider_unkeyed"
+    provider = facts.provider_unkeyed
+    if provider is None:
+        return RuleOutcome(
+            rule, "evaluated", "No provider is configured, or its key is set."
+        )
+    return _step(
+        rule,
+        title=f"Add a key for {provider}",
+        impact=(
+            f"Provider `{provider}` is set in config, but no API key is found for it, "
+            "so answers cannot call the model. Adding a key may cost money, so ask first."
+        ),
+        why=(WhyFact("configured provider", f"{provider} (no key found)"),),
+        surface="setup",
+        done_when=f"An API key for {provider} is set.",
+        command=PROVIDER_LIST_COMMAND,
+        marks=(provider,),
+    )
+
+
 def provider_none(facts: SetupFacts) -> RuleOutcome:
     """Nothing here can write an answer: no provider, key, local model or signed-in agent CLI.
 
@@ -606,6 +629,7 @@ SETUP_RULES: tuple[SetupRule, ...] = tuple(
             sync_hook_missing,
             docs_model_ready,
             provider_missing,
+            provider_unkeyed,
             provider_none,
             coverage_found,
             evidence_found,
