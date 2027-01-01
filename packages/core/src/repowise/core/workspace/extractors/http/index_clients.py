@@ -202,7 +202,7 @@ def extract_consumers(
         any(p.search(ctx.content) for p in sink_patterns(ctx.suffix))
         or imports_client_library(ctx.content, ctx.suffix)
     ):
-        return [], len(thin.unread)
+        return [], 0
 
     confirmed = confirm_wrappers(symbols, ctx.content, ctx.suffix, budget)
     sinks = sink_call_names(ctx.suffix)
@@ -221,7 +221,7 @@ def extract_consumers(
     code = mask_source(ctx.content, ctx.suffix, strings=True) if is_python else ""
     clients = bound_clients(code, ctx.suffix, symbols, source=content)
     if not confirmed and not sinks and not clients:
-        return [], len(thin.unread)
+        return [], 0
 
     if is_python:
         strings = FileStrings(content, PYTHON_SYNTAX, code or None)
@@ -244,7 +244,6 @@ def extract_consumers(
     # proved, and a call that never parsed proved nothing either way. Gating
     # these would let a scanner failure zero itself out.
     parse_failures = 0
-    thin_unread = len(thin.unread)
     confirmed_ranges = _confirmed_ranges(symbols, confirmed)
 
     for m in _CALL_RE.finditer(content):
@@ -357,4 +356,4 @@ def extract_consumers(
     # API method, whose first argument is an id and never was a path — would be
     # reported as an unresolved endpoint, and the number would mean nothing.
     unresolved = sum(n for name, n in unresolved_by_callee.items() if name in path_taking)
-    return out, unresolved + parse_failures + client_unresolved + thin_unread
+    return out, unresolved + parse_failures + client_unresolved

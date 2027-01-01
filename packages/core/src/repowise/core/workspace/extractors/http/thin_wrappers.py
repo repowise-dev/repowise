@@ -402,7 +402,9 @@ def _method(
             spread = _spread_value(entry[3:])
             if spread in scope or local(spread) is not None:
                 found = _overridden(found, _method(spread, scope, strings, local, key, hops - 1))
-            elif _may_set(spread, key, scope):
+            elif _may_set(spread, key, scope) or any(
+                re.search(rf"\b{key}\b", local(word) or "") for word in _WORD_RE.findall(spread)
+            ):
                 found = None  # Ceiling: any other spread (shared defaults) is taken to name none.
         elif (named := _ENTRY_RE.fullmatch(entry)) is not None and named.group("key") == key:
             value = TS_CAST_RE.sub("", named.group("value") or key).strip()
@@ -1230,14 +1232,12 @@ class ThinCalls:
     ``answered`` holds where each such call starts and where its last name does
     (``api.get(``), a call that names no route or whose method is unread
     included, so no other reader guesses at it. ``requests`` holds each method
-    and URL of those that made a contract, and ``unread`` those whose method is
-    unread, both by where the call starts.
+    and URL of those that made a contract, by where the call starts.
     """
 
     contracts: list[Contract] = field(default_factory=list)
     answered: set[int] = field(default_factory=set)
     requests: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
-    unread: set[int] = field(default_factory=set)
 
 
 def thin_wrapper_calls(ctx: ScanContext) -> ThinCalls:
@@ -1289,14 +1289,14 @@ def _read_call(
     method, url, lead = request
     methods = [method] if method is not None else _either(ctx, file.wrappers[callee], args, offset)
     if not methods:
-        out.unread.add(offset)
+        ctx.note_unread_verb(offset)
     for named in methods:
         settled = _settled_method(named, url, lead, scope)
         if not is_rooted_url(url):
             return  # a relative path on a base this file does not show
         if settled is None:
             if not _is_callers_path((named, url, _scope_lead(lead, scope))):
-                out.unread.add(offset)  # its own route, with the verb a caller gives
+                ctx.note_unread_verb(offset)  # its own route, with the verb a caller gives
             return
         contract = build_consumer_contract(
             ctx,
@@ -1321,6 +1321,8 @@ def _either(ctx: ScanContext, wrapper: Wrapper, args: list[str], offset: int) ->
     passed = args[index : index + 1]
     if not passed or hole.group("key") not in (None, "method"):
         return []
+    if "..." in passed[0]:
+        return []  # a spread may hold another
     if hole.group("key"):
         found = options_methods(ctx.content, passed, offset)
     else:

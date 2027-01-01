@@ -236,6 +236,9 @@ async def test_the_verb_is_the_one_the_call_sends(
         'export const act = (verb) => fetch("/act", { method: verb });',
         IMPORTED + 'export const act = (verb) => apiFetch("/act", { method: `${verb}` });',
         LOCAL + 'export const act = (o) => apiFetch("/act", { method: o.method ?? HttpMethod.POST });',
+        LOCAL + 'export const act = (o) => apiFetch("/act", { method: "POST", ...o.init });',
+        LOCAL + 'const edit = { method: "PUT" };\n'
+        'export const act = (on) => apiFetch("/act", { method: "POST", ...(on && edit) });',
         LOCAL + "export function act(verb: string) { return apiFetch('/act', { method: verb }); }",
         'const base = { method: "POST" };\nconst edit = { method: "PUT" };\n'
         'export const act = (on) => fetch("/act", { ...base, ...(on ? edit : {}) });',
@@ -247,6 +250,14 @@ async def test_an_unknown_verb_is_counted_once_and_never_a_get(
     tmp_path: Path, source: str
 ) -> None:
     assert await _calls(tmp_path, source) == (set(), 1)
+
+
+def test_an_unknown_verb_is_counted_without_an_index(tmp_path: Path) -> None:
+    source = LOCAL + "export function act(verb) { return apiFetch('/act', { method: verb }); }"
+    (tmp_path / "client.ts").write_text(source, encoding="utf-8")
+    stats: dict[str, int] = {}
+    assert HttpExtractor().extract(tmp_path, "web", stats=stats) == []
+    assert stats["http_consumer_unresolved"] == 1
 
 
 async def test_a_call_in_a_comment_is_not_counted(tmp_path: Path) -> None:
