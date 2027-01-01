@@ -25,9 +25,15 @@ _HOLE_RE = re.compile(r"\$\{([^{}]*)\}")
 _NAME_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\.[\w$]+)*")
 _ROOTED_RE = re.compile(r"/|https?://|\$\{")
 # The holes that hold one segment: `id`, `team.id`, `encodeURIComponent(id)`.
-_ONE_VALUE_RE = re.compile(r"(?:encodeURIComponent\(\s*)?[A-Za-z_$][\w$]*(?:\.[\w$]+)*\s*\)?")
+_ONE_VALUE_RE = re.compile(
+    r"(?:encodeURIComponent\(\s*)?(?P<name>[A-Za-z_$][\w$]*(?:\.[\w$]+)*)\s*\)?"
+)
 _PATH_HOLE_RE = re.compile(r"(?:path|url|uri|endpoint|route)\)?$", re.IGNORECASE)
-_HOLDS_A_SLASH_RE = re.compile(r"""[`'"][^`'"\n]*/""")
+_SETTING = (
+    r"(?:(?:process|import\.meta)\.env[\w$.?!]*|(?:window\.)?location\.origin"
+    r"|['\"`](?:https?://[^/'\"`]+/?)?['\"`])"
+)
+_HOST_VALUE_RE = re.compile(rf"{_SETTING}(?:\s*(?:\|\||\?\?)\s*{_SETTING})*")
 _WRITES_A_PATH_RE = re.compile(r"""[`'"](?:\$\{[^{}]*\}|https?://[^/'"`]+)?/[\w$]""")
 
 
@@ -75,32 +81,33 @@ def _named_apart(ctx: ScanContext, name: str, head: re.Match[str]) -> bool:
 
 
 def _filled(content: str, paren: int, text: str) -> str | None:
-    """*text*, of the function whose parameters open at *paren*, with the file's constants
-    filled in. None when what it starts with, or a hole after it, may be a path."""
+    """*text*, of the function whose parameters open at *paren*, with the module's constants
+    filled in. None unless it starts with a path or a host and its other holes are parameters."""
     params = content[paren : match_paren(content, paren)]
-
-    def passed(name: str) -> bool:
-        return re.search(rf"(?<![\w$]){re.escape(name.split('.')[0])}(?![\w$])", params) is not None
-
     constants = constants_at(string_constants(content, JS_SYNTAX), content, paren, JS_SYNTAX)
-    known = {n: v for n, v in constants.items() if not passed(n) and _is_top_level(content, n)}
+    known = {
+        name: value
+        for name, value in constants.items()
+        if not _names(params, name) and _is_top_level(content, name)
+    }
     text = resolve_string(f"`{text}`", JS_SYNTAX, known) or ""
     lead = _HOLE_RE.match(text)
-    if lead is not None:
-        name = lead.group(1).strip()
-        if not _NAME_RE.fullmatch(name) or passed(name):
-            return None
-        if _is_given(content, name, _WRITES_A_PATH_RE):
-            return None
+    if lead is not None and (_names(params, lead.group(1)) or not _is_host(content, lead.group(1))):
+        return None
     path = text[lead.end() :] if lead else text
     for hole in map(str.strip, _HOLE_RE.findall(path)):
-        if not _ONE_VALUE_RE.fullmatch(hole) or _PATH_HOLE_RE.search(hole):
-            return None
-        if not passed(hole) and _is_given(content, hole, _HOLDS_A_SLASH_RE):
+        value = _ONE_VALUE_RE.fullmatch(hole)
+        if value is None or _PATH_HOLE_RE.search(hole) or not _names(params, value["name"]):
             return None
     segments = _HOLE_RE.sub("\0", path).split("/")
     whole = not any("${" in s or "?" in s or ("\0" in s and s != "\0") for s in segments)
     return text if whole else None
+
+
+def _names(text: str, name: str) -> bool:
+    """Whether *text* has the name that *name* (``team.id``) starts with."""
+    root = re.escape(name.strip().split(".")[0])
+    return re.search(rf"(?<![\w$.]){root}(?![\w$])", text) is not None
 
 
 def _is_top_level(content: str, name: str) -> bool:
@@ -109,10 +116,17 @@ def _is_top_level(content: str, name: str) -> bool:
     return re.search(declared, content, re.MULTILINE) is not None
 
 
-def _is_given(content: str, name: str, value: re.Pattern[str]) -> bool:
-    """Whether the file ever gives *name* a text like *value*."""
-    given = rf"(?<![\w$.]){re.escape(name)}\s*(?::[^=;\n]+)?=(?!=)[^;]*?(?:;|\n(?=\w)|\Z)"
-    return any(value.search(m.group()) for m in re.finditer(given, content))
+def _is_host(content: str, name: str) -> bool:
+    """Whether *name* is from elsewhere (an import, the environment), which a template written
+    in the call takes for a host too, or the file gives it only hosts and settings."""
+    name = name.strip()
+    if not _NAME_RE.fullmatch(name):
+        return False
+    root = re.escape(name.split(".")[0])
+    if re.search(rf"\b(?:const|let|var)\s*[{{\[][^}}\]=]*(?<![\w$]){root}(?![\w$])", content):
+        return False
+    given = rf"(?<![\w$.]){root}\s*(?::[^=;\n]+)?=(?![=>])\s*([^;]*?)\s*(?:;|\n(?=\w)|\Z)"
+    return all(_HOST_VALUE_RE.fullmatch(m.group(1)) for m in re.finditer(given, content))
 
 
 def _function_body(content: str, head: re.Match[str]) -> tuple[str, bool] | None:
