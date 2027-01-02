@@ -31,11 +31,12 @@ _ONE_VALUE_RE = re.compile(
 _PATH_HOLE_RE = re.compile(r"(?:path|url|uri|endpoint|route)\)?$", re.IGNORECASE)
 _SETTING = (
     r"(?:(?:process|import\.meta)\.env[\w$.?!]*|(?:window\.)?location\.origin"
-    r"|['\"`](?:https?://[^/'\"`]+/?)?['\"`])"
+    r"|['\"`](?:https?://[^/'\"`]*/?)?['\"`])"
 )
 _HOST_VALUE_RE = re.compile(rf"{_SETTING}(?:\s*(?:\|\||\?\?)\s*{_SETTING})*")
 _TYPE = r"(?::(?:[^=;\n]|=>)*?)?"  # of a declared name, a function type too
 _LOCAL_NAME_RE = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
+_ONE_TEXT_RE = re.compile(r"""(['"`])[^'"`]*\1""")  # `'/v1'` with nothing added to it
 _TEMPLATE_RE = re.compile(r"`[^`]*`")
 _STRING_RE = re.compile(r"""(['"])[^'"\n]*\1""")
 # `isDev ?`, `env === 'dev' ?`, `if (isDev)`
@@ -137,7 +138,9 @@ def _filled(content: str, paren: int, text: str) -> str | None:
     known = {
         name: value
         for name, value in constants.items()
-        if not _names(params, name) and _is_top_level(content, name)
+        if not _names(params, name)
+        and _is_top_level(content, name)
+        and all(map(_ONE_TEXT_RE.fullmatch, _values(content, name)))
     }
     text = resolve_string(f"`{text}`", JS_SYNTAX, known) or ""
     lead = _HOLE_RE.match(text)

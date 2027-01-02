@@ -76,6 +76,7 @@ def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
         "const teamBase = (id = 'acme/web') => `/teams/${id}`;",
         "const teamBase = id => id ? '/teams' : '/orgs';",
         "const teamBase = (a, b) => on ? a : b;",
+        "const API = '/teams'\n  + '/active';\nconst teamBase = (id) => `${API}/${id}`;",
         "const teamBase = () => on ? `teams` : `orgs`;",
         "let teamBase;\nteamBase = id => id ? '/teams' : '/orgs';",
         "const teamBase = () => '/teams'\n  === current ? '/orgs' : '/admin';",
@@ -153,6 +154,7 @@ def test_an_argument_with_a_written_value_is_not_any_segment(
         "function teamBase() {\n  if (typeof window !== 'undefined') return '';\n"
         "  return process.env.API_URL ?? 'http://localhost:80';\n}",
         "const teamBase = () => location.pathname === '/dev' ? 'http://localhost:80' : location.origin;",
+        "const teamBase = () => `https://${window.location.host}`;",
         "const isDev = process.env.MODE === 'dev';\n"
         "const teamBase = () => isDev ? 'http://localhost:80' : window.location.origin;",
         "const API = process.env.API_URL;\nconst teamBase = (env) => env === 'dev' ? 'http://localhost:80' : API;",
