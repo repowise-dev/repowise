@@ -96,6 +96,7 @@ from .load_time_calls import mark_load_time_calls
 from .mentions import Mentions, searchable_token, split_words
 from .meta_annotations import MetaAnnotations
 from .models import DeadCodeFindingData, DeadCodeKind, DeadCodeReport
+from .module_reads import withhold_handed_on_modules
 from .module_strings import drop_named_modules
 from .name_occurrences import (
     clamp_named_types,
@@ -116,7 +117,6 @@ from .passes.unused_methods import UnusedMethodPass
 from .passes.zombie_packages import ZombiePackagePass
 from .published_api import BuildFacts, demote_published_api
 from .python_class_hooks import withhold_hooked_classes
-from .python_module_reads import withhold_handed_on_modules
 from .risk_factors import (
     RISK_CAP_CONFIDENCE,
     Doubt,

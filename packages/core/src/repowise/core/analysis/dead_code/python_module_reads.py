@@ -1,9 +1,9 @@
-"""Unused Python names an importer may read from their module without writing them.
+"""The Python modules an importer uses whole, so it may read any of their names.
 
 ``import shop.actions as acts`` and then ``getattr(acts, f"do_{name}")``, or
 ``dispatch(acts, name)``, uses ``do_export`` and never names it. An importer that
 only writes ``acts.used`` shows every name it uses. One that uses the module
-itself does not, so the finding keeps its confidence but is not safe to delete.
+itself does not. :mod:`.module_reads` applies it.
 
 Read per importer and by name: a module that another file takes from the importer,
 or reaches through its package, is not followed.
@@ -19,7 +19,6 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from ...pyparse import parse_python
-from .models import DeadCodeFindingData, DeadCodeKind
 
 #: Called on the module with a written name, these touch that name only: the
 #: built-ins, ``mock.patch.object``, ``monkeypatch.setattr``.
@@ -31,44 +30,7 @@ _OPEN_ATTRIBUTES = frozenset({"__dict__", "__getattribute__"})
 _FROM_PACKAGE_RE = re.compile(r"from[\s\\]*\.+[\s\\]*import\b")
 
 
-def withhold_handed_on_modules(
-    findings: list[DeadCodeFindingData],
-    graph: Any,
-    parsed_files: dict[str, Any],
-    source_map: dict[str, bytes],
-) -> list[DeadCodeFindingData]:
-    """Clear ``safe_to_delete`` on what such an importer may use, and name it.
-
-    Mutates in place and returns the same list.
-    """
-    handed_on: dict[str, set[str]] = {}
-    readers: dict[str, str | None] = {}
-    for finding in findings:
-        path = finding.file_path
-        if not (
-            finding.safe_to_delete
-            and finding.kind is DeadCodeKind.UNUSED_EXPORT
-            and path.endswith(".py")
-            and path in graph
-        ):
-            continue
-        if path not in readers:
-            importers = sorted(str(p) for p in graph.predecessors(path) if p in parsed_files)
-            for importer in importers:
-                if importer not in handed_on:
-                    handed_on[importer] = _handed_on(
-                        parsed_files[importer], source_map.get(importer)
-                    )
-            readers[path] = next((p for p in importers if path in handed_on[p]), None)
-        if readers[path] is not None:
-            finding.safe_to_delete = False
-            finding.evidence.append(
-                f"`{readers[path]}` may read any name of this module without writing it"
-            )
-    return findings
-
-
-def _handed_on(importer: Any, source: bytes | None) -> set[str]:
+def python_handed_on(importer: Any, source: bytes | None) -> set[str]:
     """The files *importer* uses other than as ``module.name``, all it imports as a
     module when it cannot be read."""
     # One name may stand for two modules, in two functions or after a failed import.
@@ -148,4 +110,4 @@ def _touches_a_written_name(node: ast.AST) -> bool:
     )
 
 
-__all__ = ["withhold_handed_on_modules"]
+__all__ = ["python_handed_on"]

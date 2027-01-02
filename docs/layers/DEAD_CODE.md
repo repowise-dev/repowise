@@ -121,8 +121,9 @@ evidence line.
   subclasses.** That is any base but one from the standard library, or a plain
   class of the same file. A metaclass counts too, and so does a base whose
   `__subclasses__()` the repository reads.
-- **A Python file imports its module and hands it on as a value**
-  (`getattr(module, name)`, `dispatch(module)`), so any name in it may be read.
+- **A Python, JavaScript or TypeScript file imports its module and hands it on as a
+  value** (`getattr(module, name)`, `dispatch(module)`, `require('./x')[name]()`), so
+  any name in it may be read.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
   route, a plugin or a serializer. Such a finding is for review.

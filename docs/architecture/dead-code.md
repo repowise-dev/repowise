@@ -22,6 +22,7 @@ a path says otherwise.
 | `template_scripts.py` | Browser scripts kept with server templates (themes), capped at `0.40`. |
 | `text_loads.py` | Files a page, markup or AsciiDoc page loads by path, dropped. What each text writes is read by `ingestion/languages/text_loads.py`. |
 | `computed_requires.py` | Files a script loads by a path it computes, dropped through `text_loads.py`. |
+| `module_reads.py` | Unused exports an importer may read through the whole module, held for review. `python_module_reads.py` and `js_module_reads.py` say which modules a file uses whole. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard, C# `Main`). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
 | `mentions.py` | Which files write a name, exactly or in any casing, or name a path, answered for the whole run by one walk over the indexed texts. |
