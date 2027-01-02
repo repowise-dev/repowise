@@ -204,9 +204,24 @@ CASES = [
         id="a spread in the headers names no verb",
     ),
     pytest.param(
-        'const base = { method: "PUT" };\nexport const act = () => fetch("/act", { ...base, ["method"]: "GET" });',
-        {"GET /act"},
+        'const base = { method: "PUT" };\nexport const act = () => fetch("/act", { ...base, ["method"]: "PATCH" });',
+        {"PATCH /act"},
         id="a key in brackets",
+    ),
+    pytest.param(
+        LOCAL + 'export const act = () => apiFetch("/act", { ["method"]: "PATCH" });',
+        {"PATCH /act"},
+        id="a key in brackets for a wrapper of this file",
+    ),
+    pytest.param(
+        LOCAL + 'export const act = (on) => apiFetch("/act", { ...base, method: on ? "PUT" : "PATCH" });',
+        {"PUT /act", "PATCH /act"},
+        id="a spread before the two verbs",
+    ),
+    pytest.param(
+        'export const act = () => { logger.info("/act", { method: `POST` }); return fetch("/all"); };',
+        {"GET /all"},
+        id="a log line is no call",
     ),
 ]
 
@@ -249,6 +264,7 @@ async def test_the_verb_is_the_one_the_call_sends(
         LOCAL + 'export const act = (o) => apiFetch("/act", { method: "POST", ...o.init });',
         LOCAL + 'export function act(o) {\n  const init = { method: "POST", ...o.init };\n  return apiFetch("/act", init);\n}',
         'export const act = (on) => fetch("/act", on ? { method: "OPTIONS" } : undefined);',
+        'export const act = (on) => fetch("/act", on ? { ["method"]: "PUT" } : undefined);',
         LOCAL + 'const edit = { method: "PUT" };\n'
         'export const act = (on) => apiFetch("/act", { method: "POST", ...(on && edit) });',
         LOCAL + "export function act(verb: string) { return apiFetch('/act', { method: verb }); }",

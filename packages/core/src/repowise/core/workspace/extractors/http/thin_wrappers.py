@@ -72,7 +72,7 @@ from ..strings import (
 from .client_calls import TS_CAST_RE, is_rooted_url, method_from_argument
 from .dialect import build_consumer_contract, method_from_callee
 from .express import _exported_locals
-from .js_methods import option_entries, options_methods, verbs_of, written_options
+from .js_methods import BRACKETED_KEY_RE, option_entries, options_methods, verbs_of, written_options
 from .paths import LOCALHOST_HOSTS, absolute_host, candidate_http_path, extract_path_from_url
 from .wrappers import GENERIC_ARGS
 
@@ -397,7 +397,7 @@ def _method(
         return each.pop() if len(each) == 1 else None
     found: str | None = ""
     for entry in split_top_level(options[1:-1], ","):
-        entry = COMMENTS_RE.sub("", entry, count=1).strip()
+        entry = BRACKETED_KEY_RE.sub(r"\1", COMMENTS_RE.sub("", entry, count=1).strip())
         if entry.startswith("..."):
             spread = _spread_value(entry[3:])
             if spread in scope or local(spread) is not None:
@@ -1322,8 +1322,9 @@ def _either(ctx: ScanContext, wrapper: Wrapper, args: list[str], offset: int) ->
     if hole.group("key") not in (None, "method"):
         return []
     entries = option_entries(written_options(ctx.content, passed, offset))
-    if not passed or any(e.strip().startswith("...") for e in entries):
-        return []  # a spread may hold another
+    after = entries[1 + max((i for i, e in enumerate(entries) if "method" in e), default=-1) :]
+    if not passed or any(e.strip().startswith("...") for e in after):
+        return []  # a later spread may hold another
     if hole.group("key"):
         found = options_methods(ctx.content, passed, offset)
     else:
