@@ -38,6 +38,7 @@ the stamp moves.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,6 +52,8 @@ log = structlog.get_logger(__name__)
 
 _INDEX_VERSION = 5
 _INDEX_FILENAME = "duplication_pairs.pkl"
+#: Present while the index may be older than the run that last tried to write it.
+_STALE_FILENAME = "duplication_pairs.stale"
 
 # A file pair as path ids into ``paths``: (pid_a, pid_b).
 FilePair = tuple[int, int]
@@ -123,6 +126,8 @@ def load_pair_index(
 ) -> DuplicationPairIndex | None:
     """Load and validate the artifact; ``None`` on any mismatch/error."""
     path = Path(cache_dir) / _INDEX_FILENAME
+    if path.with_name(_STALE_FILENAME).exists():
+        return None
     try:
         payload = load_sealed_pickle(path, domain=_INDEX_FILENAME)
         if (
@@ -155,8 +160,14 @@ def load_pair_index(
 
 
 def save_pair_index(cache_dir: Path, index: DuplicationPairIndex) -> None:
-    """Atomically persist *index*; failures degrade to a future full run."""
+    """Atomically persist *index*; failures degrade to a future full run.
+
+    A write that fails leaves the previous index on disk, which no longer
+    describes this run. A marker set before the write and cleared after it
+    says so, also when the old file cannot be removed either.
+    """
     path = Path(cache_dir) / _INDEX_FILENAME
+    stale = path.with_name(_STALE_FILENAME)
     try:
         payload = {
             "version": _INDEX_VERSION,
@@ -175,6 +186,12 @@ def save_pair_index(cache_dir: Path, index: DuplicationPairIndex) -> None:
             "unread": index.unread,
             "nonsurvivor_keys": index.nonsurvivor_keys,
         }
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.touch()
         dump_sealed_pickle(path, payload, domain=_INDEX_FILENAME)
+        stale.unlink(missing_ok=True)
     except Exception as exc:
         log.debug("duplication_pair_index_save_failed", error=str(exc))
+        # For a copy of the cache directory that leaves the marker behind.
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)

@@ -162,9 +162,9 @@ def extract_external_systems(
     candidates = list(manifest_paths) if manifest_paths is not None else _discover(repo_root)
 
     records: list[ExternalSystemRecord] = []
-    # Maven, Gradle, NuGet and Cargo read all their manifests in one pass: a version can be
-    # set in another file (a parent POM, a catalog, a Directory.Packages.props, a workspace root).
-    batched: dict[ModuleType, list[Path]] = {maven: [], gradle: [], nuget: [], cargo: []}
+    # Maven, Gradle, NuGet, npm and Cargo read all their manifests in one pass: a version can
+    # be set in another file (a parent POM, a catalog, a Directory.Packages.props, a workspace root).
+    batched: dict[ModuleType, list[Path]] = {maven: [], gradle: [], nuget: [], npm: [], cargo: []}
     for path in candidates:
         parser = _parser_for(path)
         if parser is None:

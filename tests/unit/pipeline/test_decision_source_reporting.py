@@ -36,7 +36,7 @@ class _StubExtractor:
 
     def __init__(self, *_a: object, **_k: object) -> None: ...
 
-    async def extract_all(self, on_step=None, enabled_sources=None):
+    async def extract_all(self, on_step=None, enabled_sources=None, timeout=None):
         return SimpleNamespace(
             total_found=1,
             decisions=[SimpleNamespace(source="inline_marker")],
@@ -269,7 +269,7 @@ async def test_discovery_candidates_are_reported_even_when_nothing_promotes(
 class _GatedExtractor(_StubExtractor):
     """16 candidates across two sources, 5 survive the evidence gate."""
 
-    async def extract_all(self, on_step=None, enabled_sources=None):
+    async def extract_all(self, on_step=None, enabled_sources=None, timeout=None):
         return SimpleNamespace(
             total_found=5,
             decisions=[SimpleNamespace(source="git_archaeology")] * 5,

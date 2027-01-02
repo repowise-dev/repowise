@@ -41,6 +41,16 @@ A script that ran `repowise init --yes` and relied on an API key in the environm
 
 0.65 saved the provider it found in the repository's `.repowise/config.yaml`, and that counts as a choice. There `init --yes` keeps using it. To stop that, remove `provider` and `model` from the file: `init --yes` then leaves the written pages as they are. Or run `repowise init --yes --no-prose`, which replaces the written pages with ones built from code. The file keeps the provider, so pass `--no-prose` each time.
 
+### 0.66.0: a provider address in a repository's files is confirmed once
+
+A provider address on another machine is used only after you confirm it, once per repository on each machine. This covers `<provider>.base_url` in `.repowise/config.yaml` and `OPENAI_BASE_URL` (or another provider's `*_BASE_URL`, or `LITELLM_API_BASE`) in `.repowise/.env`, for chat and embeddings. It now applies also when the key is in the same repository's `.repowise/.env`, and to an `OLLAMA_BASE_URL`, which takes no key. A local server, the provider's own API and an address you confirmed before work as they did.
+
+- **If you wrote an address into one of these files by hand, or typed one into `init` before 0.66:** run the `repowise config set <provider>.base_url <url>` command that repowise prints, once, in a terminal. `init`, `update` and `generate` also ask in a terminal about the address of the model they write with, and Settings has **Trust this URL**. For an address only the embedder uses, they print the command and go on without semantic search until you run it. `repowise doctor` names the model's address and the command too, and so does `repowise ask` when it would use that model.
+- **In CI:** set the same address as an environment variable of the job, such as `OPENAI_BASE_URL`. Until then `repowise update` refreshes the code index, sends nothing to that address, prints the command and exits 1.
+- **`init` no longer confirms an address by itself.** With `--yes` it prints the command and builds the documentation from code, or stops if you passed `--provider`.
+
+Addresses only LiteLLM or a provider SDK reads, such as `AZURE_API_BASE`, now have to be exported in your shell. In a workspace, a member's own address and key now win over the primary repo's, so a member's address may need confirming too. If you set both LiteLLM variables to different values, the embedder now uses `LITELLM_BASE_URL`, as chat does.
+
 ### 0.66.0: `ask` and `get_answer` no longer use a key they only find
 
 If your answers came from an API key that is only in your environment, `repowise ask` and the MCP tool `get_answer` now return the ranked evidence without a model, plus one line that names the key. Run `repowise config set provider <name>` once in the repository, or set `REPOWISE_PROVIDER` for every repository, to get written answers again. Nothing changes with a provider already set in either place, a key saved in `.repowise/.env` or in the server's Settings, `REPOWISE_DOC_MODEL`, or documentation that provider wrote. `OLLAMA_BASE_URL` alone follows the same rule.
@@ -49,30 +59,33 @@ If your answers came from an API key that is only in your environment, `repowise
 
 A provider key kept only in a `.env` at the root of a repository is no longer picked up. Put it in your shell or in the repository's `.repowise/.env`.
 
-### 0.66.0: a provider address in a repository's files is confirmed once
-
-A provider address on another machine is used only after you confirm it once on each machine. This covers `<provider>.base_url` in `.repowise/config.yaml` and `OPENAI_BASE_URL` (or another provider's `*_BASE_URL`, or `LITELLM_API_BASE`) in `.repowise/.env`, for chat and embeddings. It now applies also when the key is in the same repository's `.repowise/.env`, and to an `OLLAMA_BASE_URL`, which takes no key. A local server, the provider's own API and an address you confirmed before work as they did.
-
-- **If you wrote an address into one of these files by hand:** run the `repowise config set <provider>.base_url <url>` command that repowise prints, once, in a terminal. `init`, `update` and `generate` also ask in a terminal about the address of the model they write with, and Settings has **Trust this URL**. For an address only the embedder uses, they print the command and go on without semantic search until you run it. `repowise doctor` names the model's address and the command too, and so does `repowise ask` when it would use that model.
-- **In CI:** set the same address as an environment variable of the job, such as `OPENAI_BASE_URL`. Until then the job sends nothing to that address and prints the command.
-- **`init` no longer confirms an address by itself.** With `--yes` it prints the command and builds the documentation from code, or stops if you passed `--provider`.
-
-Addresses only LiteLLM or a provider SDK reads, such as `AZURE_API_BASE`, now have to be exported in your shell. In a workspace, a member's own address and key now win over the primary repo's, so a member's address may need confirming too. If you set both LiteLLM variables to different values, the embedder now uses `LITELLM_BASE_URL`, as chat does.
-
 ### 0.66.0: upgrade every copy that shares an index
 
 - **Upgrade every machine that uses the same index**, a shared PostgreSQL database included, and restart running servers and MCP clients. The first 0.66 command moves the database to a new page layout, and 0.65 does not fully work on it: its `update` reports errors, fails, or rebuilds few pages. The next 0.66 `update` of each repo completes them.
 - **Repositories that share a PostgreSQL database each rebuild their wiki once**, on their first 0.66 `update`. Pages built from code are free. For pages a model writes, `update` shows the price first and runs without asking up to 2 USD. Above that it asks, or without a terminal keeps the current pages until you run `repowise update --yes`.
 - If an older version did write to a SQLite index, run `repowise update` and then `repowise doctor --repair` with 0.66, which puts every page back into full-text search.
 
+### 0.66.0: the secret scan reads more, so a CI gate can fail
+
+`repowise security check` also finds a secret on a line that names a type (`token: str = "..."`, `const token: string = "..."`, and the same in Go, Rust, Kotlin, Swift, Scala, Pascal and VB). The gate and the pre-commit hook can fail on such a line when a change adds or edits it. Move the value out of the code, or accept the finding with `--write-baseline`.
+
+An accepted baseline entry or a dismissal on a typed line may need accepting again, because the stored line now hides the value. Plain error messages, class paths and SQL statements are no longer reported as secrets, and findings in example folders and Rust test code rate lower.
+
 ### 0.66.0: dead code lists what it is sure enough about
 
-`repowise dead-code`, `get_dead_code`, the API and the dashboard list findings from 0.5 confidence up, not 0.4, and every total counts that list, so totals drop. The rest is counted beside it: `N more need a look`, and `need_a_look` in the summaries. A script that wants everything stored passes `--min-confidence 0.4`, or `min_confidence=0.4` in the API and MCP. What is safe to delete does not change.
+`repowise dead-code`, `get_dead_code`, the API and the dashboard list findings from 0.5 confidence up, not 0.4, and every total counts that list, so totals drop. The rest is counted beside it: `N less certain, for review`, and `need_a_look` in the summaries.
+
+Confidence also means something new. The date of the last commit no longer counts. A finding goes to 0.4 when something speaks against it, such as its name or path written in another file, and to 0.6 for a weaker doubt. Its evidence says which. Check scripts that pass a number:
+
+- **`--min-confidence 0.7` and up, or `tier="high"`, no longer lists whole files.** An unreachable file has 0.6 at most. Pass `0.5` to list files.
+- **`--min-confidence 0.4`** (`min_confidence=0.4` in the API and MCP) lists everything stored, as the default did before.
+- **`--safe-only` works as before:** unused exports from 0.7 up. The new scoring makes nothing safe that was not. Findings in PHP, Ruby and Swift, and code with an attribute, annotation or decorator repowise does not know, are no longer marked safe.
 
 ### 0.66.0: one refresh on update
 
-- Run `repowise update` once. The first one takes longer than usual.
-- Health scores can move with no change in your code: files in folders named `examples`, `samples` or `demos` now count as examples, not production code, and a finding marked as a false positive no longer counts.
+- Run `repowise update` once. The first one takes about 1 to 2 times as long as an `init` of the same repository. Later ones are fast again.
+- Health scores can move with no change in your code. Files in folders named `examples`, `samples` or `demos` now count as examples, not production code, which can lower the production average a little. A finding marked as a false positive no longer counts, which raises its file.
+- Duplicate code, dead code and security findings can change too, as the first update reads every file again.
 - Some things wait for more than an `update`. Function hotspots are judged against the old bar until the next full index (`repowise init --force`, which writes every page again). A page keeps its old text and layout until its files change or `repowise update --full`, which can call the model.
 - If `update` had left pages out of semantic search, the first one embeds them. A page that changed only after its first 2,000 characters needs one `repowise reindex` (embedding calls).
 
@@ -80,6 +93,7 @@ Addresses only LiteLLM or a provider SDK reads, such as `AZURE_API_BASE`, now ha
 
 - **The first `repowise update --workspace` takes longer, once.** It rebuilds the graph of every repo, also of one with no new commit, and says so. In a test before the release, six public repos (10,373 files) took 11 minutes and the update after that 5 seconds. An update you stop goes on with the repos that are left.
 - **A service goes by its package name**, not its folder. A dependency rule in `.repowise-workspace.yaml` written with the folder name still applies. Run `repowise workspace check` to see the name to write. When an old name could mean two services, a rule with `allow` covers neither until you name one ([how rules follow a name](../scale/WORKSPACES.md#architecture-conformance)).
+- **A listed repo outside the workspace folder that has no index is skipped** until you run `repowise init <path>` once. Such a repo with an index updates as before.
 - **A repo outside a workspace reads its own contracts by default**, without a model. A workspace already links those of its members. Set `contracts.in_repo: false` to turn them off ([CONFIG.md](CONFIG.md#the-contracts-block)).
 
 ### 0.66.0: allow rules for the hook that shortens command output
@@ -89,6 +103,25 @@ An `allow` rule in your Claude Code settings now counts only for the tool it nam
 ### 0.66.0: a new default OpenAI model
 
 - **`openai` defaults to `gpt-6-luna`.** A config that names a model keeps it. Without one, `repowise update --full` or a new `repowise init` writes the model-written pages again once. Set `model: gpt-5.6-luna` to stay.
+
+### 0.66.0: smaller behaviour changes
+
+- **`repowise doctor --repair` exits by the state after the repair.** It checks again, shows what moved or still fails, and exits 1 only when a check still fails or the update of the index did not finish. Stale pages are a warning and no longer make `doctor` exit 1. Scripts can read the `stale-pages` row of `--format json`.
+- **`repowise status --format json`** leaves document sections out of `page_total`, `pages_by_type` and `page_tokens`, so the numbers can drop. The sections are counted in the new `document_sections`.
+- **A workspace `repowise init --no-prose` asks before it replaces pages a model wrote.** Without a terminal it stops and changes nothing, unless you pass `--yes` or `--force`.
+- **Unknown names fail.** `security scan --history` with a revision git does not have exits 2. `workspace diagnostics --repo` and `workspace impacted-tests` with an unknown alias exit 1. `config set mcp.tools` and `agents add --tools` refuse a name that is no profile or tool.
+- **`.repowise/.gitignore` keeps the index out of git.** The next `init` or `update` writes it. `config.yaml`, `decisions.yaml` and the other files a team shares stay visible to git, and what git already tracks stays tracked.
+- **A link to a file outside the repository is not indexed.** `.repowise/skipped_files.txt` names it. Add the folder it points to as its own repository in a [workspace](../scale/WORKSPACES.md).
+- **Webhooks without a secret.** On a server with an API key or a tokens file, such a delivery sends the key, or a token without `tools`. Webhooks with a secret work as before.
+- **`repowise serve` uses a local web build only when repowise runs from its source checkout.** Every other install uses the released web UI.
+- **Saved references to a Swift overload** (decisions, notes, bookmarks) need the new symbol id, since each overload now has its own.
+
+### 0.66.0: for integrators
+
+- **Page routes in a database several repositories share.** Pass `repo_id` with a page id. Without it, an id that several repositories hold answers `409` and lists them. A named repository that does not hold the page answers `404`, or `410` with the archive link when the page is retired.
+- **Authorizer plugins** are asked about every repository a request concerns: the one that owns a page, job, symbol or finding, one named in a request body, and every member for a workspace view or change. Check that yours answers for each ([PLUGINS_REFERENCE.md](PLUGINS_REFERENCE.md)).
+- **Tools that carry `.repowise` caches between machines** also carry `.repowise/site_reads.pkl`. Without it the next update reads every file for database queries again.
+- **`@repowise-dev/ui`:** render `SystemPage` in place of `SystemMap`, from the same `workspace/system-map` path. The blast radius tables are removed.
 
 ### 0.65.0: one refresh on update
 

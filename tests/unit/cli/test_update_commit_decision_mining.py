@@ -72,7 +72,11 @@ def _run_and_docs(*, git_changed: bool = False, provider: object | None = object
         base_ref="base",
         head="head",
         config=SimpleNamespace(git_changed=git_changed),
-        git_meta_map={"old.py": _meta("aaaa1111"), "new.py": _meta("bbbb2222")},
+        # The last is there for a repair: its commits are not this run's to mine.
+        git_meta_map={
+            "old.py": _meta("aaaa1111"), "new.py": _meta("bbbb2222"), "repaired.py": _meta("bbbb2222"),
+        },
+        repair_only=frozenset({"repaired.py"}),
         graph_builder=SimpleNamespace(graph=lambda: None),
         degraded=[],
         state={},

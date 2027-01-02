@@ -69,7 +69,7 @@ from .responsibilities import held_methods, separable_responsibilities
 # The cohesion biomarkers this detector answers. A class is only suggested
 # for splitting if one of these flagged it, so the suggestion list never
 # exceeds (and stays consistent with) what health already surfaces.
-_SOURCE_BIOMARKERS = ("low_cohesion", "god_class")
+CLASS_MARKERS = ("low_cohesion", "god_class")
 
 # Mirror ``LowCohesionDetector._MIN_METHODS`` so a class we suggest splitting
 # is exactly one the cohesion biomarker would also flag — never noise below
@@ -177,13 +177,13 @@ class ExtractClassDetector(RefactoringDetector):
                 "field_count": cls.field_count,
                 "wmc": sum(getattr(m, "ccn", 0) for m in getattr(cls, "methods", [])),
                 "tcc": round(float(getattr(cls, "tcc", 1.0)), 3),
-                RECOVERED_SHARE: round(recovered, 3),
+                RECOVERED_SHARE: round(recovered, 6),
             },
             impact_delta=impact_delta,
             effort_bucket=effort_bucket(cls.total_nloc),
             blast_radius={"dependents_count": ctx.dependents_count},
             confidence=self._confidence(cls),
-            source_biomarker=source or _SOURCE_BIOMARKERS[0],
+            source_biomarker=source or CLASS_MARKERS[0],
         )
 
     def _by_responsibility(
@@ -222,7 +222,7 @@ class ExtractClassDetector(RefactoringDetector):
                 "field_count": cls.field_count,
                 "wmc": sum(getattr(m, "ccn", 0) for m in getattr(cls, "methods", [])),
                 "modularity": round(modularity, 3),
-                RECOVERED_SHARE: round(recovered, 3),
+                RECOVERED_SHARE: round(recovered, 6),
             },
             impact_delta=impact_delta,
             effort_bucket=effort_bucket(cls.total_nloc),
@@ -240,7 +240,7 @@ class ExtractClassDetector(RefactoringDetector):
         """
         by_class: dict[str, list[tuple[Any, str]]] = {}
         for f in ctx.findings:
-            if getattr(f, "biomarker_type", "") not in _SOURCE_BIOMARKERS:
+            if getattr(f, "biomarker_type", "") not in CLASS_MARKERS:
                 continue
             name = getattr(f, "function_name", None)
             if not name:

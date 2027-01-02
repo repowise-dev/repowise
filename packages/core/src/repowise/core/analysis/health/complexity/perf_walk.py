@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from ..perf.dialects import PERF_DIALECTS
 from ..perf.dialects.base import BasePerfDialect as BasePerfDialectClass
-from ..perf.loop_facts import BatchForm, LoopFacts, LoopSource, combined_magnitude
+from ..perf.loop_facts import ROW_SOURCES, BatchForm, LoopFacts, LoopSource, combined_magnitude
 from ..perf.table_scale import small_table_candidate
 from .ast_utils import (
     _dart_signature_sibling,
@@ -564,7 +564,22 @@ def _call_line_facts(
     this_keyed: bool,
     line_keyed: bool,
 ) -> LoopFacts | None:
-    """One ``LoopFacts`` per call line. Key-free only when every call on it is.
+    """One ``LoopFacts`` per call line: :func:`_keyed_line_facts`, where a call
+    the loop ends with (``first_match``) keeps the whole line from batch advice."""
+    merged = _keyed_line_facts(prev, facts, this_keyed=this_keyed, line_keyed=line_keyed)
+    if any(f is not None and f.not_batchable == "first_match" for f in (prev, facts)):
+        return replace(merged or LoopFacts(), not_batchable="first_match")
+    return merged
+
+
+def _keyed_line_facts(
+    prev: LoopFacts | None,
+    facts: LoopFacts | None,
+    *,
+    this_keyed: bool,
+    line_keyed: bool,
+) -> LoopFacts | None:
+    """The facts of the calls on a line. Key-free only when every call on it is.
 
     The same-line sink dedupe keeps the hit the loop key reaches. Here that
     rule applies to helper calls: a keyed call (``_loop_key_feeds``) clears
@@ -745,8 +760,8 @@ class _PerfWalk:
         self.do_loop_facts = self.do_chunked or self.do_magnitude or self.do_batch or self.do_bound
         self.do_in_place = _overrides(dialect, "runs_in_place")
         self.do_on_event = _overrides(dialect, "runs_on_event")
-        self.do_runs_once = bool(dialect.statement_block_kinds) or _overrides(
-            dialect, "runs_once_in_loop"
+        self.do_runs_once = dialect.drops_run_once_calls and (
+            bool(dialect.statement_block_kinds) or _overrides(dialect, "runs_once_in_loop")
         )
         self.comp_kinds = (
             dialect.comprehension_kinds
@@ -789,6 +804,8 @@ class _PerfWalk:
         self.keyed_lines: dict[int, set[int]] = {}
         # func_start -> {call_line: loop header line} for the same targets.
         self.call_loop_lines: dict[int, dict[int, int]] = {}
+        # ``(callee, call line)`` of the calls each pass makes on another object.
+        self.other_receivers: dict[int, set[tuple[str, int]]] = {}
         # func_start -> {method: (call_line, comprehension line)}: helper calls a
         # comprehension makes per item. A statement loop's call of the same name
         # wins in ``_fn_facts``, so the findings it gave stay as they were.
@@ -1219,6 +1236,15 @@ class _PerfWalk:
             return False
         return not self._runs_once(call.node)
 
+    def _on_other_receiver(self, call: _Call, loops: list[Node]) -> bool:
+        """Each pass makes *call* on another provider or listener. In a loop around
+        that one the calls could still be one per element, so it does not count."""
+        return (
+            len(loops) == 1
+            and self.dialect.asks_collaborator(call.node, loops[0])
+            and self.source(loops[0]).iterates not in ROW_SOURCES
+        )
+
     def _record_loop_call(self, call: _Call, cur: _Frame, nxt: _Frame) -> None:
         """A loop-nested helper call, kept at the first line it is seen, or at the
         first per-item one when a loop over batches calls the helper before it."""
@@ -1240,6 +1266,8 @@ class _PerfWalk:
         loops = _enclosing_loops(
             call.node, self.dialect, self.loop_kinds, self.fn_kinds, self.do_block_loop
         )
+        if self._on_other_receiver(call, loops):
+            self.other_receivers.setdefault(start, set()).add((call.method, line))
         this_keyed = bool(loops) and _loop_key_feeds(call.node, loops[0])
         if this_keyed:
             self.keyed_lines.setdefault(start, set()).add(line)
@@ -1409,6 +1437,7 @@ class _PerfWalk:
                 loop_call_facts=tuple(sorted(self.call_facts.get(start, {}).items())),
                 loop_call_lines=tuple(sorted(loop_lines.items())),
                 event_calls=tuple(sorted(event_calls.get(start, ()))),
+                other_receiver_calls=tuple(sorted(self.other_receivers.get(start, ()))),
             )
             for start, (name, stmt_targets, lock_targets, sink, misc) in self.fn_acc.items()
             for loop_targets, loop_lines in (self._loop_entries(start, stmt_targets),)

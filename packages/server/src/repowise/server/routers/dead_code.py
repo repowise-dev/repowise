@@ -62,12 +62,12 @@ async def list_dead_code(
         ge=0.0,
         le=1.0,
         description=(
-            f"Open findings start at {LIST_FLOOR}, the list; {EVERYTHING_STORED} adds those that "
-            "need a look. Another status returns every finding with it."
+            f"Open findings start at {LIST_FLOOR}, the list; {EVERYTHING_STORED} adds the "
+            "less certain. Another status returns every finding with it."
         ),
     ),
     tier: Literal["high", "medium", "low"] | None = Query(
-        None, description="One tier only; low is the findings that need a look."
+        None, description="One tier only; low is the less certain ones."
     ),
     status: str = Query("open"),
     safe_only: bool = Query(False),
@@ -89,7 +89,12 @@ async def list_dead_code(
     elif min_confidence is None:
         min_confidence = LIST_FLOOR if status == "open" else EVERYTHING_STORED
     filters = FindingFilters(
-        kind=None, safe_only=safe_only, min_confidence=min_confidence, directory=None, owner=None
+        kind=None,
+        safe_only=safe_only,
+        min_confidence=min_confidence,
+        directory=None,
+        owner=None,
+        fold=status == "open",
     )
     findings = serve_findings(rows, **cross_repo_cut_inputs(request, repo_id), filters=filters)
     # Production code only, as the summary counts it.

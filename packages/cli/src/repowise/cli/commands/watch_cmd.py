@@ -9,6 +9,7 @@ from pathlib import Path
 
 import click
 
+from repowise.cli._helpers.config import load_workspace_config
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.helpers import (
     console,
@@ -199,7 +200,7 @@ def _watch_workspace(
 
     from repowise.core.workspace import WorkspaceConfig, update_workspace
 
-    ws_config = WorkspaceConfig.load(ws_root)
+    ws_config = load_workspace_config(ws_root)
 
     if not ws_config.repos:
         console.print("[yellow]No repos in workspace config.[/yellow]")
@@ -257,6 +258,8 @@ def _watch_workspace(
                                 f"  [green]\u2713[/green] {alias}: "
                                 f"{r.file_count} files, {r.symbol_count:,} symbols"
                             )
+                            if r.repair_dropped:
+                                console.print(f"  {r.repair_dropped}", style="yellow", markup=False)
                         elif r.skipped_reason == "up_to_date":
                             console.print(f"  [dim]{alias}: already up to date[/dim]")
                 except Exception as e:

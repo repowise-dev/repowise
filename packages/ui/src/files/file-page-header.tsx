@@ -7,9 +7,11 @@ import { withInlineCode } from "../shared/inline-code";
 import { PageLede } from "../shared/page-lede";
 import { StatRibbon, type RibbonStat } from "../stats/stat-ribbon";
 import { healthBandColor, coverageTextColor } from "../health/tokens";
+import { techName } from "../zoom/tech-names";
 import { ScoreSplit } from "../health/score-split";
 import { formatLOC, formatNumber } from "../lib/format";
 import { isMarkdownPath } from "./file-page-tabs";
+import { usersUnknown } from "./dependents-text";
 import { FileMarks } from "./file-marks";
 import { INLINE_LINK } from "../shared/link-styles";
 
@@ -39,7 +41,7 @@ export function FilePageHeader({
   LinkComponent,
 }: FilePageHeaderProps) {
   const A = LinkComponent ?? "a";
-  const score = data.health.metric?.score;
+  const score = data.health?.metric?.score;
 
   return (
     <header className="flex flex-col gap-6">
@@ -84,8 +86,8 @@ export function FilePageHeader({
           layout="beside"
           figureFooter={
             <ScoreSplit
-              categories={data.health.breakdown?.categories}
-              signals={data.health.signals}
+              categories={data.health?.breakdown?.categories}
+              signals={data.health?.signals}
             />
           }
         >
@@ -116,8 +118,8 @@ function FileProse({
   LinkComponent: React.ElementType;
 }) {
   const A = LinkComponent;
-  const findings = data.health.findings.length;
-  const deduction = data.health.breakdown?.total_deduction;
+  const findings = data.health?.findings.length ?? 0;
+  const deduction = data.health?.breakdown?.total_deduction;
   const owner = data.git?.primary_owner;
   const ownerPct = data.git?.primary_owner_commit_pct;
   const ownerLinePct = data.git?.primary_owner_line_pct;
@@ -162,18 +164,22 @@ function FileProse({
  *  not printed as an em dash. */
 function headerStats(data: FileDetailResponse): RibbonStat[] {
   const stats: RibbonStat[] = [];
-  const nloc = data.health.metric?.nloc;
+  const nloc = data.health?.metric?.nloc;
   // `data.symbols.length`, not `graph.symbol_count`: the latter is a column on
   // the graph node and the former is the extracted-symbol table, and they can
   // disagree — which read as "Symbols 12" here over "All 9 extracted symbols"
   // one section below. This page can enumerate the second one, so it counts it.
   const symbols = data.symbols.length;
-  const coveragePct = data.coverage?.line_coverage_pct ?? data.health.metric?.line_coverage_pct;
+  const coveragePct = data.coverage?.line_coverage_pct ?? data.health?.metric?.line_coverage_pct;
 
   if (nloc != null) stats.push({ label: "Lines", value: formatLOC(nloc) });
   if (symbols > 0) stats.push({ label: "Symbols", value: formatNumber(symbols) });
   if (data.graph) {
-    stats.push({ label: "Depended on by", value: formatNumber(data.graph.in_degree) });
+    const unit = data.graph.import_unit;
+    if (!usersUnknown(data.graph.in_degree, unit)) {
+      const label = unit ? `Its ${unit} depended on by` : "Depended on by";
+      stats.push({ label, value: formatNumber(data.graph.in_degree) });
+    }
     stats.push({ label: "Depends on", value: formatNumber(data.graph.out_degree) });
   }
   if (coveragePct != null) {
@@ -194,7 +200,7 @@ export function fileSummary(data: FileDetailResponse): string {
   const symbols = data.symbols.length;
   const name = data.file_path.split("/").pop() ?? data.file_path;
   if (!data.wiki_page && isMarkdownPath(data.file_path)) return `Markdown file ${name}.`;
-  const langPart = lang ? `${lang} ` : "";
+  const langPart = lang && lang !== "unknown" ? `${techName(lang)} ` : "";
   return `Undocumented ${langPart}file ${name}${
     symbols ? `, ${symbols} symbol${symbols === 1 ? "" : "s"}` : ""
   }.`;

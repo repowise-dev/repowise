@@ -58,7 +58,7 @@ _NAMES_FENCE_RE = re.compile(
 _TRUNCATED_FENCE_RE = re.compile(r"\n?[ \t]*```(?:json)?[ \t]*\n\s*\{[^`]*\Z", re.IGNORECASE)
 _NAMES_KEYS = ("nodes", "edges", "caption")
 # Kept out of labels: each is syntax in a mermaid label or an HTML label.
-_UNSAFE_CHARS_RE = re.compile(r"[\"'`<>|\[\]{}#;:\\]")
+_UNSAFE_CHARS_RE = re.compile(r"[\"'`<>|\[\]{};:\\]")
 # Kept out of the caption, which is markdown: fences and HTML.
 _CAPTION_UNSAFE_RE = re.compile(r"[`<>]")
 _H2_RE = re.compile(r"(?m)^## ")
@@ -135,6 +135,10 @@ def _clean(value: Any, max_words: int) -> str:
     return " ".join(text.split()[:max_words])
 
 
+def _mermaid_text(value: Any, max_words: int) -> str:
+    return _clean(value, max_words).replace("#", "#35;")
+
+
 # -- compile ------------------------------------------------------------------
 
 
@@ -153,7 +157,7 @@ def compile_mermaid(system_map: SystemMap) -> str:
     for n in system_map.nodes:
         if n.page_id:
             href = "?page=" + quote(compute_page_id("module_page", n.page_id), safe="")
-            lines.append(f'  click {n.id} "{href}" "Open the {_clean(n.name, 6)} page"')
+            lines.append(f'  click {n.id} "{href}" "Open the {_mermaid_text(n.name, 6)} page"')
     used = {n.tier for n in system_map.nodes}
     lines += [f"  classDef {t} {_TIER_STYLE[t]}" for t in TIERS if t in used]
     return "\n".join(lines)
@@ -169,15 +173,15 @@ def _tier_title(tier: str, members: list[MapNode]) -> str:
 
 def _node(node: MapNode) -> str:
     opener, closer = _SHAPES.get(node.tier, ('["', '"]'))
-    label = f"<b>{_clean(node.name, 6)}</b>"
+    label = f"<b>{_mermaid_text(node.name, 6)}</b>"
     if node.role:
-        label += f"<br/><small>{_clean(node.role, 8)}</small>"
+        label += f"<br/><small>{_mermaid_text(node.role, 8)}</small>"
     return f"{node.id}{opener}{label}{closer}:::{node.tier}"
 
 
 def _edge(edge: MapEdge) -> str:
     arrow = "==>" if edge.heavy else "-->"
-    return f'{edge.source} {arrow}|"{_clean(edge.verb, 4)}"| {edge.target}'
+    return f'{edge.source} {arrow}|"{_mermaid_text(edge.verb, 4)}"| {edge.target}'
 
 
 # -- the page section ---------------------------------------------------------

@@ -47,7 +47,7 @@ _MAX_DEPTH = 16
 # `(params) => {` / `param => {`, with an optional TypeScript return type.
 # Read on the file with comments and strings blanked, so params hold no quotes.
 _FN_HEAD_RE = re.compile(
-    r"""\bfunction\b\s*\*?\s*(?P<fname>[\w$]*)\s*\((?P<fparams>[^()]*)\)\s*(?::[^{;=()]*)?\{"""
+    r"""\bfunction\b\s*+(?:\*\s*+)?(?P<fname>[\w$]*)\s*\((?P<fparams>[^()]*)\)\s*(?::[^{;=()]*)?\{"""
     r"""|(?:\((?P<aparams>[^()]*)\)|(?<![\w$.])(?P<aparam>[\w$]+))\s*(?::[^{;=()]*)?=>\s*\{"""
 )
 _PARAM_RE = re.compile(r"\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)\s*(?:[?:=]|$)")

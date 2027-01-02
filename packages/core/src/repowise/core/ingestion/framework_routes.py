@@ -103,7 +103,7 @@ def _cs_str(name: str) -> str:
 # `MapPut("/z", async ctx => ...)` yields `async`, which the graph side merely
 # failed to resolve but which the contract side would persist and bind by.
 _ASPNET_MAP_RE = re.compile(
-    r"(?P<receiver>\w*)\s*\.\s*Map(?P<verb>Get|Post|Put|Delete|Patch)\s*(?P<paren>\()"
+    r"(?<!\w)(?P<receiver>\w*)(?<!\s)\s*\.\s*Map(?P<verb>Get|Post|Put|Delete|Patch)\s*(?P<paren>\()"
     rf"\s*{_cs_str('path')}"
     r"(?:\s*,\s*(?P<handler>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*(?=[,)]))?",
     re.IGNORECASE,
@@ -112,7 +112,7 @@ _ASPNET_MAP_RE = re.compile(
 # var admin = app.MapGroup("/admin") — groups nest, so the parent is captured for
 # transitive composition by `mounts.group_prefixes`.
 _ASPNET_GROUP_RE = re.compile(
-    rf"(?P<var>\w+)\s*=\s*(?P<parent>\w*)\s*\.\s*MapGroup\s*\(\s*{_cs_str('prefix')}",
+    rf"(?<!\w)(?P<var>\w+)\s*=\s*+(?P<parent>\w*)\s*\.\s*MapGroup\s*\(\s*{_cs_str('prefix')}",
     re.IGNORECASE,
 )
 
@@ -433,7 +433,7 @@ def go_route_pattern(verbs: str, path: str) -> re.Pattern[str]:
     ``func``.
     """
     return re.compile(
-        rf"(?<!\w)(?P<receiver>\w*)\s*\.\s*(?P<verb>{verbs})\s*(?P<paren>\()\s*(?:{path})"
+        rf"(?<!\w)(?P<receiver>\w*)(?<!\s)\s*\.\s*(?P<verb>{verbs})\s*(?P<paren>\()\s*(?:{path})"
         r"(?:\s*,\s*(?P<handler>(?!(?:func|struct)\b)[A-Za-z_][\w.]*)\s*(?P<after>[,)({]))?"
     )
 
@@ -1467,7 +1467,7 @@ _ANNOTATION_RUN_RE = re.compile(r"(?:@[\w.]+|[\s()])*")
 _MICROPROFILE_CLIENT_RE = re.compile(r"@RegisterRestClient\b")
 
 _JAXRS_TYPE_RE = re.compile(
-    r"^[^\S\n]*(?:public|final|abstract|open|internal|sealed|data|\s)*"
+    r"^[^\S\n]*(?:(?:public|final|abstract|open|internal|sealed|data)\s*)*"
     r"(?:class|interface)\s+\w+",
     re.MULTILINE,
 )

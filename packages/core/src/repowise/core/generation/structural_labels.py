@@ -53,6 +53,10 @@ ENGLISH_LABELS: dict[str, str] = {
     "file_defines": "{subject} defines {names}.",
     "file_imported_by": "{subject} is imported by {names}.",
     "file_imported_by_count": "{subject} is imported by {count} files{tests}.",
+    "file_unit_imported_by": "{subject} is in a {unit} imported by {names}.",
+    "file_unit_imported_by_count": "{subject} is in a {unit} imported by {count} files{tests}.",
+    "unit_package": "package",
+    "unit_module": "module",
     "of_them_tests": " ({count} of them tests)",
     "largest_share": "{count} of them are in {directory}.",
     "largest_share_code": "Of the others, {count} are in {directory}.",
@@ -67,6 +71,7 @@ ENGLISH_LABELS: dict[str, str] = {
     "public_api": "Public API",
     "depends_on": "Depends on",
     "used_by": "Used by",
+    "unit_used_by": "Its {unit} is used by",
     "used_by_tests": "Plus {count} test {file_word}.",
     # Symbols the API list leaves out, named so the identifier stays on the
     # page even though the entry does not.
@@ -176,6 +181,12 @@ LOCALIZED_LABELS: dict[str, dict[str, str]] = {
         "file_defines": "{subject} definiert {names}.",
         "file_imported_by": "{subject} wird von {names} importiert.",
         "file_imported_by_count": "{subject} wird von {count} Dateien{tests} importiert.",
+        "file_unit_imported_by": "{subject} liegt in einem {unit}, das von {names} importiert wird.",
+        "file_unit_imported_by_count": (
+            "{subject} liegt in einem {unit}, das von {count} Dateien{tests} importiert wird."
+        ),
+        "unit_package": "Paket",
+        "unit_module": "Modul",
         "of_them_tests": " (davon {count} Tests)",
         "largest_share": "{count} davon liegen in {directory}.",
         "largest_share_code": "Von den übrigen liegen {count} in {directory}.",
@@ -194,6 +205,7 @@ LOCALIZED_LABELS: dict[str, dict[str, str]] = {
         "public_api": "Öffentliche API",
         "depends_on": "Abhängigkeiten",
         "used_by": "Wird verwendet von",
+        "unit_used_by": "Das {unit} wird verwendet von",
         "used_by_tests": "Dazu {count} Test-{file_word}.",
         "also_defined": "Ebenfalls definiert: {names}.",
         "history": "Historie",

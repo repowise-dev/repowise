@@ -1,4 +1,4 @@
-"""A finding whose code stored runtime evidence saw run is not deletion-ready.
+"""A finding whose code stored runtime evidence saw run is not safe to delete.
 
 The dead-code passes read the graph; a profile or an error stack reads what
 ran. When stored evidence from a run that executes the product as it ships
@@ -30,7 +30,7 @@ from repowise.core.ingestion.symbol_identity import SYMBOL_SEP
 
 #: What a sighting multiplies confidence by. Every finding then lands at 0.3 or
 #: below: under ``RISK_CAP_CONFIDENCE`` (0.4), the floor of what an analysis
-#: stores and of "needs a look", so no list shows it unless a caller asks for
+#: stores and of what is less certain, so no list shows it unless a caller asks for
 #: less. The same factor the cross-repo cut applies when another
 #: repo's contract link names the file (``serving._CONTRACT_FACTOR``), the
 #: other observed use.
@@ -44,8 +44,8 @@ NodeKey = tuple[str, str, int]
 
 
 def ran_line(where: str, what: str) -> str:
-    """``Runtime evidence saw this code run <where> (<what>): not deletion-ready``."""
-    return f"{RAN_LINE_PREFIX}{where} ({what}): not deletion-ready"
+    """``Runtime evidence saw this code run <where> (<what>): not safe to delete``."""
+    return f"{RAN_LINE_PREFIX}{where} ({what}): not safe to delete"
 
 
 def enclosing_ids(symbol_id: str) -> list[str]:
@@ -106,6 +106,11 @@ class RanIndex:
         return self.by_node.get((file_path, symbol_name, start_line))
 
 
+def current_words(line: str) -> str:
+    """A stored evidence line in today's words: an older index holds the earlier ones."""
+    return line.replace("not deletion-ready", "not safe to delete")
+
+
 def stored_ran_line(evidence_json: str | None) -> str | None:
     """The line a stored row's ``evidence_json`` carries from this rule, or None."""
     if not evidence_json or RAN_LINE_PREFIX not in evidence_json:
@@ -114,7 +119,10 @@ def stored_ran_line(evidence_json: str | None) -> str | None:
         lines = json.loads(evidence_json)
     except (TypeError, ValueError):
         return None
-    return next((x for x in lines if isinstance(x, str) and x.startswith(RAN_LINE_PREFIX)), None)
+    return next(
+        (current_words(x) for x in lines if isinstance(x, str) and x.startswith(RAN_LINE_PREFIX)),
+        None,
+    )
 
 
 def withheld(

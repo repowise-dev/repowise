@@ -227,6 +227,15 @@ describe("StatsReport instrument panel", () => {
     expect(screen.getByText(/demo ships like a/)).toHaveTextContent("demo ships like a Weekend Workshop.");
   });
 
+  it("says an Office Hours, not a Office Hours", () => {
+    const data = payload();
+    data.rhythm.punch_card!.matrix = Array.from({ length: 7 }, (_, wd) =>
+      Array.from({ length: 24 }, (_, h) => (wd < 5 && h >= 10 && h < 16 ? 5 : 0)),
+    );
+    render(<StatsReport data={data} />);
+    expect(screen.getByText(/demo ships like an/)).toHaveTextContent("demo ships like an Office Hours.");
+  });
+
   it("drops the ownership ribbon and the totals other pages own", () => {
     const { container } = render(<StatsReport data={payload()} />);
     const text = container.textContent ?? "";

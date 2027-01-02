@@ -16,7 +16,11 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.workspace.cross_repo import MAX_EDGES, MAX_EDGES_PER_REPO_PAIR
+from repowise.core.workspace.cross_repo import (
+    MAX_EDGES,
+    MAX_EDGES_PER_REPO_PAIR,
+    co_change_order,
+)
 from repowise.core.workspace.origins import legacy_strategy
 
 if TYPE_CHECKING:
@@ -305,7 +309,7 @@ def list_co_changes(
     min_strength: float = 0.0,
     limit: int = 50,
 ) -> dict[str, Any]:
-    """Co-changing file pairs, filtered, strongest first, with the miner's caps.
+    """Co-changing file pairs, filtered, in :func:`co_change_order`, with the miner's caps.
 
     *total_mined* is how many pairs cleared the miner's thresholds before its
     caps trimmed the stored list; ``truncated_by`` names the cap that did.
@@ -313,7 +317,7 @@ def list_co_changes(
     pairs = list(co_changes)
     if total_mined is None:
         total_mined = len(pairs)
-    # Judged before any query filter. The miner walks pairs strongest first, so
+    # Judged before any query filter. The miner walks pairs in that order, so
     # a full global budget means the workspace-wide cap stopped it (the
     # per-pair cap may also have applied).
     if total_mined <= len(pairs):
@@ -327,7 +331,13 @@ def list_co_changes(
         pairs = [cc for cc in pairs if cc.get("source_repo") == repo or cc.get("target_repo") == repo]
     if min_strength > 0:
         pairs = [cc for cc in pairs if cc.get("strength", 0) >= min_strength]
-    pairs.sort(key=lambda cc: -cc.get("strength", 0))
+    pairs.sort(
+        key=lambda cc: co_change_order(
+            (cc.get("source_file", ""), cc.get("target_file", "")),
+            cc.get("frequency") or 0,
+            cc.get("strength") or 0.0,
+        )
+    )
 
     return {
         "co_changes": [

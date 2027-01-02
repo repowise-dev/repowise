@@ -95,13 +95,14 @@ def pair_lineage(
     """
     renames = dict(renames or {})
     new_by_id = {body.symbol_id: body for body in new}
-    old_by_id = {body.symbol_id: body for body in old}
+    # Sorted: the store reads rows in no order, and one lineage may have two.
+    old_by_id = {body.symbol_id: body for body in sorted(old, key=lambda b: b.symbol_id)}
     lineage: dict[str, str] = {}
     events: list[LineageEvent] = []
 
     # A kept id first, so a file renamed onto an existing one cannot take
     # the lineage of a function that never left.
-    _carry_kept(old_by_id, new_by_id, lineage)
+    _carry_kept(old_by_id, new_by_id, renames, lineage, events)
     removed = _carry_file_renames(old_by_id, new_by_id, renames, lineage, events)
     added = [body for sid, body in new_by_id.items() if sid not in lineage]
 
@@ -111,8 +112,12 @@ def pair_lineage(
 
     paired_old = _carry_moves(base, head, old_by_id, renames, similar, lineage, events)
     _record_broken(base, head, paired_old, old_by_id, renames, similar is not None, lineage, events)
+    carried = set(lineage.values())
     for body in added:
-        lineage.setdefault(body.symbol_id, mint_lineage(body.symbol_id, commit))
+        seed = commit
+        while (fresh := mint_lineage(body.symbol_id, seed)) in carried:
+            seed = f"{seed}+"  # minted for this id before, and its function moved on
+        lineage.setdefault(body.symbol_id, fresh)
     return LineagePlan(lineage, events)
 
 
@@ -123,12 +128,25 @@ def _lineage_of(body: FunctionBody) -> str:
 def _carry_kept(
     old_by_id: Mapping[str, FunctionBody],
     new_by_id: Mapping[str, FunctionBody],
+    renames: Mapping[str, str],
     lineage: dict[str, str],
+    events: list[LineageEvent],
 ) -> None:
-    """An id present on both sides keeps its lineage."""
+    """An id present on both sides keeps its lineage, unless its function is in the file
+    its own was renamed to: the id then names a new function in a recreated file."""
+    carried: set[str] = set()
     for sid, body in old_by_id.items():
-        if sid in new_by_id:
-            lineage[sid] = _lineage_of(body)
+        held, target = _lineage_of(body), _renamed(sid, renames)
+        if sid not in new_by_id or held in carried:
+            continue
+        there = old_by_id.get(target)
+        if target in new_by_id and (there is None or _lineage_of(there) == held):
+            lineage[target] = held
+            if there is None:
+                events.append(LineageEvent(held, sid, target, "file_rename"))
+        else:
+            lineage[sid] = held
+        carried.add(held)
 
 
 def _carry_file_renames(
@@ -139,17 +157,22 @@ def _carry_file_renames(
     events: list[LineageEvent],
 ) -> list[FunctionBody]:
     """Carry an id whose file was renamed; return the old functions left unpaired."""
-    removed: list[FunctionBody] = []
+    removed: dict[str, FunctionBody] = {}
+    # A row left waiting after an unfinished pass may have been continued by that pass:
+    # a lineage names one function.
+    carried = set(lineage.values())
     for sid, body in old_by_id.items():
         if sid in lineage:
             continue
-        target = _renamed(sid, renames)
-        if target != sid and target in new_by_id and target not in lineage:
-            lineage[target] = _lineage_of(body)
-            events.append(LineageEvent(lineage[target], sid, target, "file_rename"))
+        held, target = _lineage_of(body), _renamed(sid, renames)
+        free = target not in lineage and held not in carried
+        if target != sid and target in new_by_id and free:
+            lineage[target] = held
+            carried.add(held)
+            events.append(LineageEvent(held, sid, target, "file_rename"))
         else:
-            removed.append(body)
-    return removed
+            removed.setdefault(held, body)
+    return [body for held, body in removed.items() if held not in carried]
 
 
 def _carry_moves(
@@ -230,7 +253,9 @@ def similar_by_source(repo_path: Any, base_commit: str | None) -> SimilarFn | No
                 file = root / path
                 raw = file.read_bytes() if file.is_file() else None
             else:
-                raw = (read_blobs(str(root), [(rev, path)]) or {}).get((rev, path))
+                # ``./``: *root* can lie below the top of git's tree.
+                spec = (rev, f"./{path}")
+                raw = (read_blobs(str(root), [spec]) or {}).get(spec)
             nonlocal detector
             detector = detector or ChangeDetector(root)
             parsed[(rev, path)] = (raw, detector.parse_bytes(raw, path) if raw else None)

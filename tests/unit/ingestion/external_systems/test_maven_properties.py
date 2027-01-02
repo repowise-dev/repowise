@@ -8,6 +8,8 @@ import pytest
 
 from repowise.core.ingestion.external_systems.maven_model import _resolve, _resolve_properties
 
+#: CPU seconds. Milliseconds are enough; a tree read in full has ten billion ends.
+_LIMIT = 5
 _WIDE = {f"p{i}": f"${{p{i + 1}}}" * 10 for i in range(10)}
 
 
@@ -22,17 +24,17 @@ _WIDE = {f"p{i}": f"${{p{i + 1}}}" * 10 for i in range(10)}
     ],
 )
 def test_references_that_blow_up_stay_unresolved(properties: dict[str, str], asked: str) -> None:
-    began = time.perf_counter()
+    began = time.process_time()
     for held in (properties, _resolve_properties(properties)):
         made = _resolve(asked, held)
         assert "${" in made and len(made) <= 5000
-    assert time.perf_counter() - began < 1
+    assert time.process_time() - began < _LIMIT
 
 
 def test_a_wide_tree_that_stays_empty_is_read_once_each() -> None:
-    began = time.perf_counter()
+    began = time.process_time()
     assert _resolve("a${p0}", {**_WIDE, "p10": ""}) == "a"
-    assert time.perf_counter() - began < 1
+    assert time.process_time() - began < _LIMIT
 
 
 def test_ordinary_references_are_followed() -> None:

@@ -262,6 +262,15 @@ def test_a_moved_function_follows_its_lineage() -> None:
     assert rows["src/new.py::f"]["lineage_id"] == "L1"
 
 
+def test_a_costlier_deleted_function_does_not_hide_the_one_that_took_its_name() -> None:
+    costs = [_cost("f", 300, path="src/a.py", digest="gone", lineage="L1"),
+             _cost("f", 100, path="src/b.py", lineage="L2")]
+    current = _current("src/a.py::f", lineage={"src/a.py::f": "L2"})
+    rows = _derive([_run(commit=OLD)], {"r1": costs}, current=current, origins=_origins("src/a.py"))
+    row = rows["src/a.py::f"]
+    assert (row["freshness"], row["lineage_id"], row["rank"]) == ("body_unchanged", "L2", 1)
+
+
 def test_only_production_code_is_listed_and_the_rest_is_counted() -> None:
     costs = [_cost("test_f", 900, path="tests/test_m.py"), _cost("f", 300),
              _cost("gen", 200, path="gen/pb.py")]

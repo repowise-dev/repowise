@@ -2128,3 +2128,73 @@ class TestPagesAreReadByRepository:
     )
     def test_the_guard_passes_a_scoped_lookup(self, snippet: str) -> None:
         assert not _unscoped_page_lookups(ast.parse(snippet))
+
+
+# ============================================================================
+# Line patterns start on their own line.
+# ============================================================================
+
+# ``^\s*`` under MULTILINE starts at every blank line above the one it is after
+# and reads the rest of them again from each: ``[^\S\n]*`` is the indent alone.
+# The indent may sit in a group, and the ``^`` in one of its own: ``(?:^|;)\s*``.
+_BLANK_LINE_START = re.compile(r"\^(?:\((?:\?:|\?P<\w+>)?)*\\s[*+]|\^(?:\|[^()]+)?\)\\s[*+]")
+
+# Each with the reason the blank lines belong to the match.
+_BLANK_LINES_MATCHED = {
+    # Rewrites one table of an editor's config, the blank lines around it included.
+    "packages/cli/src/repowise/cli/agent_targets/formats/toml_merge.py",
+    # Always matches, so nothing is read twice.
+    "packages/core/src/repowise/core/ingestion/parser/flow/jsdoc.py",
+    # Matched only at the line start its own scan found.
+    "packages/core/src/repowise/core/ingestion/dynamic_hints/cpp.py",
+}
+
+
+def _pattern_text(node: ast.expr) -> str:
+    """The literal text of a pattern argument, a computed piece left out."""
+    parts = (n.value for n in ast.walk(node) if isinstance(n, ast.Constant))
+    return "".join(p.decode("latin-1") if isinstance(p, bytes) else p for p in parts if isinstance(p, str | bytes))
+
+
+def _starts_on_a_blank_line(call: ast.Call) -> bool:
+    if not (
+        isinstance(call.func, ast.Attribute)
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id in ("re", "_re")
+        and call.args
+    ):
+        return False
+    text = _pattern_text(call.args[0])
+    flags = " ".join(ast.unparse(n) for n in [*call.args[1:], *(k.value for k in call.keywords)])
+    multiline = re.search(r"\bre\.M(?:ULTILINE)?\b", flags) or re.search(r"\(\?[a-z]*m", text)
+    return bool(multiline and _BLANK_LINE_START.search(text))
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ('re.compile(r"^\\s*ENV", re.M)', True),
+        ('re.search(rb"(?m)^(?:\\s+a|b)", x)', True),
+        ('re.compile(rf"^\\s*{name}", re.I | re.MULTILINE)', True),
+        ('re.compile(r"(?:^|;)\\s*class", re.M)', True),
+        ('re.compile(r"(?m:^)\\s*class")', True),
+        ('re.compile(r"^(?P<indent>\\s*)ENV", re.M)', True),
+        ('re.compile(r"^[^\\S\\n]*ENV", re.M)', False),
+        ('re.compile(r"^\\s*ENV")', False),
+    ],
+)
+def test_the_line_pattern_check_reads_a_call(source: str, expected: bool) -> None:
+    call = ast.parse(source, mode="eval").body
+    assert isinstance(call, ast.Call)
+    assert _starts_on_a_blank_line(call) is expected
+
+
+def test_line_patterns_start_on_their_own_line() -> None:
+    found = {
+        f"{source.rel}:{node.lineno}"
+        for source in python_sources()
+        if source.tree is not None and source.rel not in _BLANK_LINES_MATCHED
+        for node in ast.walk(source.tree)
+        if isinstance(node, ast.Call) and _starts_on_a_blank_line(node)
+    }
+    assert not found, "write [^\\S\\n]* after ^, \\s* also eats the blank lines"

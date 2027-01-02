@@ -21,6 +21,7 @@ import { CommandLine } from "@repowise-dev/ui/shared/command-line";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
+import { PageReleaseNotice } from "@/components/layout/release-notice";
 import { getWorkspaceBlastRadius, getWorkspaceContracts } from "@/lib/api/workspace";
 import {
   useWorkspaceArchitecture,
@@ -88,6 +89,7 @@ export default function SystemMapPage() {
 
   return (
     <PageShell title={t("title")} icon={<Waypoints />} description={counts ?? t("description")} maxWidth="wide">
+      <PageReleaseNotice page="systemMap" />
       {isLoading || runLoading ? (
         <div className="flex flex-col gap-6" aria-hidden>
           <Skeleton className="h-10 w-[480px] max-w-full" />

@@ -386,9 +386,12 @@ def _owners(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
         # Names and emails come from git history: escaped so none can restyle the page.
         return cell((o.name or "").strip() or o.email.split("@")[0] or o.email)
 
+    def emails(o) -> str:
+        return ", ".join(code(e) for e in (o.email, *o.other_emails))
+
     if r.changed_owners is not None:
         rows = [
-            f"- {name(o)} ({code(o.email)}): owns {o.files} of the {plural(changed, 'changed file')}"
+            f"- {name(o)} ({emails(o)}): owns {o.files} of the {plural(changed, 'changed file')}"
             for o in r.changed_owners
         ]
         owned = sum(o.files for o in r.changed_owners)
@@ -402,7 +405,7 @@ def _owners(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
             else []
         )
     else:
-        rows = [f"- {name(o)} ({code(o.email)}): owns code that depends on this" for o in r.recommended_reviewers]
+        rows = [f"- {name(o)} ({emails(o)}): owns code that depends on this" for o in r.recommended_reviewers]
         note = []
     if not rows:
         return ["## Who to ask", "", "No one owns the changed files yet: they are new or have no history."]

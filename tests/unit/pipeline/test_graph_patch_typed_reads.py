@@ -6,12 +6,16 @@ the last build are the only way to them (``ingestion/type_engine/stored_reads.py
 
 from __future__ import annotations
 
+import pickle
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from repowise.core.ingestion.type_engine.facts import Header, TypeDecl
+from repowise.core.ingestion.type_engine import engine, facts
+from repowise.core.ingestion.type_engine.facts import Header, TypeDecl, unpack_header
 from repowise.core.ingestion.type_engine.reads import ReadLog
 from repowise.core.ingestion.type_engine.stored_reads import (
     READS_KEPT,
@@ -624,6 +628,38 @@ def test_a_function_of_an_object_reaches_its_callers_and_not_who_spells_its_name
     assert "src/apart.ts" not in redone
 
 
+@pytest.mark.parametrize("limit", [100, 1])
+def test_only_a_patch_of_few_files_holds_headers_that_share_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    shared: list[bool] = []
+
+    def unpack(packed: bytes, known: dict[Any, Any] | None = None) -> Header:
+        shared.append(known is not None)
+        return unpack_header(packed, known)
+
+    monkeypatch.setattr(engine, "unpack_header", unpack)
+    monkeypatch.setattr(facts, "_APART_FILES", limit)
+    repo = PatchedRepo(tmp_path, _OBJECTS)
+    assert shared and all(shared), "a whole build shares"
+    shared.clear()
+    _, wrong, _ = repo.update({**_OBJECTS, "src/chain.ts": _OBJECTS["src/chain.ts"] + "\nchain();\n"})
+    assert not wrong, "\n".join(wrong)
+    # The patch comes first, then the full build it is compared with.
+    count = len(_OBJECTS)
+    assert shared == [limit < count] * count + [True] * count
+
+
+def test_saved_rows_are_no_larger_when_their_names_were_read_apart() -> None:
+    def rows(name: Callable[[], str]) -> dict[str, tuple[Any, ...]]:
+        return {"use.py": tuple(("member", f"T{n}", name()) for n in range(500))}
+
+    one = "a_long_name_that_many_types_declare"
+    apart = rows(lambda: "".join(one))
+    assert len(pickle.dumps(apart)) > 2 * len(pickle.dumps(rows(lambda: one)))
+    assert len(pack_rows(apart)) == len(pack_rows(rows(lambda: one)))
+
+
 def test_an_added_file_does_not_move_the_other_imports_of_an_edited_one(tmp_path: Path) -> None:
     edits = {
         "src/extra.ts": "export function extra() { return 1; }\n",
@@ -635,3 +671,33 @@ def test_an_added_file_does_not_move_the_other_imports_of_an_edited_one(tmp_path
     assert plan.eligible, plan.reason
     assert not wrong, "\n".join(wrong)
     assert "src/chain.ts" not in plan.scope
+
+
+@pytest.mark.parametrize(
+    ("use", "known"),
+    [
+        ("from app.near import make\n\ndef go():\n    return make().__probe__()\n", True),
+        ("from app.near import Near\n\ndef go():\n    return Near().__probe__()\n", True),
+        ("def go(x):\n    return x.__probe__()\n", False),
+    ],
+    ids=["what a function of another file gives", "an instance", "a receiver of no known type"],
+)
+def test_a_written_call_of_a_method_between_underscores_equals_a_full_build(
+    tmp_path: Path, use: str, known: bool
+) -> None:
+    """The edit names the class, not the method: the reads lead to who calls it on that class.
+    A call on a receiver of no known type has no edge in a full build either, so it stays."""
+    near = "class Near:\n    pass\n\ndef make():\n    return Near()\n"
+    files = {
+        "app/__init__.py": "",
+        "app/near.py": near,
+        "app/one.py": "class One:\n    def __probe__(self):\n        return 1\n",
+        "app/use.py": use,
+    }
+    method = near.replace("    pass\n", "    def __probe__(self):\n        return 2\n")
+    repo = PatchedRepo(tmp_path, files)
+    for step in ({**files, "app/near.py": method}, files):
+        plan, wrong, moved = repo.update(step)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+        assert ("app/use.py" in moved, "app/use.py" in plan.scope) == (known, known)

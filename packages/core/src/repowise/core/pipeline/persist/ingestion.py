@@ -6,6 +6,8 @@ from typing import Any
 
 import structlog
 
+from repowise.core.persistence.database import refresh_planner_stats_mid_write
+
 # Patchable steps are looked up on the package at call time, so a patch on
 # ``repowise.core.pipeline.persist`` reaches this module too.
 from repowise.core.pipeline import persist as _persist
@@ -156,6 +158,8 @@ async def persist_ingestion(
     # longer has (a removed import, a re-resolved ``external:`` target, a renamed
     # symbol). Same session, so it lands in the same transaction as the upsert.
     await prune_absent_graph_rows(session, repo_id, set(graph.nodes), edges)
+    # The health rows written later in this transaction walk these edges.
+    await refresh_planner_stats_mid_write(session, "graph_edges")
     # The store now holds exactly this build's graph, whatever it held before, so
     # it is parser-current and can be stamped.
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint

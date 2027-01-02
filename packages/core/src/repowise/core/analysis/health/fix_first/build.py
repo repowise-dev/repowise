@@ -45,7 +45,7 @@ Row shapes (field names are the SQL columns):
     ``dead_code_findings`` rows: ``kind``, ``file_path``, ``symbol_name``,
     ``start_line``, ``end_line``, ``confidence``, ``safe_to_delete``,
     ``status``. A unit an open row of :data:`DEAD_CONFIDENCE` or more (or one
-    safe to delete) covers is ``unreachable``: the fix is to delete it.
+    safe to delete) covers is ``unreachable``: whether it is used comes first.
 ``function_changes``
     ``git_function_blame`` ``mod_count`` by ``symbol_id`` (``path::name``):
     the commits that changed each function. ``None`` when the repository keeps
@@ -102,7 +102,7 @@ from ._parts import (  # noqa: F401  (moved helpers re-exported)
     hot_cut_offset,
     symbol_key,
 )
-from .finding_units import _finding_rank, _finding_unit
+from .finding_units import _finding_rank, _finding_unit, with_finding_tests
 from .model import FIX_EXCLUSIONS, FIX_IMPROVES, FixFirstQueue, FixTotals
 from .perf_units import _perf_step_text, _perf_unit  # noqa: F401
 from .plan_steps import _concrete, _extractions, _plan_body, _refactor_step  # noqa: F401
@@ -304,8 +304,9 @@ def build_fix_first(
     (``path::name``) to its first line, for a performance plan step that
     names a function but stored no line. ``validate(path, function, start, end)``
     is the validation profile (``basis``, ``via``, ``total``, ``tests``,
-    ``commands``) of a finding with no plan, read lazily for the items shown;
-    without it such an item's Verify stays unknown. ``dead_code`` rows make
+    ``commands``) of a finding with no plan, asked for the items shown;
+    without it such an item's Verify stays unknown until
+    :func:`~.finding_units.with_finding_tests`. ``dead_code`` rows make
     the units they cover ``unreachable``. ``judged`` is filled with every open
     refactoring opportunity's judgement, by id, for the index to store.
     ``function_changes`` orders units inside a band by how often their
@@ -320,7 +321,7 @@ def build_fix_first(
     gate = _Gate(files, keep_tests=scope == "all")
     units, planned_files = _refactor_units(refactoring, plans, gate, judged)
     units += _perf_units(performance, gate, symbol_lines)
-    units += _finding_units(split, planned_files, gate, validate)
+    units += _finding_units(split, planned_files, gate)
     ordered = measured_lead(order(units))
     if item_id is not None:
         shown = [(i, u) for i, u in enumerate(ordered) if u.id == item_id]
@@ -328,7 +329,7 @@ def build_fix_first(
         keep = ordered if limit is None else ordered[: max(limit, 0)]
         shown = list(enumerate(keep))
     by_improves = Counter(u.improves for u in units)
-    return FixFirstQueue(
+    queue = FixFirstQueue(
         items=tuple(u.write(rank) for rank, u in shown),
         totals=FixTotals(
             candidates=len(units) + gate.tally.total,
@@ -340,6 +341,7 @@ def build_fix_first(
         by_improves={k: by_improves.get(k, 0) for k in FIX_IMPROVES},
         basis=dict(basis) if basis is not None else _basis(metrics),
     )
+    return with_finding_tests(queue, validate) if validate else queue
 
 
 def measured_lead(ordered: list[_Unit]) -> list[_Unit]:
@@ -514,7 +516,6 @@ def _finding_units(
     split: dict[str, tuple[list[Any], list[Any]]],
     planned_files: set[str],
     gate: _Gate,
-    validate: Validate | None,
 ) -> list[_Unit]:
     """One unit per file whose code-shape findings no plan covers: its lead."""
     files = gate.files
@@ -537,7 +538,7 @@ def _finding_units(
             culprit = _culprit(shape, lead, verdicts)
             gate.exclude(verdicts[id(culprit)], path, field(culprit, "function_name"))
             continue
-        units.append(_finding_unit(eligible, files, files.first_step(eligible), validate))
+        units.append(_finding_unit(eligible, files, files.first_step(eligible)))
     return units
 
 

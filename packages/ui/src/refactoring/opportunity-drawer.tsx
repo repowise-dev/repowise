@@ -20,6 +20,7 @@ import { AGENT_PROMPT_LABEL } from "../health/ai-prompt-action";
 import { Sheet, SheetContent, SheetTitle } from "../ui/sheet";
 import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { CollapsibleSection } from "../shared/collapsible-section";
+import { usersUnknown, usersUnknownText } from "../files/dependents-text";
 import { disambiguateBasenames, formatNumber } from "../lib/format";
 import { FilePath } from "../shared/file-path";
 import { ValidationSummary } from "./validation-summary";
@@ -783,11 +784,14 @@ export function guardingTestCount(
  * steps edit, and the files that import the lead file when the store has it.
  */
 export function blastRadiusLine(
-  detail: Pick<RefactoringOpportunityDetailResolved, "affected_files_total" | "dependents">,
+  detail: Pick<RefactoringOpportunityDetailResolved, "affected_files_total" | "dependents" | "dependents_of">,
 ): string {
   const files = detail.affected_files_total;
   const touched = `Touches ${formatNumber(files)} file${files === 1 ? "" : "s"}`;
   if (detail.dependents == null) return `${touched}; dependents not recorded.`;
   const deps = detail.dependents;
+  const unit = detail.dependents_of;
+  if (unit && usersUnknown(deps, unit)) return `${touched}; ${usersUnknownText(unit)}.`;
+  if (unit) return `${touched}; its ${unit} is used by ${formatNumber(deps)} file${deps === 1 ? "" : "s"}.`;
   return `${touched}; ${formatNumber(deps)} file${deps === 1 ? " uses" : "s use"} it.`;
 }

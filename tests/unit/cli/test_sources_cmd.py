@@ -15,6 +15,7 @@ from repowise.cli.commands import sources_cmd
 from repowise.cli.main import cli
 from repowise.core.analysis.actions.rules import setup as setup_rules
 from repowise.core.analysis.actions.setup import SetupFacts
+from repowise.core.paste import paste_word
 from repowise.core.source_sync import LEDGER_KEY, ledger_entry, plan_sources, unsynced_sources
 from tests.unit.cli.test_evidence_cmd import _indexed_copy, _stored
 from tests.unit.settings import plugin_double
@@ -64,9 +65,9 @@ def test_a_source_missing_a_setting_says_the_command_that_sets_it(installed, roo
     assert code == 0
     (r,) = out["sources"]
     assert (r["source"], r["seam"], r["state"]) == ("synctest", "evidence-source", "not_configured")
-    assert r["next_command"] == "repowise config set plugins.synctest.db '<value>'"
+    assert r["next_command"] == f"repowise config set plugins.synctest.db {paste_word('<value>')}"
     assert [m["fix"] for m in r["missing"]] == [
-        "repowise config set plugins.synctest.db '<value>'",
+        f"repowise config set plugins.synctest.db {paste_word('<value>')}",
         "repowise config set-secret REPOWISE_PLUGIN_SYNCTEST_TOKEN",
     ]
     assert installed.requests == []

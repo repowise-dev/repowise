@@ -11,6 +11,7 @@ from click.testing import CliRunner
 
 from repowise.cli.commands import evidence_cmd
 from repowise.cli.commands.coverage_cmd import coverage_group
+from repowise.core.paste import paste_word
 from repowise.core.persistence import create_session_factory, get_session
 from repowise.core.persistence.database import create_engine, init_db
 from repowise.core.persistence.models import Repository
@@ -391,7 +392,7 @@ def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(
     words = " ".join(text.split())
     assert "Production errors: Sentry is declared in pyproject.toml." in words
     assert "repowise plugins add sentry" in words
-    assert "repowise config set plugins.sentry.org '<value>'" in words
+    assert f"repowise config set plugins.sentry.org {paste_word('<value>')}" in words
     # Only the settings the plugin requires are steps; an optional one is never asked before install.
     assert "repowise config set plugins.sentry.runtime_root" not in words
     assert "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" in words

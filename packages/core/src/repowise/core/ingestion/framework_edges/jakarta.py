@@ -51,14 +51,14 @@ _JAKARTA_STEREOTYPE_ANNOT = (
 # Field / constructor / setter injection annotations.
 _JAKARTA_INJECT_FIELD_RE = re.compile(
     r"@(?:Inject|Resource|EJB|PersistenceContext|PersistenceUnit)"
-    r"\b[^\n]*\n\s*(?:private|protected|public|final|\s)*\s*"
-    r"([A-Z][\w.]*)\s*(?:<[^>]+>)?\s+\w+\s*[;=]"
+    r"\b[^\n]*\n\s*(?:(?:private|protected|public|final)\s*)*"
+    r"([A-Z][\w.]*)(?:\s*<[^>]+>)?\s+\w+\s*[;=]"
 )
 
 # JPA association annotations declared on a typed field.
 _JPA_ASSOC_FIELD_RE = re.compile(
     r"@(?:OneToOne|OneToMany|ManyToOne|ManyToMany)"
-    r"\b[^\n]*\n\s*(?:private|protected|public|final|\s)*\s*"
+    r"\b[^\n]*\n\s*(?:(?:private|protected|public|final)\s*)*"
     r"(?:[A-Z][\w.]*\s*<\s*([A-Z][\w.]*)\s*>|([A-Z][\w.]*))"
 )
 

@@ -381,7 +381,7 @@ def read_servers(path: Path, *keys: str) -> dict:
         if path.suffix == ".toml":
             data: object = tomllib.loads(text)
         elif path.suffix in (".yaml", ".yml"):
-            data = load_mapping(text)
+            data = load_mapping(text, path)
         else:
             data = json.loads(text)
     except (OSError, ValueError):

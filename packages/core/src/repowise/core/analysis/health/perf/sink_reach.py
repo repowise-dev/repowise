@@ -27,9 +27,11 @@ one.
 from __future__ import annotations
 
 from collections.abc import Callable, Container, Iterable, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from .callgraph import CallGraphIndex
+from .loop_facts import LoopFacts
 from .reachability import path_to_sink, reachable_to_sink
 
 if TYPE_CHECKING:
@@ -181,6 +183,9 @@ def _hits_for_function(
             if not chain:
                 continue
             seen.add(target_name)
+            facts = loop_facts.get(call_line)
+            if carry_loop and (target_name, call_line) in fact.other_receiver_calls:
+                facts = replace(facts or LoopFacts(), not_batchable="other_receiver")
             hits.append(
                 PerfHit(
                     kind=kind,
@@ -189,7 +194,7 @@ def _hits_for_function(
                     detail=sink_kind.get(info.sink, ""),
                     path=(a_sid, *chain),
                     resolution_basis=basis,
-                    loop=loop_facts.get(call_line),
+                    loop=facts,
                     loop_line=loop_lines.get(call_line, 0),
                     **extra,
                 )

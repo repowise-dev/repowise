@@ -79,7 +79,7 @@ def _other_binding_re(receiver: str) -> re.Pattern[str]:
         rf"(?<![\w$.]){r}\s*=>"
         rf"|\bfor(?:\s+await)?\s*\(\s*(?:(?:const|let|var)\s+)?(?:{r}|{obj_target}|{arr_target})\s+(?:of|in)\b"
         rf"|{obj_target}\s*=(?![=>])"
-        rf"|(?:(?:\b(?:const|let|var)\s+)|(?:^|[;\n{{(])\s*){arr_target}\s*=(?![=>])",
+        rf"|(?:(?:\b(?:const|let|var)\s+)|(?:^[^\S\n]*|[;{{(]\s*)){arr_target}\s*=(?![=>])",
         re.MULTILINE,
     )
 

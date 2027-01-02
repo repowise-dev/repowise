@@ -25,7 +25,7 @@ reads one row instead of building.
 from __future__ import annotations
 
 from collections import OrderedDict, namedtuple
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import asdict, replace
 from typing import Any
 
@@ -46,6 +46,7 @@ from repowise.core.analysis.health.fix_first.build import (
     judge_findings,
     symbol_key,
 )
+from repowise.core.analysis.health.fix_first.finding_units import with_finding_tests
 from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.health.queue.counts import NOT_IN_QUEUE, Judgement
 from repowise.core.analysis.health.queue.eligibility import DEFAULT_QUEUE_STATES, MIN_WORTH
@@ -584,16 +585,17 @@ def _span_suggestion(path: str, function: Any, start: Any, end: Any) -> PlanSugg
 
 
 async def _finding_validator(
-    session: AsyncSession, repo_id: str, findings: list[Any]
+    session: AsyncSession, repo_id: str, findings: list[Any], listed: Collection[str]
 ) -> Callable[[str, Any, Any, Any], dict[str, Any] | None]:
     """Tests for a finding with no plan, by the rule a plan's tests follow.
 
     Measured coverage of the finding's lines first, then the tests that reach
     the file through the call and import graphs, then a matching test name.
-    One batched read covers every candidate finding; the builder asks only for
-    the items it writes. Ceiling: tests are not ordered by symbol-level reach
-    (the plan path reads that evidence per symbol); upgrade path is passing
-    ``evidence`` to ``build_validation_plan``.
+    One batched read covers the *findings* of the *listed* files, those the
+    queue shows a finding item for; most candidate files show none.
+    Ceiling: tests are not ordered by symbol-level reach (the plan path reads
+    that evidence per symbol); upgrade path is passing ``evidence`` to
+    ``build_validation_plan``.
     """
     spans = {
         (f.file_path, f.line_start, f.line_end): f
@@ -602,7 +604,9 @@ async def _finding_validator(
     }
     if not spans:
         return lambda *_: None
-    suggestions = [_span_suggestion(p, f.function_name, s, e) for (p, s, e), f in spans.items()]
+    suggestions = [
+        _span_suggestion(p, f.function_name, s, e) for (p, s, e), f in spans.items() if p in listed
+    ]
     # Built once per store write, so the checkout's package.json reads are too.
     inputs = await validation_inputs(
         session,
@@ -1049,7 +1053,7 @@ async def _build(
     paths = full | planned | {r.file_path for r in history_only}
     shown = _shown(findings)
     changes, skipped = await _function_changes(session, repository_id, shown, refactoring)
-    return build_fix_first(
+    queue = build_fix_first(
         metrics=await _metrics(session, repository_id, paths),
         findings=[*findings, *(r for r in history_only if r.file_path not in full | planned)],
         refactoring=refactoring,
@@ -1062,11 +1066,15 @@ async def _build(
         basis=await _basis(session, repository_id),
         hot_cuts=await _hot_cuts(session, repository_id),
         symbol_lines=await _symbol_lines(session, repository_id, performance),
-        validate=await _finding_validator(session, repository_id, shown) if verify else None,
         judged=judged,
         function_changes=changes,
         blame_skipped=skipped,
     )
+    listed = {i.target.file_path for i in queue.items if i.kind == "finding"}
+    if not (verify and listed):
+        return queue
+    validate = await _finding_validator(session, repository_id, shown, listed)
+    return with_finding_tests(queue, validate)
 
 
 __all__ = [

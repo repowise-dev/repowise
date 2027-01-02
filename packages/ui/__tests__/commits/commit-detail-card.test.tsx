@@ -67,6 +67,13 @@ const health: CommitHealth = {
 };
 
 describe("commit detail card", () => {
+  it("writes 1st and 22nd, not 1th and 22th", () => {
+    const { rerender } = render(<CommitDetailCard commit={{ ...commit, risk_percentile: 1 }} />);
+    expect(screen.getAllByText(/\b1st percentile/).length).toBeGreaterThan(0);
+    rerender(<CommitDetailCard commit={{ ...commit, risk_percentile: 22 }} />);
+    expect(screen.getAllByText(/22nd percentile/).length).toBeGreaterThan(0);
+  });
+
   it("keeps the repo-relative percentile as context, not a raw score", () => {
     render(<CommitDetailCard commit={commit} />);
 

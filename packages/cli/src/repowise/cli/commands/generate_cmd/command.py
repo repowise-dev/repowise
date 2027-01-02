@@ -625,6 +625,8 @@ def _record_page_failure_kind(pages: list[Any]) -> None:
         if STUB_FALLBACK_ERROR not in meta:
             continue
         kind = (meta.get(STUB_FALLBACK_HINT) or {}).get("kind")
+        # Reported as before the two were told apart.
+        kind = "rate_limit" if kind == "account" else kind
         kinds[kind if kind in _PAGE_FAILURE_KINDS else "other"] += 1
     if kinds:
         telemetry.add_command_outcome(page_failure_kind=kinds.most_common(1)[0][0])

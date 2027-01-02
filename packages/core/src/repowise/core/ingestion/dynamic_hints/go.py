@@ -22,8 +22,8 @@ _PLUGIN_OPEN_RE = re.compile(r"plugin\.Open\s*\(\s*[\"']([^\"']+)[\"']")
 # plugin.Lookup("Foo")
 _PLUGIN_LOOKUP_RE = re.compile(r"\.Lookup\s*\(\s*[\"']([A-Za-z_]\w*)[\"']")
 
-_TYPE_DECL_RE = re.compile(r"^\s*type\s+([A-Z]\w*)\s+", re.MULTILINE)
-_FUNC_DECL_RE = re.compile(r"^\s*func\s+(?:\(\s*\w+\s+\*?\w+\s*\)\s*)?([A-Z]\w*)", re.MULTILINE)
+_TYPE_DECL_RE = re.compile(r"^[^\S\n]*type\s+([A-Z]\w*)\s+", re.MULTILINE)
+_FUNC_DECL_RE = re.compile(r"^[^\S\n]*func\s+(?:\(\s*\w+\s+\*?\w+\s*\)\s*)?([A-Z]\w*)", re.MULTILINE)
 
 
 class GoDynamicHints(DynamicHintExtractor):

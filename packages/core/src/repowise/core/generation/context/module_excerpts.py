@@ -11,13 +11,15 @@ body keeps its line while the budget lasts.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
+from functools import cache
 from typing import Any, NamedTuple
 
 from repowise.core.analysis.health.duplication import DuplicationLimits, looks_minified
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
-from .evidence import EvidenceSelection, select_symbol_evidence
+from .evidence import EvidenceSelection, select_symbol_evidence, serving_symbols
 from .token_budget import estimate_tokens, items_within_budget
 
 _PER_FILE = 3
@@ -25,13 +27,6 @@ _MAX_LINES = 60
 # Names listed for one file, and tokens for all files, of the symbols shown neither way.
 _MAX_UNSHOWN_NAMES = 12
 _UNSHOWN_TOKENS = 500
-
-
-def _symbol(parsed: Mapping[str, Any], path: str, symbol_id: str) -> Any | None:
-    pf = parsed.get(path)
-    # An overload's implementation shares its declarations' id; serve the implementation.
-    hits = [s for s in (pf.symbols if pf else ()) if s.id == symbol_id]
-    return min(hits, key=lambda s: s.is_declaration, default=None)
 
 
 def excerpt_candidates(
@@ -48,21 +43,26 @@ def excerpt_candidates(
     """
     out: list[Any] = []
     seen: set[str] = set()
+
+    @cache
+    def symbols_of(path: str) -> dict[str, Any]:
+        return serving_symbols(parsed.get(path))
+
     for e in public_api:
-        sym = _symbol(parsed, e["file"], e["id"]) if e.get("id") else None
+        sym = symbols_of(e["file"]).get(e["id"]) if e.get("id") else None
         if sym is not None and sym.id not in seen:
             out.append(sym)
             seen.add(sym.id)
+    listed = Counter(file_of_symbol(s.id) for s in out)
     for path in ranked_paths:
-        room = per_file - sum(1 for s in out if file_of_symbol(s.id) == path)
         for s in _by_weight(_worth_excerpting(parsed.get(path)), weight):
-            if room <= 0:
+            if listed[path] >= per_file:
                 break
             if s.id in seen:
                 continue
-            out.append(_symbol(parsed, path, s.id))
+            out.append(symbols_of(path)[s.id])
             seen.add(s.id)
-            room -= 1
+            listed[path] += 1
     return out
 
 
@@ -92,16 +92,26 @@ class ModuleExcerpts(NamedTuple):
     unshown_omitted: int
 
 
-def _is_packed(symbol: Any, source: bytes | None, limits: DuplicationLimits) -> bool:
-    """Whether a symbol's body is minified code: thousands of characters nobody reads.
+def _packed(path: str, symbols: list[Any], source_map: Mapping[str, bytes]) -> set[str]:
+    """The ids of *symbols* of one file whose body is minified code: thousands of
+    characters nobody reads.
 
     Both the file and the body have to look it, so a hand-written file with one
     long line keeps its code.
     """
+    limits = DuplicationLimits()
+    source = source_map.get(path)
     if not source or not looks_minified(source.rstrip(), limits):
-        return False
-    end = min(symbol.end_line, symbol.start_line + _MAX_LINES - 1)
-    return looks_minified(b"\n".join(source.split(b"\n")[symbol.start_line - 1 : end]), limits)
+        return set()
+    lines = source.split(b"\n")
+    return {
+        s.id
+        for s in symbols
+        if looks_minified(
+            b"\n".join(lines[s.start_line - 1 : min(s.end_line, s.start_line + _MAX_LINES - 1)]),
+            limits,
+        )
+    }
 
 
 def _cut_members(pf: Any, selection: EvidenceSelection) -> list[Any]:
@@ -171,8 +181,7 @@ def module_excerpts(
     by_file: dict[str, list[Any]] = {}
     for s in candidates:
         by_file.setdefault(file_of_symbol(s.id), []).append(s)
-    limits = DuplicationLimits()
-    packed = {s.id for s in candidates if _is_packed(s, source_map.get(file_of_symbol(s.id)), limits)}
+    packed = {i for path, syms in by_file.items() for i in _packed(path, syms, source_map)}
     readable = {p: [s for s in syms if s.id not in packed] for p, syms in by_file.items()}
     lines = {
         path: _declared_line(path, syms) if syms else f"`{path}`: minified, code not shown"

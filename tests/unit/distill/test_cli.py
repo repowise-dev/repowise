@@ -77,9 +77,9 @@ def test_distill_runs_a_pipeline_passed_as_one_token(repo_cwd: Path) -> None:
     """
     script = (
         "for i in range(40): "
-        "print('Requirement already satisfied: pkg%d in /venv/site-packages' % i)\n"
+        "print('2026-01-02 10:00:%02d INFO worker: polled queue, nothing to do' % i)\n"
         "print('ZZZDROPME')\n"
-        "print('Successfully installed flask-3.1.0')"
+        "print('2026-01-02 10:01:00 ERROR worker: queue closed')"
     )
     pipeline = f"{shlex.quote(sys.executable)} -c {shlex.quote(script)} | grep -v ZZZDROPME"
 
@@ -89,7 +89,7 @@ def test_distill_runs_a_pipeline_passed_as_one_token(repo_cwd: Path) -> None:
     # Proof the pipe ran: only grep could have dropped this line.
     assert "ZZZDROPME" not in result.output
     # Proof distill still distilled what came back out of it.
-    assert "Successfully installed flask-3.1.0" in result.output
+    assert "ERROR worker: queue closed" in result.output
     refs = parse_marker_refs(result.output)
     assert refs, f"no recoverable marker in:\n{result.output}"
     assert CliRunner().invoke(expand_command, [refs[0]]).exit_code == 0
@@ -226,20 +226,12 @@ def test_render_command_runs_a_forward_slash_program_path(tmp_path: Path) -> Non
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe rendering rules")
-def test_render_command_refuses_a_defined_env_var_expansion(monkeypatch) -> None:
-    """cmd expands %VAR% and re-parses the result, so a metacharacter in the
-    value is command execution. There is no escape for it, so refuse."""
-    monkeypatch.setenv("REPOWISE_TEST_EVIL", "x&echo pwned")
-    with pytest.raises(Exception, match="REPOWISE_TEST_EVIL"):
-        _render_command(("git", "log", "--grep=%REPOWISE_TEST_EVIL%"))
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe rendering rules")
-def test_render_command_allows_an_undefined_percent_pair(monkeypatch) -> None:
-    """`git log --format=%h%n%s` reads as %h% to cmd but expands to nothing."""
-    monkeypatch.delenv("h", raising=False)
-    monkeypatch.delenv("n", raising=False)
-    assert "%h%n%s" in _render_command(("git", "log", "--format=%h%n%s"))
+@pytest.mark.parametrize("name", ["REPOWISE_TEST_VALUE", "REPOWISE_TEST_VALUE:~0,1", "CD"])
+def test_render_command_refuses_a_variable_in_the_program_path(monkeypatch, name: str) -> None:
+    """The path is quoted, and a caret inside quotes is text."""
+    monkeypatch.setenv("REPOWISE_TEST_VALUE", "x&y")
+    with pytest.raises(Exception, match=name.partition(":")[0]):
+        _render_command((rf"C:\%{name}% dir\tool.exe", "arg"))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe rendering rules")

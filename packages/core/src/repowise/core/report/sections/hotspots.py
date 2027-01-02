@@ -60,7 +60,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             "hotspots:components",
             outcomes={
                 "with hotspots": len(hot),
-                "no git history": len(unresolved),
+                "no source files with history": len(unresolved),
                 "no hotspots": len(quiet),
             },
             quiet=quiet,

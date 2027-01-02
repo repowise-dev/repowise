@@ -868,7 +868,7 @@ _EXTRA_PRUNED_DIRS = fs_walk.PRUNED_DIRS_DERIVED | frozenset(
 #: Reading only Python here would score every TypeScript-first repository zero
 #: and reject its entire vocabulary.
 _SOURCE_PROSE = {
-    ".py": re.compile(r'(?:^|\n)\s*(?:[rubfRUBF]{0,2})"""(.*?)"""', re.S),
+    ".py": re.compile(r'(?m:^)[^\S\n]*(?:[rubfRUBF]{0,2})"""(.*?)"""', re.S),
     ".js": re.compile(r"/\*\*(.*?)\*/", re.S),
 }
 for _ext in (".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"):
@@ -878,7 +878,7 @@ _MAX_SOURCE_FILES = 6_000
 _MAX_SOURCE_BYTES = 60_000
 _MAX_PROSE_BLOCKS = 8
 #: Leading ``*`` on every line of a JSDoc block is layout, not text.
-_JSDOC_GUTTER = re.compile(r"^\s*\*[ \t]?", re.M)
+_JSDOC_GUTTER = re.compile(r"^[^\S\n]*\*[ \t]?", re.M)
 
 
 def _scan_tree(repo_root: Path) -> tuple[list[tuple[str, str]], frozenset[str]]:
@@ -917,10 +917,10 @@ def _scan_tree(repo_root: Path) -> tuple[list[tuple[str, str]], frozenset[str]]:
         # filtered later so a large stash costs no walk: the capability table
         # was citing ``local-stash/`` harnesses as where a capability is
         # written, and those files are absent from every other surface.
+        folder = repo_relative(dirpath, repo_root)
+        base = "" if folder in (None, ".") else f"{folder}/"
         dirnames[:] = [
-            d
-            for d in dirnames
-            if not d.startswith(".") and not is_excluded(_rel(dirpath / d, repo_root) + "/", spec)
+            d for d in dirnames if not d.startswith(".") and not is_excluded(f"{base}{d}/", spec)
         ]
         for name in dirnames:
             dir_names.add(_singular(name.lower()))
@@ -942,7 +942,7 @@ def _scan_tree(repo_root: Path) -> tuple[list[tuple[str, str]], frozenset[str]]:
                 truncated = True
                 break
             path = dirpath / name
-            rel = _rel(path, repo_root)
+            rel = base + name
             if is_excluded(rel, spec) or link_leaves(path, repo_root):
                 continue
             try:
@@ -978,6 +978,14 @@ def phrase_pattern(term: str) -> re.Pattern[str]:
     """
     words = [re.escape(w) for w in term_words(term)]
     return re.compile(r"\b" + r"[\s_\-]+".join(words) + r"\b", re.I)
+
+
+def _fold_case(text: str) -> str:
+    """*text* with every two letters ``re.I`` takes as one made equal.
+
+    ``casefold`` does that for all but the dotted and dotless Turkish i.
+    """
+    return text.replace("İ", "i").replace("ı", "i").casefold()
 
 
 def _definition_from_prose(prose: str, pattern: re.Pattern[str]) -> str | None:
@@ -1098,22 +1106,22 @@ def extract_house_terms(
         return []
 
     patterns = {c.term.lower(): phrase_pattern(c.term) for c in candidates}
-    # Every match of a term's pattern contains that term's first word, so a
-    # substring test on the lowercased prose rejects most (file, term) pairs
+    # Every match of a term's pattern contains every word of that term, so a
+    # substring test on the case-folded prose rejects most (file, term) pairs
     # before the regex engine is started. It is a necessary condition and
     # nothing else, so the terms that survive are exactly the ones that
     # survived before — this is the same scan, done on a fraction of the
     # pairs. It is worth the two lines: the corpus is every source file in the
     # repository and the pattern set is up to two hundred, so the product is
     # where the whole cost of mining sits.
-    first_words = {c.term.lower(): term_words(c.term)[0].lower() for c in candidates}
+    words = {c.term.lower(): [_fold_case(w) for w in term_words(c.term)] for c in candidates}
     code_files: dict[str, list[str]] = {c.term.lower(): [] for c in candidates}
     code_definitions: dict[str, tuple[str, str]] = {}
     prose_corpus, dir_names = _scan_tree(repo_root)
     for rel, prose in prose_corpus:
-        folded = prose.lower()
+        folded = _fold_case(prose)
         for key, pattern in patterns.items():
-            if first_words[key] not in folded:
+            if not all(word in folded for word in words[key]):
                 continue
             if not pattern.search(prose):
                 continue

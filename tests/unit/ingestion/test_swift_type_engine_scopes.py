@@ -4,13 +4,13 @@ what other languages hand to it."""
 from __future__ import annotations
 
 import re
-import time
 from pathlib import Path
 
 import pytest
 
 from repowise.core.ingestion.lang_helpers.source_prep import prepare_swift_source
 from repowise.core.ingestion.type_engine.values import Hit
+from tests.unit._timing import assert_linear_growth
 from tests.unit.ingestion.test_swift_type_engine import _ask, _parsed, _resolver
 
 _API = "@interface Api : NSObject\n- (void)fetch:(int)x then:(int)y;\n- (void)go;\n@end\n"
@@ -427,10 +427,9 @@ def test_many_extensions_of_one_type_are_not_walked_for_every_name(
 
 
 def test_an_open_comment_is_read_once() -> None:
-    source = b"// @Sendable\n" + b"/* a " * 40_000
-    start = time.perf_counter()
-    assert prepare_swift_source(source) == source
-    assert time.perf_counter() - start < 2
+    small, large = (b"// @Sendable\n" + b"/* a " * count for count in (10_000, 40_000))
+    assert prepare_swift_source(large) == large
+    assert_linear_growth(prepare_swift_source, small, large)
 
 
 def test_a_shown_result_keeps_the_words_the_grammar_does_not_know(tmp_path: Path) -> None:

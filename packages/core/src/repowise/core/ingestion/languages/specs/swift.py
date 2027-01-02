@@ -6,6 +6,7 @@ SPEC = LanguageSpec(
     tag="swift",
     display_name="Swift",
     file_loops_ordinary=True,
+    import_unit="module",
     # Live-validated on Alamofire @ 7595cbc: intra-module type edges,
     # SPM target mapping, @main entry detection — 0% orphans, 0.70 resolution.
     import_support="full",

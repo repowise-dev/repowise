@@ -37,7 +37,7 @@ from .type_names import bare_type_name, strip_type_arguments
 # The C++ kinds a function-style cast can construct; an enum cast calls nothing.
 _CONSTRUCTIBLE_KINDS = frozenset({"class", "struct"})
 _USING_ALIAS = re.compile(r"\busing\s+(?P<name>\w+)\s*(?:\[\[[^\]]*\]\]\s*)?=\s*(?P<target>[^;]+);")
-_TYPEDEF = re.compile(r"\btypedef\s+(?P<target>[^;]+?)\s*\b(?P<name>\w+)\s*;")
+_TYPEDEF = re.compile(r"\btypedef\s++(?P<target>[^;]+?)\s*\b(?P<name>\w+)\s*;")
 # ``typedef struct {..} Name;`` declares the class it names.
 _TYPEDEF_CLASS_BODY = re.compile(
     r"\s*typedef\s+(?:struct|class|union)\b[^;{]*\{.*\}\s*(?P<name>\w+)\s*;", re.S

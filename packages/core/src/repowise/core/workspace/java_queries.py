@@ -120,7 +120,7 @@ _JPA_IMPORTS = ("jakarta.persistence.", "javax.persistence.", "org.hibernate.",
 _VALIDATOR = "org.hibernate.validator."
 #: A ``Jdbc*`` class from these packages sends only the text it is given.
 _OWN_JDBC = ("org.springframework.jdbc.", "org.springframework.boot.")
-_IMPORT_RE = re.compile(r"(?m)^\s*import\s+(?:static\s+)?([\w.]+?)(\.\*)?\s*;")
+_IMPORT_RE = re.compile(r"(?m)^[^\S\n]*import\s+(?:static\s+)?([\w.]+?)(\.\*)?\s*;")
 _OPENS_ALL_TEXT_RE = re.compile(
     r"\bSimpleJdbcCall\b|@Subselect\b|\bjdbcAuthentication\s*\(|naming_strategy|\b(?:Physical|Implicit)NamingStrategy"
 )
@@ -144,7 +144,7 @@ _MAPPING_FILE_RE = re.compile(r"<mapping-file>|<mapping\s+(?:resource|file|jar)\
 _HISTORY_TABLE_RE = re.compile(
     r"(?im)flyway[.\w-]*?\.table\b|flyway[.\w-]*?[-_]table\s*[:=]"
     r"|(?:database-?)?change-?log-?(?:lock-?)?table(?:-?name)?\s*[:=]"
-    r"|(?s:^\s*(?:flyway|liquibase):.*?^\s+(?:table|database-change-log-table)\s*:)"
+    r"|(?s:^[^\S\n]*(?:flyway|liquibase):.*?^(?:[^\S\n]+|[^\S\n]*\n)(?:table|database-change-log-table)\s*:)"
 )
 #: Naming strategies whose table names :func:`_variants` covers.
 _KNOWN_NAMING = (
@@ -166,7 +166,7 @@ _HIBERNATE_TABLES = frozenset({"hibernate_sequence", "hibernate_sequences"})
 _SPEL_RE = re.compile(r"[:?]?#\{[^}]*\}")
 _UNICODE_RE = re.compile(r"\\u+([0-9a-fA-F]{4})")
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
-_PACKAGE_RE = re.compile(r"(?m)^\s*package\s+([\w.]+)\s*;")
+_PACKAGE_RE = re.compile(r"(?m)^[^\S\n]*package\s+([\w.]+)\s*;")
 _CLASS_RE = re.compile(r"\bclass\s+([A-Za-z_]\w*)")
 #: A class that declares no such field and extends nothing.
 _MISSING = object()

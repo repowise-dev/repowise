@@ -239,3 +239,118 @@ def test_method_call_named_require_is_still_a_symbol(parser: ASTParser) -> None:
     """``loader.require(...)`` is an ordinary method call, not CommonJS."""
     result = _parse(parser, "const cfg = loader.require('./thing');\n")
     assert "cfg" in {s.name for s in result.symbols}
+
+
+@pytest.mark.parametrize("language", ["javascript", "typescript"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "require('./svc')(app);\n",
+        "var out = require('./svc')(app);\n",
+        "app.use(require('./svc')());\n",
+        "require('./svc').init();\n",
+        "var out = require('./svc').make(1);\n",
+        "(require('./svc')).init();\n",
+        "app.use(require('./svc'));\n",
+        "module.exports = { svc: require('./svc') };\n",
+        "Object.assign(app, { svc: require('./svc') });\n",
+        "Object.assign(app, require(name), { svc: require('./svc') });\n",
+        "require('./svc');\n",
+        "function load() { return require('./svc'); }\n",
+    ],
+)
+def test_a_require_inside_an_expression_is_one_import(
+    parser: ASTParser, source: str, language: str
+) -> None:
+    found = _parse(parser, source, language).imports
+    assert [(i.module_path, i.imported_names, i.bindings, i.is_reexport) for i in found] == [
+        ("./svc", [], [], False)
+    ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const svc = require('./svc');\n",
+        "var pick = require('./svc').pick;\n",
+        "module.exports = require('./svc');\n",
+        "Object.assign(module.exports, require('./svc'));\n",
+        "Object.assign({}, { a: 1, svc: require('./svc').b }, require('./svc'));\n",
+        "Object.assign({}, { a: 1, f() { return require('./svc'); } }, require('./svc'));\n",
+    ],
+)
+def test_a_require_with_its_own_statement_is_not_read_twice(
+    parser: ASTParser, source: str
+) -> None:
+    expected = 2 if "{ a: 1" in source else 1
+    assert len(_parse(parser, source).imports) == expected
+
+
+def test_a_covered_require_does_not_hide_a_later_one(parser: ASTParser) -> None:
+    source = "function a() { const svc = require('./svc'); }\nrequire('./svc')(app);\n"
+    # Loaded on the first call by one and with the file by the other.
+    assert sorted(i.deferred for i in _parse(parser, source).imports) == [False, True]
+
+
+@pytest.mark.parametrize("language", ["javascript", "typescript"])
+@pytest.mark.parametrize(
+    ("parameter", "expected"),
+    [("require", ["./svc"]), ("require = custom", []), ("load = require", ["./svc"])],
+)
+def test_a_require_parameter_is_nodes_unless_it_has_a_default(
+    parser: ASTParser, parameter: str, expected: list[str], language: str
+) -> None:
+    source = f"function build({parameter}) {{ require('./svc').run(); }}\n"
+    assert [i.module_path for i in _parse(parser, source, language).imports] == expected
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "const require = createRequire(import.meta.url);\n",
+        "const require = createRequire(__filename);\n",
+        "const require: NodeRequire = module.createRequire(import.meta.url);\n",
+        "declare const require: any;\n",
+        "const $require = custom;\n",
+        "declare function require(name: string): any;\n",
+        "// Before: const require = customLoader;\n",
+        "const note = 'function require() {}';\n",
+        "import { require as custom } from 'loader';\n",
+        "const { load = require } = {};\n",
+    ],
+)
+def test_a_require_made_by_node_is_a_require(parser: ASTParser, declared: str) -> None:
+    source = f"{declared}require('./svc')(app);\n"
+    found = [i.module_path for i in _parse(parser, source, "typescript").imports]
+    assert [path for path in found if path != "loader"] == ["./svc"]
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "export const require: (key: string) => unknown = (k) => all[k];\n",
+        "const all = {}, require = (k) => all[k];\n",
+        "import { require } from 'loader';\n",
+        "import { load as require } from 'loader';\n",
+        "const { require } = custom;\n",
+        "const { load: require } = custom;\n",
+        "function require(k) { return all[k]; }\n",
+        "const require = createRequire(new URL('../app/package.json', import.meta.url));\n",
+    ],
+)
+def test_a_require_of_the_file_itself_loads_nothing(parser: ASTParser, declared: str) -> None:
+    source = f"{declared}require('./svc');\n"
+    assert "./svc" not in [i.module_path for i in _parse(parser, source, "typescript").imports]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "loader.require('./svc')(app);\n",
+        "require(name)(app);\n",
+        "export const require = (key) => registry[key];\nrequire('./svc');\n",
+        "function require(key) { return registry[key]; }\nrequire('./svc')(app);\n",
+    ],
+)
+def test_only_a_plain_require_of_a_literal_is_an_import(parser: ASTParser, source: str) -> None:
+    assert _parse(parser, source).imports == []

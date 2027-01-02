@@ -16,7 +16,7 @@ import hashlib
 import os
 import sqlite3
 import warnings
-from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -191,6 +191,7 @@ __all__ = [
     "is_read_only",
     "read_only_url",
     "refresh_planner_stats",
+    "refresh_planner_stats_mid_write",
     "resolve_db_url",
     "schema_behind",
 ]
@@ -1094,8 +1095,11 @@ async def _write_stamp(conn: Any, stamp: int) -> None:
 _STATS_DRIFT = 2
 
 
-def _planner_stats_stale(conn: Any) -> bool:
-    """Whether a table with rows has no statistics, or its count left the band."""
+def _planner_stats_stale(conn: Any, tables: Collection[str] | None = None) -> bool:
+    """Whether a table with rows has no statistics, or its count left the band.
+
+    *tables* limits the question to those; every table otherwise.
+    """
     # ANALYZE skips virtual tables (the full-text index), so they never count.
     names = [
         r[0]
@@ -1112,7 +1116,7 @@ def _planner_stats_stale(conn: Any) -> bool:
         ).all()
     )
     for name in names:
-        if name.startswith("sqlite_"):
+        if name.startswith("sqlite_") or (tables is not None and name not in tables):
             continue
         # One statement per table on purpose: SQLite answers a bare COUNT(*)
         # from the b-tree, but scans the rows when the count sits inside a
@@ -1133,10 +1137,15 @@ def _quote_identifier(name: str) -> str:
     return f'"{escaped}"'
 
 
-async def _refresh_sqlite_planner_stats(engine: AsyncEngine) -> None:
+async def _refresh_sqlite_planner_stats(
+    engine: AsyncEngine, tables: Sequence[str] | None
+) -> None:
     try:
         async with engine.begin() as conn:
-            if await conn.run_sync(_planner_stats_stale):
+            if tables is not None:
+                for name in filter(None, tables):
+                    await conn.execute(text(f"ANALYZE {_quote_identifier(name)}"))
+            elif await conn.run_sync(_planner_stats_stale):
                 await conn.execute(text("ANALYZE"))
     except DBAPIError as exc:  # a locked or read-only store
         log.warning("sqlite.analyze_failed", error=str(exc))
@@ -1200,7 +1209,8 @@ async def refresh_planner_stats(
     ``repository_id``, which a sample (``analysis_limit``, and ``PRAGMA optimize``
     since SQLite 3.46) reads as selective, so the planner keeps the wrong index.
     It runs only when the statistics are missing or a table's size has drifted,
-    since a full pass reads the whole store.
+    since a full pass reads the whole store. Named tables are analyzed without
+    that check, for a store that was filled by copying them.
 
     For PostgreSQL: autovacuum keeps statistics over time, but across a bulk load
     (e.g. init or update) autovacuum has not yet analyzed the newly inserted rows,
@@ -1214,9 +1224,25 @@ async def refresh_planner_stats(
     plan, so it never fails the write.
     """
     if engine.dialect.name == "sqlite":
-        await _refresh_sqlite_planner_stats(engine)
+        await _refresh_sqlite_planner_stats(engine, tables)
     elif engine.dialect.name == "postgresql":
         await _refresh_postgres_planner_stats(engine, tables)
+
+
+async def refresh_planner_stats_mid_write(session: AsyncSession, table: str) -> None:
+    """Statistics for a *table* this transaction just filled, before it reads it.
+
+    The rest of a first write otherwise plans without any, and
+    :func:`refresh_planner_stats` can only run once it has committed. SQLite
+    only: PostgreSQL keeps the lock of an ``ANALYZE`` until the commit, so the
+    write of a second repository would wait for this one. A failure is raised:
+    this connection holds the write lock, so it means a broken or full store.
+    """
+    if session.get_bind().dialect.name != "sqlite":
+        return
+    conn = await session.connection()
+    if await conn.run_sync(_planner_stats_stale, {table}):
+        await conn.execute(text(f"ANALYZE {_quote_identifier(table)}"))
 
 
 async def schema_behind(engine: AsyncEngine) -> bool:

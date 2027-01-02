@@ -155,6 +155,44 @@ def test_add_is_idempotent_and_says_so(repo: Path) -> None:
     assert actions == {"unchanged"}
 
 
+def test_add_kiro_in_both_scopes_prints_the_shared_note_once(repo: Path) -> None:
+    """Kiro's MCP reminder is one thing to do, though both scopes report it."""
+    note = "Kiro IDE ships with MCP disabled; enable MCP in its settings."
+    output = _run(["agents", "add", str(repo), "--target", "kiro", "-y"]).output
+
+    assert output.count(note) == 1
+    assert (repo / ".kiro" / "settings" / "mcp.json").exists()
+    assert (Path.home() / ".kiro" / "settings" / "mcp.json").exists()
+
+
+def test_write_notes_are_deduplicated_across_scopes_in_order() -> None:
+    """The same note prints once; different notes all print, in order."""
+    from repowise.cli.commands.agents_cmd import _render_writes
+    from repowise.cli.helpers import console
+
+    payload = {
+        "action": "add",
+        "changed": True,
+        "agents": [
+            {
+                "id": "kiro",
+                "writes": {
+                    "project": {"files": [], "notes": ["first note", "second note"]},
+                    "user": {"files": [], "notes": ["second note", "third note"]},
+                },
+                "skips": {},
+            }
+        ],
+    }
+    with console.capture() as capture:
+        _render_writes(payload)
+    output = capture.get()
+
+    assert output.count("second note") == 1
+    positions = [output.index(note) for note in ("first note", "second note", "third note")]
+    assert positions == sorted(positions)
+
+
 def test_add_stands_down_when_the_host_plugin_already_provides_it(
     repo: Path, monkeypatch
 ) -> None:

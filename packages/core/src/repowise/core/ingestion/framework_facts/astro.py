@@ -30,7 +30,11 @@ ASTRO = FrameworkFacts(
 
 def astro_directory(manifest: NpmManifest, key: str, default: str) -> str:
     """Read a package-relative literal directory without evaluating JavaScript."""
-    config = ASTRO.config(manifest) or ""
+    return directory_in(ASTRO.config(manifest) or "", key, default)
+
+
+def directory_in(config: str, key: str, default: str) -> str:
+    """The directory the text of an Astro config gives *key*, comments and all."""
     match = re.search(
         rf"""(?:\b{re.escape(key)}|(?P<key_quote>["']){re.escape(key)}(?P=key_quote))"""
         r"""\s*:\s*(?P<quote>["'\x60])(?P<value>[^"'\x60\\\r\n]*)(?P=quote)"""

@@ -57,10 +57,12 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.code_origin import CODE_ORIGINS
 from repowise.core.evidence.statement_join import (
     Clauses,
     Columns,
@@ -70,6 +72,7 @@ from repowise.core.evidence.statement_join import (
 from repowise.core.pyparse import parse_python
 
 from .instance_models import InstanceModels, _rebinds_self
+from .repo_facts import RepoFact
 from .sqlalchemy_models import (
     _RELATIONSHIP_CALLS,
     Model,
@@ -123,10 +126,11 @@ _COLUMN_OPS = frozenset(
 #: installs such a hook): every filter set stays open. Ceiling: a dependency
 #: that installs a hook while nothing in the repo's text names it is not seen;
 #: upgrade path: read the dependency manifest for known ones.
-_CRITERIA_RE = re.compile(
-    r"\b(?:with_loader_criteria|do_orm_execute|before_compile|query_class|query_cls"
-    r"|sqlalchemy_easy_softdelete|sqlalchemy_softdelete)\b"
-)
+_CRITERIA = (
+    "with_loader_criteria", "do_orm_execute", "before_compile", "query_class", "query_cls",
+    "sqlalchemy_easy_softdelete", "sqlalchemy_softdelete",
+)  # fmt: skip
+_CRITERIA_RE = re.compile(rf"\b(?:{'|'.join(_CRITERIA)})\b")
 #: Builder methods that reshape a query (its columns, FROM, or into a subquery).
 _SHAPING = frozenset(
     {
@@ -849,6 +853,64 @@ def _params(fn: _Function) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+#: A parameter not known yet: (function node id, name).
+_Hole = tuple[int, str]
+#: What a function is handed, and the parameters it waits on in order (:func:`_shape`).
+_Shape = tuple[tuple[tuple[str, "_Value"], ...], tuple[_Hole, ...]]
+
+
+@dataclass
+class _Trail:
+    """What one read of a function did besides its returned value."""
+
+    #: The functions it read, itself and those below.
+    reached: set[int] = field(default_factory=set)
+    #: How many calls deep it went.
+    height: int = 0
+    #: See :meth:`_Reader.note`. The rest is not kept once it is set.
+    noted: bool = False
+
+    def follow(self, below: _Trail) -> None:
+        """This read went through *below*."""
+        self.noted = self.noted or below.noted
+        if not self.noted:
+            self.reached |= below.reached
+            self.height = max(self.height, below.height + 1)
+
+    def fits(self, budget: int, running: Iterable[int]) -> bool:
+        """Whether the same read would now end as it did: no deeper than *budget*,
+        through none of the functions *running*."""
+        return self.height <= budget and self.reached.isdisjoint(running)
+
+
+def _shape(
+    binding: Mapping[str, _Value | None],
+) -> _Shape | None:
+    """*binding* with its parameters not known yet numbered in order, and those
+    parameters; None when a value holds several, which have no order."""
+    numbers: dict[_Hole, _Hole] = {}
+    out: list[tuple[str, _Value]] = []
+    for name, value in sorted((k, v) for k, v in binding.items() if v is not None):
+        holes = value.every_hole()
+        if len(holes) > 1:
+            return None
+        for hole in holes:
+            numbers.setdefault(hole, (len(numbers), ""))
+        out.append((name, _renamed(value, numbers)))
+    return tuple(out), tuple(numbers)
+
+
+def _renamed(value: _Value | None, names: Mapping[_Hole, _Hole]) -> Any:
+    """*value* with each parameter it waits on under its name in *names*."""
+    if value is None or not value.every_hole():
+        return value
+    return replace(
+        value,
+        holes=frozenset(names[hole] for hole in value.holes),
+        elements=tuple(_renamed(element, names) for element in value.elements),
+    )
+
+
 class _Reader:
     """Every function's queries, followed across the repo (see the module docstring)."""
 
@@ -859,8 +921,6 @@ class _Reader:
         self.instances = InstanceModels(repo, self.models)
         #: Association tables by table name: whether code builds on them (:meth:`_unbuilt`).
         self._built_tables: dict[str, bool] = {}
-        #: Attribute names a ``subqueryload`` option names (:meth:`_subquery_loaded`).
-        self._subquery_names: frozenset[str] | None = None
         self.sites: set[StatementSite] = set()
         #: Builder nodes the reader read, with the module holding each.
         self.built: dict[ast.AST, tuple[_Module, _Value]] = {}
@@ -881,14 +941,21 @@ class _Reader:
         #: Each read: (returned value, depth budget it had, whether it gave up below).
         self._memo: dict[tuple[Any, ...], tuple[_Value | None, int, bool]] = {}
         self._cuts = 0
+        #: Reads that left nothing naming the parameters they were handed, by what they were
+        #: handed (:func:`_shape`): the returned value, those parameters, and the trail.
+        self._quiet: dict[tuple[Any, ...], tuple[_Value | None, tuple[_Hole, ...], _Trail]] = {}
+        #: What each kept read did, and the reads going on, the innermost last.
+        self._trails: dict[tuple[Any, ...], _Trail] = {}
+        self._open: list[_Trail] = [_Trail()]
+        #: Per call node, :meth:`_Walker.target`'s answer. It rests on the node, its module,
+        #: the repo's texts and the stored graph, never on what a read binds.
+        self.targets: dict[ast.Call, _Function | None] = {}
         #: Sends whose first FROM the reader cannot place: (function, line, value).
         self.unplaced: list[tuple[_Function, int, _Value]] = []
         self._running: list[_Function] = []
         self._stack: list[int] = []
         self._mentioned: dict[tuple[str, int], frozenset[str]] = {}
-        #: The send names a production function of the repo defines, with its widest arity.
-        self._defined: dict[str, tuple[int, bool]] | None = None
-        self.criteria = _global_criteria(repo)
+        self.criteria: bool = repo.facts.get(_CRITERIA_FACT)
 
     def read(self, mods: Iterable[_Module]) -> None:
         pending = list(mods)
@@ -960,7 +1027,12 @@ class _Reader:
         budget = _MAX_DEPTH - depth
         cached = self._memo.get(key)
         if cached is not None and (not cached[2] or cached[1] >= budget):
+            self._open[-1].follow(self._trails[key])
             return cached[0]
+        shape = _shape(binding)
+        alike = self._alike(fid, shape, budget)
+        if alike is not None:
+            return self._keep(key, alike[0], budget, alike[1])
         if depth > _MAX_DEPTH or fid in self._stack:
             self.cut.add(fid)
             self._cuts += 1
@@ -970,14 +1042,49 @@ class _Reader:
         cuts = self._cuts
         self._stack.append(fid)
         self._running.append(fn)
+        trail = _Trail({fid})
+        self._open.append(trail)
         try:
             walker = _Walker(self, fn, dict(binding), depth)
             walker.body(fn.node.body)
         finally:
             self._stack.pop()
             self._running.pop()
-        self._memo[key] = (walker.returns, budget, self._cuts != cuts)
-        return walker.returns
+            self._open.pop()
+        gave_up = self._cuts != cuts
+        trail.noted = trail.noted or gave_up
+        if shape is not None and not trail.noted:
+            self._quiet[(fid, shape[0])] = (walker.returns, shape[1], trail)
+        return self._keep(key, walker.returns, budget, trail, gave_up)
+
+    def _alike(
+        self, fid: int, shape: _Shape | None, budget: int
+    ) -> tuple[_Value | None, _Trail] | None:
+        """What an earlier read of the function gives for another caller's unknown
+        values, when nothing it left behind says whose they are; None without one."""
+        quiet = self._quiet.get((fid, shape[0])) if shape is not None else None
+        if shape is None or quiet is None or not quiet[2].fits(budget, self._stack):
+            return None
+        return _renamed(quiet[0], dict(zip(quiet[1], shape[1], strict=True))), quiet[2]
+
+    def _keep(
+        self,
+        key: tuple[Any, ...],
+        value: _Value | None,
+        budget: int,
+        trail: _Trail,
+        gave_up: bool = False,
+    ) -> _Value | None:
+        """Keep a read under *key*, as part of the one that asked for it; its *value*."""
+        self._memo[key] = (value, budget, gave_up)
+        self._trails[key] = trail
+        self._open[-1].follow(trail)
+        return value
+
+    def note(self) -> None:
+        """The read going on leaves something behind that names its own parameters, or
+        that writes over what another read left: it stands for no other caller's."""
+        self._open[-1].noted = True
 
     def escape(self, value: _Value | None, fn: _Function | None = None) -> None:
         """*value*'s builders go where the reader does not follow (from *fn*, else
@@ -1003,6 +1110,7 @@ class _Reader:
         """A send built (in part) from a caller's value: each caller's read sends
         it whole, so it counts only when every caller is read (see :meth:`read`)."""
         if value.every_origin():
+            self.note()
             for fid in {fid for fid, _name in value.every_hole()}:
                 self.waiting.append((fid, value))
 
@@ -1030,10 +1138,8 @@ class _Reader:
         """Whether a repo function of the send's name may be the one called (a
         wrapper that forwards); for ``get``, only one taking two arguments or more.
         On a receiver named like a session (``session``, ``db.session``) only a
-        wrapper that may wrap a session's send (:func:`_wrappers`) may be."""
-        if self._defined is None:
-            self._defined = _wrappers(self.repo)
-        found = self._defined.get(name)
+        wrapper that may wrap a session's send (:func:`_wraps`) may be."""
+        found = self.repo.facts.get(_WRAPPERS).get(name)
         if found is None:
             return False
         width, on_session = found
@@ -1100,11 +1206,7 @@ class _Reader:
         hidden = self._hidden_relationships()
         # A ``column_property`` set after the class (``Offer.n = column_property(...)``)
         # adds an expression the model reader never sees: no load is then said plain.
-        late = any(
-            _LATE_PROPERTY_RE.search(text)
-            for path, text in self.repo.texts.items()
-            if path.endswith(".py") and self.repo.origin(path) not in ("test", "docs_example")
-        )
+        late = self.repo.facts.get(_LATE)
         for model, rel in self.models.relationships():
             for target in self.models.targets(rel.path, rel.target):
                 keyed = hidden is not None and not {model.name, target.name} & hidden
@@ -1126,13 +1228,7 @@ class _Reader:
         names (``subqueryload(A.b)``, ``subqueryload("b")``): such a
         relationship's statements may be its subquery-eager loads, not loads
         on access."""
-        if self._subquery_names is None:
-            names: set[str] = set()
-            for path, text in self.repo.texts.items():
-                if path.endswith(".py") and self.repo.origin(path) == "production":
-                    names |= _subquery_options(text)
-            self._subquery_names = frozenset(names)
-        return self._subquery_names
+        return self.repo.facts.get(_SUBQUERY_LOADED)
 
     def _unbuilt(self, table: Model | None) -> Model | None:
         """*table* (a ``secondary=`` association table) when only the ORM's own
@@ -1150,17 +1246,20 @@ class _Reader:
     def _names_table(self, table: Model) -> bool:
         """Whether production code names *table* beyond its declaration and
         ``secondary=``, or calls ``with_parent``."""
-        name, spelled = re.escape(table.name), re.escape(table.table)
-        declared = re.compile(
-            rf"\b{name}\s*=\s*[\w.]*Table\s*\(\s*[\"']{spelled}[\"']"
-            rf"|\bsecondary\s*=\s*(?:{name}\b|[\"']{spelled}[\"'])"
-        )
-        named = re.compile(rf"\b{name}\b|[\"']{spelled}[\"']|\bwith_parent\b")
-        return any(
-            named.search(declared.sub(" ", text))
-            for path, text in self.repo.texts.items()
-            if path.endswith(".py") and self.repo.origin(path) == "production"
-        )
+        if self.repo.facts.get(_WITH_PARENT):
+            return True
+        # A new file is asked by whole words: of ``user-tag-links``, the longest.
+        self.repo.consulted.add(max(re.findall(r"\w+", table.table), key=len, default=""))
+        both = f"{table.name}.{table.table}"
+        for path, text in self.repo.texts.items():
+            if (
+                path.endswith(".py")
+                and self.repo.origin(path) == "production"
+                and names_table(text, both)
+            ):
+                self.repo.facts.rests_on(path, "table", both)
+                return True
+        return False
 
     def _hidden_relationships(self) -> set[str] | None:
         """The model class names a relationship the reader cannot place may
@@ -1169,7 +1268,7 @@ class _Reader:
         class. None when a class may be mapped where no model is read
         (``map_imperatively``, ``mapper(...)``, a ``__table__`` class): then any
         relationship may have a twin the reader never sees."""
-        if any(_IMPERATIVE_RE.search(t) for p, t in self.repo.texts.items() if p.endswith(".py")):
+        if self.repo.facts.get(_IMPERATIVE):
             return None
         out: set[str] = set()
         for model, rel in self.models.relationships():
@@ -1202,6 +1301,8 @@ def _subquery_options(text: str) -> set[str]:
     """The attribute names a module's ``subqueryload(...)`` options name;
     :data:`_ANY_ATTRIBUTE` when one may name any (``"*"``, a variable, the
     option under another name or passed on, a call inside its arguments)."""
+    if "subqueryload" not in text:
+        return set()
     if _SUBQUERY_ALIAS_RE.search(text) or _SUBQUERY_UNCALLED_RE.search(_IMPORT_RE.sub(" ", text)):
         return {_ANY_ATTRIBUTE}
     options = _SUBQUERY_OPTION_RE.findall(text)
@@ -1215,9 +1316,11 @@ def _subquery_options(text: str) -> set[str]:
     return names
 
 
+#: What :data:`_LATE_PROPERTY_RE` cannot match without.
+_LATE_PROPERTIES = ("column_property", "query_expression", ".add_propert")
 #: An expression property added to a mapped class outside its body.
 _LATE_PROPERTY_RE = re.compile(
-    r"^\s*\w+\.\w+\s*=\s*(?:\w+\.)*(?:column_property|query_expression)\s*\("
+    r"^[^\S\n]*\w+\.\w+\s*=\s*(?:\w+\.)*(?:column_property|query_expression)\s*\("
     r"|\.add_propert(?:y|ies)\s*\(",
     re.M,
 )
@@ -1245,39 +1348,41 @@ def _assigned_relationships(mod: _Module) -> set[str]:
     }
 
 
-_WRAPPER_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_SEND | {_PAGINATE, 'get'}))})\s*\(")
+# ``def(?<!\wdef)`` is ``\bdef``: a pattern that opens with plain text is far quicker to search.
+_WRAPPER_RE = re.compile(rf"def(?<!\wdef)\s+({'|'.join(sorted(_SEND | {_PAGINATE, 'get'}))})\s*\(")
 
 
-def _wrappers(repo: _Repo) -> dict[str, tuple[int, bool]]:
-    """Each send name (``execute``, ``get``, ...) a function of the repo's
-    production code defines: the most arguments one takes (besides ``self`` /
-    ``cls``; ``*args`` counts two), and whether one may wrap a session's send:
+def _wraps(text: str) -> dict[str, list[int]]:
+    """Each send name (``execute``, ``get``, ...) a function of a file defines: the
+    most arguments one takes (besides ``self`` / ``cls``; ``*args`` counts two),
+    and whether one may wrap a session's send (1) or not (0):
     a method of a ``Session`` subclass (through the file's own classes too), or
     one that passes its own parameter on as a send's statement or model
-    (:func:`_forwards`, a session held by composition). Every Python
-    file is read, not only the parsed ones: a wrapper's file need not name
-    SQL. A test double never runs in production, so tests and doc examples
-    are left out."""
-    out: dict[str, tuple[int, bool]] = {}
+    (:func:`_forwards`, a session held by composition). Asked
+    of every Python file, not only the parsed ones: a wrapper's file need not
+    name SQL. A test double never runs in production."""
+    names = set(_WRAPPER_RE.findall(text))
+    if not names:
+        return {}
+    try:
+        tree = parse_python(text)
+    except (SyntaxError, ValueError):
+        return {name: [99, 1] for name in names}  # unread: may take anything
+    in_session = {id(item) for cls in _session_classes(tree) for item in cls.body}
+    return _widest(
+        {node.name: [_arity(node), int(id(node) in in_session or _forwards(node))]}
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in names
+    )
 
-    def add(name: str, width: int, on_session: bool) -> None:
-        old_width, old_session = out.get(name, (0, False))
-        out[name] = (max(old_width, width), old_session or on_session)
 
-    for path, text in repo.texts.items():
-        found = set(_WRAPPER_RE.findall(text)) if path.endswith(".py") else set()
-        if not found or repo.origin(path) in ("test", "docs_example"):
-            continue
-        try:
-            tree = parse_python(text)
-        except (SyntaxError, ValueError):
-            for name in found:
-                add(name, 99, True)  # unread: may take anything
-            continue
-        in_session = {id(item) for cls in _session_classes(tree) for item in cls.body}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in found:
-                add(node.name, _arity(node), id(node) in in_session or _forwards(node))
+def _widest(found: Iterable[Mapping[str, list[int]]]) -> dict[str, list[int]]:
+    """The wrappers of several files or functions as one (:func:`_wraps`)."""
+    out: dict[str, list[int]] = {}
+    for wraps in found:
+        for name, (width, on_session) in wraps.items():
+            old_width, old_session = out.get(name, (0, 0))
+            out[name] = [max(old_width, width), old_session | on_session]
     return out
 
 
@@ -1352,15 +1457,47 @@ def _session_named(node: ast.expr) -> bool:
     return name is not None and name.lower().endswith("session")
 
 
-def _global_criteria(repo: _Repo) -> bool:
-    """Whether production code may add a condition to statements no query shows
-    (``with_loader_criteria``, a ``do_orm_execute`` hook, a custom ``Query``)."""
-    return any(
-        path.endswith(".py")
-        and repo.origin(path) not in ("test", "docs_example")
-        and _CRITERIA_RE.search(text) is not None
-        for path, text in repo.texts.items()
+def names_table(text: str, name: str) -> bool:
+    """Whether *text* names an association table (*name*: its Python name, a dot, its
+    table name) beyond its declaration and ``secondary=``."""
+    python_name, _, table = name.partition(".")
+    if python_name not in text and table not in text:
+        return False
+    name, spelled = re.escape(python_name), re.escape(table)
+    declared = re.compile(
+        rf"\b{name}\s*=\s*[\w.]*Table\s*\(\s*[\"']{spelled}[\"']"
+        rf"|\bsecondary\s*=\s*(?:{name}\b|[\"']{spelled}[\"'])"
     )
+    return re.search(rf"\b{name}\b|[\"']{spelled}[\"']", declared.sub(" ", text)) is not None
+
+
+def _says(words: Iterable[str], pattern: re.Pattern[str]) -> Callable[[str], bool]:
+    """Whether a text matches *pattern*, which needs one of *words* (quicker to look for)."""
+    return lambda text: any(w in text for w in words) and pattern.search(text) is not None
+
+
+#: Production code may add a condition to statements no query shows
+#: (``with_loader_criteria``, a ``do_orm_execute`` hook, a custom ``Query``).
+_CRITERIA_FACT = RepoFact("criteria", _says(_CRITERIA, _CRITERIA_RE), any)
+_LATE = RepoFact("late", _says(_LATE_PROPERTIES, _LATE_PROPERTY_RE), any)
+_IMPERATIVE = RepoFact(
+    "imperative", _says(("mapper", "map_imperatively"), _IMPERATIVE_RE), any, without=()
+)
+_NOT_PRODUCTION = frozenset(CODE_ORIGINS) - {"production"}
+_SUBQUERY_LOADED = RepoFact(
+    "subquery_loaded",
+    lambda text: sorted(_subquery_options(text)),
+    lambda found: frozenset(chain.from_iterable(found)),
+    without=_NOT_PRODUCTION,
+)
+_WITH_PARENT = RepoFact(
+    "with_parent",
+    _says(("with_parent",), re.compile(r"\bwith_parent\b")),
+    any,
+    without=_NOT_PRODUCTION,
+)
+_WRAPPERS = RepoFact("wrappers", _wraps, _widest)
+FACTS = (_CRITERIA_FACT, _LATE, _IMPERATIVE, _SUBQUERY_LOADED, _WITH_PARENT, _WRAPPERS)
 
 
 def _arity(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
@@ -1539,6 +1676,8 @@ class _Walker:
 
     def value(self, node: ast.expr) -> _Value | None:
         """The query value *node* holds, else None."""
+        if isinstance(node, ast.Constant):
+            return None
         if isinstance(node, ast.Name):
             return self.env.get(node.id) if isinstance(node.ctx, ast.Load) else None
         if isinstance(node, ast.Call):
@@ -1637,6 +1776,7 @@ class _Walker:
 
     def build(self, node: ast.AST, kind: str, variant: _Variant, acc: _Acc | None = None) -> _Value:
         value = _Value(kind, frozenset({variant}), frozenset({node}))
+        self.r.note()
         earlier = self.r.built.get(node)
         if earlier is not None and any(k.startswith("self.") for k in self.env):
             # A read per held model: the builder may hold any of them.
@@ -2417,6 +2557,12 @@ class _Walker:
 
     def target(self, node: ast.Call) -> _Function | None:
         """The one repo function *node* calls, when the helper-caller rule places it."""
+        if node not in self.r.targets:
+            self.r.targets[node] = self.find_target(node)
+        return self.r.targets[node]
+
+    def find_target(self, node: ast.Call) -> _Function | None:
+        """:meth:`target`, read anew."""
         from .statement_sites import _calls, _partial_of
 
         func = node.func

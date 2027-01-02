@@ -825,6 +825,7 @@ async def test_a_stored_benchmark_among_the_nearest_tests_is_never_listed(async_
     async_session.add_all(
         [
             _run(repo.id, "r1"),
+            GraphNode(repository_id=repo.id, node_id=f"{APP}::load", node_type="symbol"),
             FunctionFact(
                 repository_id=repo.id,
                 symbol_id=f"{APP}::load",
@@ -1902,6 +1903,7 @@ async def test_a_caller_holding_the_run_through_a_shared_helper_is_named_on_its_
         [{"repository_id": repo.id, "symbol_id": sym("load"), "body_tokens": 150,
           "body_digest": "d-load"}],
     )
+    async_session.add(GraphNode(repository_id=repo.id, node_id=sym("load"), node_type="symbol"))
     await async_session.flush()
     await replace_workload_hotness(
         async_session, repo.id,
@@ -1934,9 +1936,17 @@ async def test_a_caller_holding_the_run_through_a_shared_helper_is_named_on_its_
         k: v for k, v in old[sym("helper")].items() if k != "verdict"
     }
 
-    # Its body changed since the run: the run's costs no longer describe it.
-    from sqlalchemy import update
+    # Its file is gone and its facts wait to be paired: it is not named.
+    from sqlalchemy import delete, update
 
+    node = GraphNode.node_id == sym("load")
+    await async_session.execute(delete(GraphNode).where(node))
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    assert "covering" not in view["measured"]["runs"][0]
+    async_session.add(GraphNode(repository_id=repo.id, node_id=sym("load"), node_type="symbol"))
+    await async_session.flush()
+
+    # Its body changed since the run: the run's costs no longer describe it.
     await async_session.execute(
         update(FunctionFact).where(FunctionFact.symbol_id == sym("load")).values(body_digest="d-new")
     )
@@ -2135,6 +2145,10 @@ async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_
         for n in ("handler", "render", "count")
     ])
     async_session.add_all([
+        GraphNode(repository_id=repo.id, node_id=f"{APP}::{n}", node_type="symbol")
+        for n in ("handler", "render", "count")
+    ])
+    async_session.add_all([
         cost("r4", body_digest="h" * 32),
         cost("r4", "render", drivers_json=under("handler", 1.0), body_digest="x" * 32),
         cost("r4", "count", drivers_json=under("render", 1.0), body_digest="c" * 32),
@@ -2142,6 +2156,11 @@ async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_
     ])
     await async_session.flush()
     assert await shares("r4") == (0.08, 0.43, {})
+    # Facts that wait for a gone file say nothing about the code now.
+    from sqlalchemy import delete
+
+    await async_session.execute(delete(GraphNode).where(GraphNode.node_id == f"{APP}::handler"))
+    assert await shares("r4") is None
 
 
 async def test_a_cost_every_request_runs_reads_under_a_handler_it_holds_a_part_of(

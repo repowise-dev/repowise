@@ -9,10 +9,12 @@ fresh full index produces.
 
 from __future__ import annotations
 
+import json
 import threading
 
 import pytest
 
+from repowise.core.git_row import MEASURED_KEY
 from repowise.core.ingestion.git_indexer import GitIndexer
 from repowise.core.ingestion.git_indexer.tiers import GitIndexTier
 
@@ -132,8 +134,6 @@ async def test_update_path_recomputes_co_change_partners(tmp_path) -> None:
     """Regression: index_changed_files left co_change_partners_json at its
     empty default, and the field-by-field upsert then wiped the partners
     computed at init for every file an update touched — i.e. the hotspots."""
-    import json
-
     _build_repo_with_cochange(tmp_path)
 
     upd = GitIndexer(tmp_path, tier=GitIndexTier.FULL)
@@ -149,8 +149,6 @@ async def test_update_path_recomputes_co_change_partners(tmp_path) -> None:
 async def test_update_path_keeps_non_code_co_change_partner(tmp_path) -> None:
     """The update walk reads the tracked-file set the full index does, so a
     template that changes with a module stays one of its partners."""
-    import json
-
     import git as gitpython
 
     _build_repo_with_cochange(tmp_path)
@@ -167,6 +165,40 @@ async def test_update_path_keeps_non_code_co_change_partner(tmp_path) -> None:
 
     partners = {p["file_path"] for p in json.loads(meta["co_change_partners_json"])}
     assert "t.html" in partners
+
+
+@pytest.mark.parametrize("changed", ["hub.py", "stronger.py"])
+async def test_update_and_fresh_index_order_partners_alike(tmp_path, changed) -> None:
+    """Two weights that round to one value keep their exact order on both paths,
+    whether the update re-indexes the file or refreshes it as an idle one."""
+    import git as gitpython
+
+    repo = gitpython.Repo.init(tmp_path)
+    with repo.config_writer() as cw:
+        cw.set_value("user", "name", "Alice")
+        cw.set_value("user", "email", "alice@example.com")
+    for n, partner in enumerate(["stronger.py", "a_weaker.py", "a_weaker.py", "stronger.py"]):
+        _commit_dated(
+            repo,
+            tmp_path,
+            {"hub.py": f"x = {n}\n", partner: f"y = {n}\n"},
+            f"feat: joint change {n}",
+            f"2024-01-0{n + 1}T00:00:00",
+        )
+    repo.close()
+
+    _summary, full = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_repo("repo1")
+    fresh = next(m for m in full if m["file_path"] == "hub.py")
+    sink: dict[str, dict] = {}
+    rows = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_changed_files(
+        [changed], all_files={"hub.py", "stronger.py", "a_weaker.py"}, idle_decay_sink=sink
+    )
+    updated = {**sink, **{m["file_path"]: m for m in rows}}["hub.py"]
+
+    assert updated["co_change_partners_json"] == fresh["co_change_partners_json"]
+    partners = json.loads(fresh["co_change_partners_json"])
+    assert len({p["co_change_count"] for p in partners}) == 1
+    assert [p["file_path"] for p in partners] == ["stronger.py", "a_weaker.py"]
 
 
 async def test_update_path_essential_tier_skips_co_change_walk(tmp_path) -> None:
@@ -221,8 +253,6 @@ def _build_repo_idle(tmp_path):
 async def test_idle_decay_refresh_matches_full_index(tmp_path, monkeypatch) -> None:
     """The idle refresh must write exactly what a fresh full index would — the
     correct decayed value — for an unchanged file, using decay-only keys."""
-    import json
-
     from repowise.core.ingestion.git_indexer.file_history import DECAY_REFRESH_KEYS
 
     monkeypatch.setenv("REPOWISE_GIT_WINDOW_ANCHOR", "head")
@@ -244,7 +274,8 @@ async def test_idle_decay_refresh_matches_full_index(tmp_path, monkeypatch) -> N
 
     idle = sink["a.py"]
     # Partial: never carries a column blame decided, which the upsert would clobber.
-    assert set(idle) == set(DECAY_REFRESH_KEYS) | {"file_path"}
+    shares = {"agent_line_count", "agent_line_model_json"}
+    assert set(idle) == set(DECAY_REFRESH_KEYS) | shares | {"file_path", MEASURED_KEY}
 
     full_a = full_by_path["a.py"]
     assert idle["temporal_hotspot_score"] == pytest.approx(
@@ -331,6 +362,79 @@ async def test_idle_owners_and_stability_age_with_the_anchor(tmp_path, monkeypat
     assert {k: sink["a.py"][k] for k in DECAY_REFRESH_KEYS} == {
         k: fresh[k] for k in DECAY_REFRESH_KEYS
     }
+
+
+_SHARED_SIGNALS = (
+    "agent_line_count",
+    "agent_line_model_json",
+    "change_entropy",
+    "co_change_mass",
+    "co_change_partner_count",
+    "co_change_partners_json",
+)
+
+
+async def _update_of_all(tmp_path) -> dict[str, dict]:
+    """The rows an update writes after an edit of b.py: a.py is idle."""
+    sink: dict[str, dict] = {}
+    changed = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_changed_files(
+        ["b.py"], all_files={"a.py", "b.py"}, idle_decay_sink=sink
+    )
+    return {**sink, **{row["file_path"]: row for row in changed}}
+
+
+def _trace(tmp_path, *paths: str) -> None:
+    ranges = [{"start_line": 1, "end_line": 4}]
+    conversation = {"contributor": {"type": "ai", "model_id": "some/model"}, "ranges": ranges}
+    files = [{"path": path, "conversations": [conversation]} for path in paths]
+    (tmp_path / ".agent-trace").mkdir(exist_ok=True)
+    (tmp_path / ".agent-trace" / "traces.jsonl").write_text(json.dumps({"files": files}))
+
+
+async def test_an_update_reads_agent_line_shares_as_a_full_index_does(tmp_path, monkeypatch):
+    monkeypatch.setenv("REPOWISE_GIT_WINDOW_ANCHOR", "head")
+    _build_repo_idle(tmp_path)
+    _trace(tmp_path, "a.py", "b.py")
+    _summary, full = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_repo("repo1")
+    fresh = {row["file_path"]: row for row in full}
+    rows = await _update_of_all(tmp_path)
+    for path in ("a.py", "b.py"):
+        assert rows[path]["agent_line_count"] == 4
+        assert {k: rows[path][k] for k in _SHARED_SIGNALS} == {
+            k: fresh[path][k] for k in _SHARED_SIGNALS
+        }
+
+    _trace(tmp_path)
+    rows = await _update_of_all(tmp_path)
+    for row in rows.values():
+        assert row["agent_line_count"] == 0
+        assert row[MEASURED_KEY] == list(_SHARED_SIGNALS)
+
+
+async def test_a_read_that_failed_measures_nothing(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from git.cmd import Git
+
+    _build_repo_idle(tmp_path)
+    _trace(tmp_path, "a.py")
+    read_text, call = Path.read_text, Git._call_process
+
+    def no_trace(self, *args, **kwargs):
+        if self.name == "traces.jsonl":
+            raise PermissionError("held by another program")
+        return read_text(self, *args, **kwargs)
+
+    def no_walk(self, method, *args, **kwargs):
+        if method == "log" and "--name-status" in args and "--no-merges" in args:
+            raise OSError("git died")
+        return call(self, method, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", no_trace)
+    monkeypatch.setattr(Git, "_call_process", no_walk)
+    rows = await _update_of_all(tmp_path)
+    assert rows.keys() == {"a.py", "b.py"}
+    assert not any(MEASURED_KEY in row for row in rows.values())
 
 
 def test_thread_repo_pool_reuses_per_thread_and_closes(tmp_path) -> None:

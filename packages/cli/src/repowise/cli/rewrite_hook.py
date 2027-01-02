@@ -306,8 +306,8 @@ _CHAIN_OPS = frozenset({"&&", "||", ";"})
 #   - Defense in depth on the renderer. A PowerShell-dialect command is still
 #     handed to the system shell by ``distill``, and
 #     ``command_runner.render_command`` caret-escapes what it gives cmd.exe but
-#     still has to refuse a couple of shapes outright (a ``%NAME%`` cmd would
-#     expand, an embedded newline). A rewrite can be auto-allowed, so this side
+#     still has to refuse a couple of shapes outright (a ``%NAME%`` in the
+#     program path, an embedded newline). A rewrite can be auto-allowed, so this side
 #     stays conservative rather than depending on the far side getting every
 #     case right.
 #

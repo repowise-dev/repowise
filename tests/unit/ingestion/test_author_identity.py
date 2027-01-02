@@ -16,7 +16,7 @@ from pathlib import Path
 import git
 import pytest
 
-from repowise.core.author_identity import identity_kind, is_bot
+from repowise.core.author_identity import identity_kind, is_bot, same_person_on_screen
 from repowise.core.ingestion.git_indexer import (
     build_identity_resolver,
     canonicalize_author_email,
@@ -690,3 +690,19 @@ def test_action_authors_find_a_name_only_owner() -> None:
         [{"author_name": "Jane Doe", "author_email": "", "committed_at": when}], since=None
     )
     assert out["author_last_commit"][author_identity_key("Jane Doe", "")] == when
+
+
+def test_a_screen_joins_the_same_full_name_and_nothing_else() -> None:
+    people = [
+        ("Ann Lee", "ann@mail.example"),
+        ("Sam", "sam@mail.example"),
+        ("ann  LEE", "lee@work.example"),
+        ("Sam", "sam@work.example"),
+        ("dependabot[bot] app", "dependabot[bot]@users.noreply.github.com"),
+        ("dependabot[bot] app", "other+dependabot[bot]@users.noreply.github.com"),
+        (None, "x@mail.example"),
+    ]
+    assert same_person_on_screen(people) == [[0, 2], [1], [3], [4], [5], [6]]
+    # The resolver behind every stored number still keeps them apart.
+    resolve = build_identity_resolver(people)
+    assert resolve(*people[0]) != resolve(*people[2])

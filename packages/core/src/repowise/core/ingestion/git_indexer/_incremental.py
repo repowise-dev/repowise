@@ -8,7 +8,6 @@ so a failed walk leaves the changed rows as the per-file pass wrote them.
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ...git_row import add_measured
 from ._constants import _DEFAULT_CO_CHANGE_COMMIT_LIMIT, _MAX_PARTNERS_PER_FILE
 from .co_change import CoChangeWalk, compute_co_changes_and_entropy
 from .fix_shape_cache import FixShapeCache
@@ -26,6 +26,7 @@ from .records import _CommitRec, _should_skip_index
 if TYPE_CHECKING:
     from repowise.core.author_identity import IdentityResolver
 
+    from .agent_provenance import AgentTraceIndex
     from .indexer import GitIndexer
 
 # Logged under the indexer module's name.
@@ -59,20 +60,20 @@ class IdleRefresh:
     provenance_classifier: Any
     prior_defects: PriorDefects
     history_files: set[str]
-    people: IdentityResolver | None = None
+    people: IdentityResolver | None
+    trace_index: AgentTraceIndex
 
 
 def apply_co_change(rows: list[dict], walk: CoChangeWalk) -> None:
     """Overlay co-change partners and change entropy from *walk* onto *rows*."""
     for meta in rows:
-        fp = meta["file_path"]
-        if fp in walk.partners:
-            meta["co_change_partners_json"] = json.dumps(walk.partners[fp])
-        if fp in walk.entropy:
-            meta["change_entropy"] = walk.entropy[fp]
-        if fp in walk.partner_count:
-            meta["co_change_partner_count"] = walk.partner_count[fp]
-            meta["co_change_mass"] = walk.partner_mass.get(fp, 0.0)
+        add_measured(meta, walk.row_fields(meta["file_path"]))
+
+
+def apply_line_shares(rows: list[dict], trace_index: AgentTraceIndex) -> None:
+    """Overlay the lines agents wrote, as the trace file has them now."""
+    for meta in rows:
+        add_measured(meta, trace_index.row_fields(meta["file_path"]))
 
 
 def apply_prior_defects(rows: list[dict], prior_defects: PriorDefects) -> None:
@@ -223,5 +224,6 @@ async def _idle_decay_stage(
                 idle.prior_defects,
                 idle.history_files,
                 idle.people,
+                idle.trace_index,
             )
         )

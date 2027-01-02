@@ -17,6 +17,7 @@ from repowise.core.analysis.health.refactoring import detect_refactorings
 from repowise.core.analysis.health.refactoring.extract_method import (
     ExtractMethodDetector,
     _worth_extracting,
+    _writable_spans,
     jsx_plumbing_dominates,
     recovered_share,
 )
@@ -751,6 +752,59 @@ def test_java_extraction_inside_caught_io_exceptions_does_not_add_throws():
     assert sum("catch (IOException e)" in line for line in lifted) == 3
 
 
+def _uri_parts_in_try(opening: str, handlers: str, throws: str = "") -> str:
+    """``_URI_PARTS_JAVA`` with its lines after the guard in ``opening ... handlers``."""
+    return (
+        _URI_PARTS_JAVA.replace(" throws IOException", throws)
+        .replace('    out.put("host", host);', f'    {opening}\n    out.put("host", host);')
+        .replace("    return out;\n", f"    {handlers}\n    return out;\n")
+    )
+
+
+@pytest.mark.parametrize(
+    ("opening", "handlers", "host", "expected"),
+    [
+        ("try {", "} catch (IOException e) { log(e); }", "", "throws IOException"),
+        ("try {", "} catch (IOException | java.sql.SQLException e) { log(e); }", "",
+         "throws IOException, java.sql.SQLException"),
+        ("try {", "} catch (SQLException e) { log(e); }", " throws IOException",
+         "throws IOException, SQLException"),
+        ("try {", "} catch (IOException | /* db */ SQLException e) { log(e); }", "",
+         "throws IOException, SQLException"),
+        # Nothing passes the inner handler, which catches everything and keeps it.
+        ("try { try {", "} catch (Exception e) { log(e); } } catch (SQLException e) { log(e); }",
+         " throws IOException", "throws IOException, Exception"),
+        # The host's own clause covers what is caught.
+        ("try {", "} catch (SQLException e) { log(e); }", " throws Exception", "throws Exception"),
+        ("try {", "} catch (SQLException e) { log(e); }", " throws app.Exception",
+         "throws app.Exception, SQLException"),
+        ("try { try {", "} catch (IOException e) { log(e); } } catch (SQLException e) { log(e); }",
+         "", "throws IOException, SQLException"),
+        # Re-raised: the host already declares whatever passes.
+        ("try {", "} catch (Exception e) { log(e); throw e; }", " throws IOException",
+         "throws IOException"),
+        ("try {", "} catch (Exception e) {\ntry { log(e); } catch (Oops x) { throw e; }\n}",
+         " throws IOException", "throws IOException"),
+        # The handler re-raises another exception than its own.
+        ("try {", "} catch (IOException e) {\ntry { log(e); } catch (Oops x) { throw x; }\n}", "",
+         "throws IOException"),
+        ("try {", "} catch (NumberFormatException | java.lang.Error e) { log(e); }", "", None),
+        ("try {", "} catch (app.SecurityException e) { log(e); }", "",
+         "throws app.SecurityException"),
+        ("try {", "} finally { log(out); }", "", None),
+    ],
+)  # fmt: skip
+def test_java_helper_declares_what_a_try_around_its_lines_catches(
+    opening: str, handlers: str, host: str, expected: str | None
+):
+    plan = _detect_in("java", "java", _uri_parts_in_try(opening, handlers, host)).plan
+    header = plan["new_symbol"]["signature_text"]
+
+    assert header.partition(") ")[2] == (f"{expected} {{" if expected else "{")
+    notes = [n for n in plan["new_symbol"].get("notes", ()) if "catches" in n]
+    assert bool(notes) == (expected is not None and expected != host.strip())
+
+
 def test_issue_3823_try_resource_type_flows_through_detector():
     src = _URI_PARTS_JAVA.replace(
         "static Map<String, Object> parts(URI uri, Writer log) throws IOException {",
@@ -794,7 +848,7 @@ def test_detector_emits_suggestion_for_flagged_function():
     fn = _first(_PROCESS)
     share = s.evidence["ccn_removed"] / fn.ccn
     assert 0 < share < 1
-    assert s.evidence["recovered_share"] == round(share, 3)
+    assert s.evidence["recovered_share"] == round(share, 6)
     assert s.impact_delta == removal_gain(findings, [(findings[0], share)]) > 0
     # Plan shape is the locked schema.
     assert set(s.plan) == {
@@ -2032,6 +2086,94 @@ class Selector {
   }
 }
 """
+
+
+@pytest.mark.parametrize(
+    ("param", "before", "after", "slot"),
+    [
+        (", URI... uri", "", "", "URI[] uri"),
+        (", final @Ann java.net.URI... /* in */ uri", "", "", "java.net.URI[] uri"),
+        ("", "try { run(); } catch (UriException uri) {", "}", "UriException uri"),
+        # No one type names both.
+        ("", "try { run(); } catch (A | B uri) {", "}", "<type> uri"),
+        ("", "try { run(); } catch (C uri) { run(); } catch (A | B uri) {", "}", "<type> uri"),
+        # A static field: the helper reads it by name.
+        ("", "uri = load();", "", None),
+        ("", "URI uri = load();", "", "URI uri"),
+    ],
+)
+def test_java_helper_parameters_are_typed_and_leave_out_fields(
+    param: str, before: str, after: str, slot: str | None
+):
+    src = (
+        _URI_PARTS_JAVA.replace("URI uri, Writer log", "Writer log" + param)
+        .replace("    var out =", f"    {before}\n    var out =")
+        .replace("    return out;\n", f"    return out;\n    {after}\n")
+        .replace("  static Map", ("" if slot else "  static URI uri;\n") + "  static Map")
+        .replace('log.write("port', 'log.write(uri + "port')
+    )
+    symbol = _detect_in("java", "java", src).plan["new_symbol"]
+    header = symbol["signature_text"]
+    inside = header[header.index("(") + 1 : header.index(")")]
+
+    assert [p for p in inside.split(", ") if p.endswith(" uri")] == ([slot] if slot else [])
+    assert ("uri" in {p["name"] for p in symbol["params"]}) == (slot is not None)
+
+
+@pytest.mark.parametrize(
+    ("member", "test", "offered"),
+    [
+        ("static int uri;", "log instanceof Parts uri", False),
+        ("static int uri;", "log instanceof Pair(Parts uri, var b)", False),
+        # An inherited field is not in the file.
+        ("", "log instanceof Parts uri", False),
+        ("static int uri;", "log instanceof Parts other", True),
+    ],
+)
+def test_a_java_helper_does_not_take_a_name_a_pattern_declares(
+    member: str, test: str, offered: bool
+):
+    src = (
+        _URI_PARTS_JAVA.replace("URI uri, ", "")
+        .replace("    var out =", f"    if ({test}) {{ run(); }}\n    var out =")
+        .replace("  static Map", f"  {member}\n  static Map")
+        .replace('log.write("port', 'log.write(uri + "port')
+    )
+    fn = analyze_file("m.java", "java", src.encode(), flagged_only=False).functions[0]
+    spans = find_extractions(fn, get_language_map("java"))
+    refused: set[str] = set()
+    kept = _writable_spans(fn, spans, "java", refused)
+
+    assert ("pattern_variable" in refused) == (not offered)
+    assert kept or not offered
+    assert not any("uri" in x.params for x in kept)
+
+
+@pytest.mark.parametrize("caught", ["UriException", "A | B"])
+def test_a_java_field_takes_no_type_from_a_handler_that_ended(caught: str):
+    src = (
+        _URI_PARTS_JAVA.replace("URI uri, ", "")
+        .replace(
+            "    var out =",
+            f"    try {{ run(); }} catch ({caught} uri) {{ report(uri); }}\n    var out =",
+        )
+        .replace("  static Map", "  static URI uri;\n  static Map")
+        .replace('log.write("port', 'log.write(uri + "port')
+    )
+    symbol = _detect_in("java", "java", src).plan["new_symbol"]
+    assert "Exception uri" not in symbol["signature_text"]
+    assert all(p.get("type") is None for p in symbol["params"] if p["name"] == "uri")
+
+
+def test_a_java_case_pattern_inside_the_lifted_lines_is_no_parameter():
+    src = _URI_PARTS_JAVA.replace(
+        '      log.write("port',
+        """      switch (path) { case String s -> log.write(s); default -> log.write(""); }
+      log.write("port""",
+    )
+    params = _detect_in("java", "java", src).plan["new_symbol"]["params"]
+    assert "log" in {p["name"] for p in params}
+    assert "s" not in {p["name"] for p in params}
 
 
 def test_a_helper_lifted_from_a_generic_java_method_declares_its_type_parameters():

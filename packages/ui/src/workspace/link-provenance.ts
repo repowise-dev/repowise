@@ -92,7 +92,7 @@ const ORIGINS = {
   },
   typed_client: {
     label: "Typed client",
-    meaning: "The symbol index types the receiver as an HTTP client.",
+    meaning: "The receiver is a known HTTP client.",
   },
   ddl: {
     label: "Schema migration",

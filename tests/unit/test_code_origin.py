@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
+from repowise.core import copied_code
 from repowise.core.code_origin import (
     CODE_ORIGINS,
     code_origin,
@@ -17,6 +16,7 @@ from repowise.core.code_origin import (
     ship_rank,
     unscored_origin,
 )
+from tests.unit._timing import assert_linear_growth
 
 _JQUERY = (
     "/*!\n"
@@ -2200,18 +2200,22 @@ def test_python_beside_robot_framework_suites_is_test(tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
-    "head",
+    ("start", "pad", "end"),
     [
-        "# Copyright 2020" + " " * 4000 + "!",
-        "# Copyright 2024 Alice" + " " * 4000 + "Example",
-        "/*! Widget" + " " * 4000 + "*/",
-        "# Copyright " + "2020, " * 600 + "!",
+        ("# Copyright 2020", " " * 6, "!"),
+        ("# Copyright 2024 Alice", " " * 6, "Example"),
+        ("/*! Widget", " " * 6, "*/"),
+        ("# Copyright ", "2020, ", "!"),
     ],
 )
-def test_a_padded_head_is_read_in_linear_time(tmp_path, head: str) -> None:
-    started = time.perf_counter()
-    code_origin("src/widget.js", head, project="acme", repo_root=tmp_path)
-    assert time.perf_counter() - started < 0.5
+def test_a_padded_head_is_read_in_linear_time(tmp_path, start: str, pad: str, end: str) -> None:
+    # A head is cut at 4 KB: the longer one just fits.
+    assert_linear_growth(
+        lambda head: code_origin("src/widget.js", head, project="acme", repo_root=tmp_path),
+        start + pad * 165 + end,
+        start + pad * 660 + end,
+        reset=copied_code._notice.cache_clear,
+    )
 
 
 def test_an_embedded_nul_in_a_path_does_not_raise(tmp_path) -> None:

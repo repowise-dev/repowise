@@ -119,7 +119,7 @@ async def test_coverage_map_is_read_from_a_configured_database(repo):
         ],
     )
 
-    coverage_map = await load_stored_coverage_map(repo)
+    coverage_map, _ = await load_stored_coverage_map(repo)
 
     assert coverage_map["src/a.py"]["line_coverage_pct"] == 0.8
 
@@ -132,5 +132,5 @@ async def test_no_configured_database_and_no_local_store_creates_nothing(tmp_pat
     assert await load_stored_git_meta(tmp_path) is None
     assert await load_stored_performance_callers(tmp_path, {"a.py"}) is None
     assert await load_stored_function_mod_p80(tmp_path) is None
-    assert await load_stored_coverage_map(tmp_path) == {}
+    assert await load_stored_coverage_map(tmp_path) == ({}, frozenset())
     assert not (tmp_path / ".repowise").exists()

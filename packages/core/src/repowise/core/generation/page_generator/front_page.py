@@ -84,7 +84,7 @@ class OverviewMaterial:
 
 def clean_summary(text: str, limit: int = _SUMMARY_CHARS) -> str:
     """A page summary as one plain line: headings, fences and links removed."""
-    unfenced = re.sub(r"(?ms)^\s*```.*?(^\s*```|\Z)", "", text or "")
+    unfenced = re.sub(r"(?ms)^[^\S\n]*```.*?(^[^\S\n]*```|\Z)", "", text or "")
     lines = [
         ln for ln in unfenced.splitlines()
         if ln.strip() and not ln.lstrip().startswith(("#", "|", "<"))
@@ -100,7 +100,7 @@ def clean_summary(text: str, limit: int = _SUMMARY_CHARS) -> str:
 #: The shapes a structure-only module page summary takes: a path followed by
 #: what it defines or imports, or a coverage count. Not a description.
 _CODE_BUILT = re.compile(
-    r"^`[^`]+`(\s+(defines|imports|·)|\s*$)|\bis imported by\b|\bis used by \d+ files? outside it\b|\bCovers the \d+|"
+    r"^`[^`]+`(\s+(defines|imports|·)|\s*$)|\bis (in a \w+ )?imported by\b|\bis used by \d+ files? outside it\b|\bCovers the \d+|"
     r"belongs to the \w+ layer|\*\*Language:\*\*"
 )
 #: Files that stand for their package: the barrels, plus Go's package comment
@@ -121,8 +121,8 @@ def _file_doc(text: str, path: str) -> str:
         doc = "" if doc.lower().startswith(("copyright", "licensed")) else doc
     elif path.endswith((".ts", ".js", ".tsx", ".jsx")):
         m = re.match(r"\s*/\*\*(.*?)\*/", head, re.S)
-        doc = re.sub(r"^\s*\* ?", "", m.group(1), flags=re.M) if m else ""
-    return " ".join(re.sub(r"(?m)^\s*([=~^*#-])\1{2,}\s*$", "", doc).split())
+        doc = re.sub(r"^[^\S\n]*\* ?", "", m.group(1), flags=re.M) if m else ""
+    return " ".join(re.sub(r"(?m)^[^\S\n]*([=~^*#-])\1{2,}\s*$", "", doc).split())
 
 
 def own_description(source_map: dict[str, bytes], files: Iterable[str]) -> str:

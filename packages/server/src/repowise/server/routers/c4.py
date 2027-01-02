@@ -12,15 +12,11 @@ work happens here, so this works on hosted backends without a checkout.
 
 from __future__ import annotations
 
-import gc
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
-
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.gc_pause import cyclic_gc_paused
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
 from repowise.server.schemas import (
     ArchitectureViewResponse,
@@ -291,7 +287,7 @@ async def get_zoom_map(
     shape, and returning a ``Response`` keeps FastAPI from validating and
     encoding ~25k models a second time on versions without its direct-dump path.
     """
-    with _cyclic_gc_paused():
+    with cyclic_gc_paused():
         zoom = await build_zoom_map(
             session,
             repo_id,
@@ -301,38 +297,6 @@ async def get_zoom_map(
         )
         body = _zoom_response(zoom).model_dump_json()
     return Response(content=body, media_type="application/json")
-
-
-_gc_pause_lock = threading.Lock()
-_gc_pause_held = False
-
-
-@contextmanager
-def _cyclic_gc_paused() -> Iterator[None]:
-    """Hold off cyclic garbage collection while a zoom map is built and encoded.
-
-    The build allocates enough container objects to trigger several full
-    collections, each of which walks the whole long-lived server heap; on a
-    7k-file repository that walk was a third of the request. Reference counting
-    still frees everything acyclic; cycles made meanwhile wait for the next
-    collection. The request that disabled the collector is the one that
-    restores it: an overlapping request runs inside that pause but never
-    extends it, so a stream of requests cannot keep the collector off for
-    longer than one build. A collector that was already off stays off.
-    """
-    global _gc_pause_held
-    with _gc_pause_lock:
-        owner = not _gc_pause_held and gc.isenabled()
-        if owner:
-            gc.disable()
-            _gc_pause_held = True
-    try:
-        yield
-    finally:
-        if owner:
-            with _gc_pause_lock:
-                _gc_pause_held = False
-                gc.enable()
 
 
 def _zoom_response(zoom: ZoomMap) -> ZoomMapResponse:

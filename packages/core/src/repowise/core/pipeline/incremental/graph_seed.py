@@ -25,11 +25,15 @@ from repowise.core.ingestion.open_calls import unread
 
 log = structlog.get_logger(__name__)
 _CACHE_NAME = "graph_seed_edges.pkl"
-_CACHE_VERSION = 2
+# 3: an earlier release could save a snapshot over a store that had not taken its graph.
+_CACHE_VERSION = 3
 # The loaded snapshot, set aside for the length of one update
 # (:func:`invalidate_seed_edge_cache`). A work file, not a cache: nothing
 # carries it between runs, and every update removes it.
 _KEPT_NAME = _CACHE_NAME + ".kept"
+# Beside a snapshot that could not be removed (another process holds it open):
+# no load trusts the snapshot until a save has replaced it.
+_VOID_NAME = _CACHE_NAME + ".void"
 
 
 def invalidate_seed_edge_cache(repo_path: Any, *, keep: bool = False) -> bool:
@@ -59,7 +63,24 @@ def invalidate_seed_edge_cache(repo_path: Any, *, keep: bool = False) -> bool:
         path.unlink(missing_ok=True)
     except OSError as exc:
         log.warning("graph_seed_cache_invalidate_failed", path=str(path), error=str(exc))
+        # Raises when this fails too: the store must not move under a snapshot that stays.
+        (index / _VOID_NAME).touch()
     return False
+
+
+def _read_snapshot(root: Path, failed_event: str) -> Any | None:
+    """The sealed snapshot of *root*, or ``None`` when absent, void or unreadable."""
+    index = root / ".repowise"
+    if (index / _VOID_NAME).exists():
+        log.info("graph_seed_cache_skipped", reason="snapshot was invalidated but not removed")
+        return None
+    try:
+        return load_sealed_pickle(index / _CACHE_NAME, domain=_CACHE_NAME)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        log.warning(failed_event, error=str(exc))
+        return None
 
 
 async def _database_stamp(repo_path: Path) -> tuple[str, int, str] | None:
@@ -139,7 +160,7 @@ def _incremental_cache_is_enabled(root: Path) -> bool:
     """Whether the last persisted index run had incremental graph state enabled."""
     try:
         state = json.loads((root / ".repowise" / "state.json").read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return False
     graph_update = state.get("graph_update")
     return isinstance(graph_update, dict) and graph_update.get("enabled") is True
@@ -180,7 +201,16 @@ def _seed_identity_matches(
     return True
 
 
-async def load_seed_edges(repo_path: Any) -> dict[str, list] | None:
+def _loaded(cache: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "nodes": cache["nodes"],
+        "edges": cache["edges"],
+        "health_usage": cache.get("health_usage"),
+        "health_behind": cache.get("health_behind", False),
+    }
+
+
+async def load_seed_edges(repo_path: Any) -> dict[str, Any] | None:
     """The full persisted graph snapshot, or ``None`` to force a full build."""
     root = Path(repo_path).resolve()
     if not _incremental_cache_is_enabled(root):
@@ -208,15 +238,8 @@ async def load_seed_edges(repo_path: Any) -> dict[str, list] | None:
     if not await _external_calls_current(root, repo_id):
         log.info("graph_seed_cache_skipped", reason="external call sites are not current")
         return None
-    cache_path = root / ".repowise" / _CACHE_NAME
-    try:
-        cache = load_sealed_pickle(cache_path, domain=_CACHE_NAME)
-    except FileNotFoundError:
-        return None
-    except Exception as exc:
-        log.warning("graph_seed_cache_unavailable", error=str(exc))
-        return None
-    if not _seed_identity_matches(
+    cache = _read_snapshot(root, "graph_seed_cache_unavailable")
+    if cache is None or not _seed_identity_matches(
         cache,
         repo_id=repo_id,
         edge_count=edge_count,
@@ -224,10 +247,10 @@ async def load_seed_edges(repo_path: Any) -> dict[str, list] | None:
     ):
         return None
     log.info("graph_seed_cache_hit", nodes=len(cache["nodes"]), edges=len(cache["edges"]))
-    return {"nodes": cache["nodes"], "edges": cache["edges"]}
+    return _loaded(cache)
 
 
-async def load_seed_edges_for_reconciliation(repo_path: Any) -> dict[str, list] | None:
+async def load_seed_edges_for_reconciliation(repo_path: Any) -> dict[str, Any] | None:
     """Load a DB-current snapshot for preserving rows omitted by a full build.
 
     Unlike :func:`load_seed_edges`, this does not require the current parser
@@ -239,22 +262,90 @@ async def load_seed_edges_for_reconciliation(repo_path: Any) -> dict[str, list] 
     stamp = await _database_stamp(root)
     if stamp is None or stamp[1] == 0:
         return None
-    cache_path = root / ".repowise" / _CACHE_NAME
-    try:
-        cache = load_sealed_pickle(cache_path, domain=_CACHE_NAME)
-    except FileNotFoundError:
-        return None
-    except Exception as exc:
-        log.warning("graph_seed_reconciliation_unavailable", error=str(exc))
-        return None
-    if not _seed_identity_matches(
+    cache = _read_snapshot(root, "graph_seed_reconciliation_unavailable")
+    if cache is None or not _seed_identity_matches(
         cache,
         repo_id=stamp[0],
         edge_count=stamp[1],
         fingerprint=stamp[2],
     ):
         return None
-    return {"nodes": cache["nodes"], "edges": cache["edges"]}
+    return _loaded(cache)
+
+
+async def stored_unparsed_rows(
+    repo_path: Any, traversed: set[str], parsed: set[str]
+) -> dict[str, list] | None:
+    """The stored nodes and edges of the *traversed* files not in *parsed*, shaped as a snapshot.
+
+    For an update without a snapshot, which must know whether such a file had rows
+    to lose. Co-change pairs are left out: they have their own sync. ``None``
+    when every file parsed or the database cannot answer.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    unparsed = sorted(traversed - parsed)
+    if not unparsed:
+        return None
+    try:
+        return await _query_rows_of_files(Path(repo_path).resolve(), unparsed)
+    except (SQLAlchemyError, OSError) as exc:
+        log.warning("graph_seed_unparsed_rows_unread", error=str(exc))
+        return None
+
+
+async def _query_rows_of_files(repo_path: Path, paths: list[str]) -> dict[str, list] | None:
+    from sqlalchemy import or_, select
+
+    from repowise.core.ingestion.models import TEMPORAL_EDGE_TYPES
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
+
+    size = 400  # each id is bound twice, and SQLite caps the variables of one query
+    nodes: dict[str, dict] = {}
+    edges: dict[tuple[str, str, str], dict] = {}
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo_id = (
+                await session.execute(
+                    select(Repository.id).where(Repository.local_path == str(repo_path))
+                )
+            ).scalar_one_or_none()
+            if repo_id is None:
+                return None
+            for i in range(0, len(paths), size):
+                chunk = paths[i : i + size]
+                rows = await session.execute(
+                    select(GraphNode.node_id, GraphNode.file_path).where(
+                        GraphNode.repository_id == repo_id,
+                        or_(GraphNode.node_id.in_(chunk), GraphNode.file_path.in_(chunk)),
+                    )
+                )
+                nodes.update((node_id, {"file_path": path}) for node_id, path in rows)
+            owned = sorted(nodes)
+            for i in range(0, len(owned), size):
+                chunk = owned[i : i + size]
+                rows = await session.execute(
+                    select(
+                        GraphEdge.source_node_id, GraphEdge.target_node_id, GraphEdge.edge_type
+                    ).where(
+                        GraphEdge.repository_id == repo_id,
+                        GraphEdge.edge_type.not_in(TEMPORAL_EDGE_TYPES),
+                        or_(
+                            GraphEdge.source_node_id.in_(chunk),
+                            GraphEdge.target_node_id.in_(chunk),
+                        ),
+                    )
+                )
+                edges.update(((u, v, kind), {"edge_type": kind}) for u, v, kind in rows)
+    finally:
+        await engine.dispose()
+    return {
+        "nodes": list(nodes.items()),
+        "edges": [(u, v, attrs) for (u, v, _kind), attrs in edges.items()],
+    }
 
 
 async def _persisted_graph_ids(
@@ -567,18 +658,42 @@ def discard_snapshot_metrics(repo_path: Any) -> None:
 
     For a writer of graph node rows that saves no snapshot (the config-only
     health re-score): the memo stands for the rows the store holds, so after
-    such a write the next update must compute and write them.
+    such a write the next update must compute and write them. What the health was
+    judged by goes too: the re-score judges it again, by a graph no snapshot holds.
     """
     path = Path(repo_path).resolve() / ".repowise" / _CACHE_NAME
     try:
         cache = load_sealed_pickle(path, domain=_CACHE_NAME)
-        if isinstance(cache, dict) and cache.pop("metrics", None) is not None:
+        if not isinstance(cache, dict):
+            return
+        dropped = [cache.pop(name, None) for name in ("metrics", "health_usage")]
+        if any(value is not None for value in dropped):
             dump_sealed_pickle(path, cache, domain=_CACHE_NAME)
     except FileNotFoundError:
         return
     except Exception as exc:
         log.warning("graph_seed_cache_metrics_discard_failed", error=str(exc))
         # A snapshot that may still carry a memo is not left behind.
+        invalidate_seed_edge_cache(repo_path)
+
+
+def save_health_usage(repo_path: Any, health_report: Any) -> None:
+    """Record in the stored snapshot what a re-score of every file judged by.
+
+    That re-score runs after the update saved its snapshot, which then says "not known".
+    """
+    path = Path(repo_path).resolve() / ".repowise" / _CACHE_NAME
+    usage = getattr(health_report, "usage", None)
+    health_usage = usage._asdict() if usage else None
+    try:
+        cache = load_sealed_pickle(path, domain=_CACHE_NAME)
+        if isinstance(cache, dict) and cache.get("health_usage") != health_usage:
+            cache["health_usage"] = health_usage
+            dump_sealed_pickle(path, cache, domain=_CACHE_NAME)
+    except FileNotFoundError:
+        return
+    except Exception as exc:
+        log.warning("graph_seed_cache_usage_not_saved", error=str(exc))
         invalidate_seed_edge_cache(repo_path)
 
 
@@ -595,9 +710,11 @@ def confirm_kept_snapshot(repo_path: Any, graph_builder: Any) -> Any | None:
     graph is first compared with the snapshot in memory, which is cheap; a
     mismatch there is final. A match is confirmed against the file itself: the
     seeded graph shares list and set values with the in-memory snapshot, so a
-    pass that edited one in place changed both.
+    pass that edited one in place changed both. ``graph_unmoved`` says that the
+    file confirmed it; one that did not takes the in-memory snapshot's place.
     """
     graph_builder.kept_snapshot_match = False
+    graph_builder.graph_unmoved = False
     previous = getattr(graph_builder, "previous_seed_edges", None)
     if getattr(graph_builder, "seed_snapshot_kept", False) is not True or previous is None:
         return None
@@ -618,7 +735,9 @@ def confirm_kept_snapshot(repo_path: Any, graph_builder: Any) -> Any | None:
         return None
     match = _match_snapshot(graph, cache)
     if match is _Match.DIFFERENT:
+        graph_builder.previous_seed_edges = cache
         return None
+    graph_builder.graph_unmoved = True
     graph_builder.kept_snapshot_match = match is _Match.EXACT
     graph_builder.kept_snapshot_header = {key: cache.get(key) for key in _HEADER_KEYS}
     memo = cache.get("metrics")
@@ -649,18 +768,31 @@ def _metric_memo(graph_builder: Any) -> dict[str, Any] | None:
     return {"code": _metric_memo_code(), **memo}
 
 
-async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
+async def save_seed_edge_cache(
+    repo_path: Any,
+    graph_builder: Any,
+    *,
+    health_report: Any | None = None,
+    health_kept: bool = False,
+) -> None:
     """Save a sealed full graph snapshot after the database commit succeeds.
 
     The snapshot carries the run's global metrics, which an update whose graph
     comes out the same replays (:func:`confirm_kept_snapshot`). An update
     whose graph equals the snapshot it loaded, and that replayed its metrics,
     puts that file back instead of writing it again.
+
+    *health_report* is the health this run stored, if any. The snapshot keeps what it was
+    judged by (``health.models.Usage``), or that this is not known. *health_kept*: the run
+    judged no health, so the stored one stands on what it stood on, and is behind this
+    graph (``health_behind``) from the first such run that moved it.
     """
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     root = Path(repo_path).resolve()
     kept = root / ".repowise" / _KEPT_NAME
+    usage = getattr(health_report, "usage", None)
+    health_usage = usage._asdict() if usage else None
     try:
         stamp = await _database_stamp(root)
         if stamp is None:
@@ -675,6 +807,11 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
         graph = graph_builder.graph()
         memo = _metric_memo(graph_builder)
         previous = getattr(graph_builder, "previous_seed_edges", None) or {}
+        behind = False
+        if health_kept:
+            health_usage = previous.get("health_usage")
+            moved = getattr(graph_builder, "graph_unmoved", False) is not True
+            behind = moved or previous.get("health_behind", False)
         unchanged = (
             getattr(graph_builder, "kept_snapshot_match", False) is True
             and getattr(graph_builder, "kept_snapshot_header", None) == header
@@ -684,6 +821,12 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             and len(previous.get("nodes", ())) == graph.number_of_nodes()
             and len(previous.get("edges", ())) == graph.number_of_edges()
         )
+        # The same graph with other health: a failed write, or the first that went well.
+        unchanged = (
+            unchanged
+            and previous.get("health_usage") == health_usage
+            and previous.get("health_behind", False) == behind
+        )
         # The kept file's memo is current when this run replayed it, or when
         # neither run has one.
         if unchanged and (
@@ -691,6 +834,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             or (memo is None and not getattr(graph_builder, "kept_snapshot_has_memo", False))
         ):
             os.replace(kept, root / ".repowise" / _CACHE_NAME)
+            (root / ".repowise" / _VOID_NAME).unlink(missing_ok=True)
             log.info("graph_seed_cache_unchanged", edges=edge_count)
             return
         payload = {
@@ -705,6 +849,8 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             "edges": [
                 (source, target, dict(attrs)) for source, target, attrs in graph.edges(data=True)
             ],
+            "health_usage": health_usage,
+            "health_behind": behind,
         }
         if len(payload["edges"]) != edge_count:
             previous_snapshot = getattr(graph_builder, "previous_seed_edges", None)
@@ -733,6 +879,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
         if memo is not None:
             payload["metrics"] = memo
         dump_sealed_pickle(root / ".repowise" / _CACHE_NAME, payload, domain=_CACHE_NAME)
+        (root / ".repowise" / _VOID_NAME).unlink(missing_ok=True)
         log.info("graph_seed_cache_saved", nodes=len(payload["nodes"]), edges=edge_count)
     except Exception as exc:
         # The cache is optional; the next update can always rebuild from sources.

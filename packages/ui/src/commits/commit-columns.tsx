@@ -4,7 +4,7 @@ import { HealthDeltaMark, type HealthDeltaLabels } from "./health-delta-mark";
 import { healthDeltaKind } from "./health-delta";
 import { withInlineCode } from "../shared/inline-code";
 import type { ResponsiveColumn } from "../shared/responsive-table";
-import { formatLOC } from "../lib/format";
+import { formatLOC, ordinal } from "../lib/format";
 import type { Commit, ReviewPriority } from "@repowise-dev/types/git";
 import { NOT_RANKED, SIZE_AND_SPREAD_LABEL } from "./risk-copy";
 import { RelativeTime } from "../shared/relative-time";
@@ -24,7 +24,7 @@ export type CommitRow = Commit & { _idx: number };
 
 function priorityText(c: Commit): string {
   if (c.risk_percentile == null) return NOT_RANKED;
-  return `${Math.round(c.risk_percentile)}th · ${priorityLabel(c.review_priority as ReviewPriority)}`;
+  return `${ordinal(Math.round(c.risk_percentile))} · ${priorityLabel(c.review_priority as ReviewPriority)}`;
 }
 
 export function commitColumns(

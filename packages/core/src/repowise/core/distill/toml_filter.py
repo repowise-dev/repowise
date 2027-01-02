@@ -5,21 +5,18 @@ not a Python module plus router/config/doctor edits. One generic applier
 (:class:`TomlFilter`) interprets every definition, so the count of supported
 commands scales with data, not code.
 
-The one guarantee the applier adds on top of the raw declaration is our
-cardinal invariant: a ``strip_lines_matching`` / ``keep_lines_matching`` / cap
-can never drop a line :func:`is_failure_line` classifies as a failure. A filter
-author literally cannot author an error line away, and a ``match_output``
-short-circuit only fires on fully error-free output. That keeps the
-errors-first contract independent of who wrote the filter, which is what makes
-accepting data-authored definitions safe.
+The applier adds one guarantee on top of the raw declaration: **a run that shows
+a sign of failure is never shortened.** The reason of a failure is often a line no
+pattern knows (a source line, a version conflict, a warning above the error), so
+on a non-zero exit, an error in the output, or a command that may hide its exit code,
+:meth:`TomlFilter.distill` raises and the engine shows the full output. A filter
+author cannot author a reason away, which is what makes accepting data-authored
+definitions safe.
 
-Supported fields (proven sufficient for the built-in set):
-
-``description``, ``priority``, ``min_lines``, ``match_command``,
-``match_content``, ``strip_lines_matching``,
-``keep_lines_matching``, ``replace``, ``match_output`` (short-circuit, gated on
-error-free output), ``truncate_lines_at``, ``max_lines``, ``tail_lines``,
-``on_empty``.
+Supported fields: ``description``, ``priority``, ``min_lines``,
+``match_command``, ``match_content``, ``needs_content``, ``strip_lines_matching``,
+``strip_blocks``, ``no_op_lines_matching``, ``truncate_lines_at``, ``max_lines``,
+``tail_lines``, ``on_empty``.
 """
 
 from __future__ import annotations
@@ -31,11 +28,11 @@ from typing import Any
 
 import structlog
 
+from repowise.core.config_text import load_toml
 from repowise.core.distill.filters.base import (
     OutputFilter,
     cap_block,
     is_error_line,
-    is_failure_line,
 )
 from repowise.core.distill.registry import filter_registry
 
@@ -43,6 +40,18 @@ logger = structlog.get_logger(__name__)
 
 #: Directory of built-in TOML filter definitions (one file = one filter family).
 _BUILTIN_DIR = Path(__file__).parent / "filters_toml"
+
+#: After these the shell may report another command's exit code: `npm ci | tail`,
+#: `npm ci || true`, `npm ci; true`.
+_HIDES_EXIT_CODE_RE = re.compile(r"[|;\n]")
+
+
+def _may_have_failed(lines: list[str], command: str, exit_code: int) -> bool:
+    return (
+        exit_code != 0
+        or bool(_HIDES_EXIT_CODE_RE.search(command.strip()))
+        or any(is_error_line(ln) for ln in lines)
+    )
 
 
 class TomlFilter(OutputFilter):
@@ -61,13 +70,11 @@ class TomlFilter(OutputFilter):
         self.description = str(spec.get("description", ""))
         self._cmd_re = _opt_re(spec.get("match_command"))
         self._content_re = _opt_re(spec.get("match_content"))
-        self._strip = [re.compile(p) for p in spec.get("strip_lines_matching", [])]
-        self._keep = [re.compile(p) for p in spec.get("keep_lines_matching", [])]
-        self._replace = [
-            (re.compile(r["pattern"]), r["replacement"]) for r in spec.get("replace", [])
-        ]
-        self._short_circuit = [
-            (re.compile(r["pattern"]), r["message"]) for r in spec.get("match_output", [])
+        self._needs_content = bool(spec.get("needs_content", False))
+        self._no_op = [re.compile(p) for p in spec.get("no_op_lines_matching", [])]
+        self._strip = [re.compile(p) for p in spec.get("strip_lines_matching", [])] + self._no_op
+        self._blocks = [
+            (re.compile(b["start"]), re.compile(b["end"])) for b in spec.get("strip_blocks", [])
         ]
         self._truncate_at = spec.get("truncate_lines_at")
         self._max_lines = spec.get("max_lines")
@@ -86,76 +93,44 @@ class TomlFilter(OutputFilter):
 
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
         lines = output.splitlines()
+        # Asked of every line, before any is dropped: what a definition calls
+        # noise must not hide an error.
+        if _may_have_failed(lines, command, exit_code):
+            raise ValueError(f"{self.name}: the run may have failed")
+        if self._needs_content and not self.matches_content(output):
+            raise ValueError(f"{self.name}: not the output this filter knows")
 
-        short = self._try_short_circuit(lines)
-        if short is not None:
-            return short
+        noise = self._noise(lines)
+        kept = [self._truncate(ln) for ln, dropped in zip(lines, noise, strict=True) if not dropped]
+        if kept:
+            return "\n".join(self._apply_caps(kept))
+        if self._on_empty is not None and self._is_no_op(lines):
+            return str(self._on_empty)
+        raise ValueError(f"{self.name}: nothing left after filtering")
 
-        kept = self._apply_caps(self._filter_lines(lines))
+    def _noise(self, lines: list[str]) -> list[bool]:
+        """Whether each line is one the definition drops."""
+        noise = [any(p.search(ln) for p in self._strip) for ln in lines]
+        for start, end in self._blocks:
+            opened: int | None = None
+            for i, ln in enumerate(lines):
+                if start.search(ln):
+                    opened = i
+                elif opened is not None and end.search(ln):
+                    # Only a block whose end was printed is dropped.
+                    noise[opened : i + 1] = [True] * (i + 1 - opened)
+                    opened = None
+        return noise
 
-        if not kept:
-            if self._on_empty is not None:
-                return str(self._on_empty)
-            raise ValueError(f"{self.name}: nothing left after filtering")
+    def _is_no_op(self, lines: list[str]) -> bool:
+        """True when the output is no-op lines, blank lines aside."""
+        printed = [ln for ln in lines if ln.strip()]
+        return bool(printed) and all(any(p.search(ln) for p in self._no_op) for ln in printed)
 
-        return self._render(kept, lines)
-
-    def _try_short_circuit(self, lines: list[str]) -> str | None:
-        """Collapse to a one-line summary when there is nothing to preserve.
-
-        Gated on the whole output being error-free: a short-circuit that
-        swallowed an error line would violate the errors-first invariant.
-        """
-        if not self._short_circuit or any(is_error_line(ln) for ln in lines):
-            return None
-        for pat, message in self._short_circuit:
-            if any(pat.search(ln) for ln in lines):
-                return message
-        return None
-
-    def _filter_lines(self, lines: list[str]) -> list[str]:
-        """Keep/strip, then replace and truncate — never touching error lines."""
-        kept: list[str] = []
-        for ln in lines:
-            error = is_failure_line(ln)
-            # Invariant: a failure line is always kept, whatever the rules say.
-            if not self._keep_line(ln) and not error:
-                continue
-            kept.append(ln if error else self._rewrite_line(ln))
-        return kept
-
-    def _rewrite_line(self, line: str) -> str:
-        """Apply replacements + truncation to a non-error line.
-
-        Callers guarantee *line* is not an error line, so a substitution or a
-        truncation can never mangle the one line that explains a failure.
-        """
-        out = line
-        for pat, repl in self._replace:
-            out = pat.sub(repl, out)
-        if self._truncate_at and len(out) > int(self._truncate_at):
-            out = out[: int(self._truncate_at) - 1] + "…"
-        return out
-
-    def _render(self, kept: list[str], original: list[str]) -> str:
-        """Join *kept*, re-appending any error line the caps elided.
-
-        Belt-and-braces rescue tail, identical in spirit to the hand-written
-        filters: the caps preserve error lines already, but a re-scan is cheap
-        insurance against a future cap that forgets to.
-        """
-        rendered = set(kept)
-        rescued = [ln for ln in original if ln.strip() and is_error_line(ln) and ln not in rendered]
-        if rescued:
-            kept = [*kept, *rescued]
-        return "\n".join(kept)
-
-    def _keep_line(self, line: str) -> bool:
-        if self._keep:
-            return any(p.search(line) for p in self._keep)
-        if self._strip:
-            return not any(p.search(line) for p in self._strip)
-        return True
+    def _truncate(self, line: str) -> str:
+        if self._truncate_at and len(line) > int(self._truncate_at):
+            return line[: int(self._truncate_at) - 1] + "…"
+        return line
 
     def _apply_caps(self, lines: list[str]) -> list[str]:
         if self._max_lines and self._tail_lines:
@@ -180,7 +155,7 @@ def parse_toml_filters(path: Path) -> list[TomlFilter]:
     """
     filters: list[TomlFilter] = []
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = load_toml(path.read_text(encoding="utf-8"), path)
     except (OSError, tomllib.TOMLDecodeError) as exc:
         logger.warning("distill: skipping unreadable TOML filter", path=str(path), error=str(exc))
         return filters

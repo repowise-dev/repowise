@@ -376,13 +376,11 @@ def import_balance(
     """
     balance: defaultdict[str, int] = defaultdict(int)
     for src, dst in import_edges:
-        if is_external(src) or is_external(dst):
-            continue
         gs = file_groups.get(src)
         gd = file_groups.get(dst)
         if not gs or not gd or gs == gd:
             continue
-        if _is_pinned(gs) or _is_pinned(gd):
+        if is_external(src) or is_external(dst) or _is_pinned(gs) or _is_pinned(gd):
             continue
         balance[gd] += 1
         balance[gs] -= 1

@@ -13,7 +13,7 @@ import functools
 import importlib
 import logging
 
-from repowise.core.providers.llm.base import ProviderError
+from repowise.core.providers.llm.base import AccountRefusedError, ProviderError
 from repowise.core.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,11 @@ def provider_failure(exc: BaseException, provider_name: str) -> str | None:
         return None
     detail = redact_secrets(str(exc))
     logger.warning("chat_provider_failed: %s: %s", type(exc).__name__, detail)
+    if isinstance(exc, AccountRefusedError):
+        return (
+            f"The {provider_name} account is out of credit or over its usage limit. "
+            "Add credit or raise the limit there, then send your message again."
+        )
     status = _status(exc)
     if status in (401, 403):
         return (

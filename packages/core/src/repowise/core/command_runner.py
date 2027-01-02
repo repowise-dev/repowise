@@ -31,9 +31,18 @@ from repowise.core.programs import user_environ
 # one for exactly one round of parsing, which is all ``cmd /c`` does.
 _CMD_METACHARS = frozenset('"&|<>^()')
 
-# A ``%NAME%`` pair cmd.exe would expand. Percent expansion happens in a pass
-# before caret handling, so there is nothing to escape it with.
-_CMD_VAR_RE = re.compile(r"%(\w+)%")
+# What cmd.exe may expand from each ``%``: ``%NAME%``, ``%NAME:~0,1%`` or
+# ``%NAME:a=b%``. Every ``%`` is tried, as the end of one pair can open the next.
+_CMD_VAR_RE = re.compile(r"%(?=([^%]+)%)")
+
+# Names cmd.exe or Windows gives a value to that are in no environment block.
+_CMD_OWN_NAMES = frozenset(
+    {
+        *("CD", "DATE", "TIME", "RANDOM", "ERRORLEVEL", "CMDEXTVERSION", "CMDCMDLINE"),
+        *("HIGHESTNUMANODENUMBER", "PATH", "PATHEXT", "PROMPT", "COMSPEC"),
+        *("FIRMWARE_TYPE", "__CD__", "__APPDIR__"),
+    }
+)
 
 #: Bytes of combined output kept for a failure message. A failing run's last
 #: lines name the error; the rest is noise the caller does not need.
@@ -64,14 +73,17 @@ def render_command(tokens: tuple[str, ...]) -> str:
     quote is not a grouping quote, which would split ``C:\\Program
     Files\\...`` at its first space.
 
-    Two shapes cannot be rendered at all and raise rather than run something
-    the user did not type. Both are rejected, not escaped, because cmd offers
-    no escape for either:
+    A ``%`` in an argument gets a caret behind it. cmd expands variables before
+    it reads carets, so ``%^CD%`` names no variable and the child sees ``%CD%``,
+    which is what keeps ``git log --format=%cd%n%s`` working. A batch file that
+    ``call``s another with ``%*`` still expands it there, as it does when typed.
 
-    - ``%NAME%`` naming a variable that exists. cmd substitutes it and then
-      re-parses the result, so a value carrying a metacharacter is command
-      execution, not just substitution. Undefined names pass through
-      untouched, which is what keeps ``git log --format=%h%n%s`` working.
+    Two shapes cannot be rendered at all and raise rather than run something
+    the user did not type:
+
+    - A ``%NAME%`` that cmd would still expand, as in the quoted program path,
+      where a caret is text. cmd re-parses the value, so the command would
+      change.
     - A newline or carriage return. cmd truncates the command line at a
       newline and silently drops a bare CR, so the child would receive a
       quietly different argv.
@@ -89,29 +101,42 @@ def render_command(tokens: tuple[str, ...]) -> str:
                 "cmd.exe cannot carry a newline inside an argument; "
                 "quote the whole command as one argument to run it verbatim"
             )
-        for name in _CMD_VAR_RE.findall(token):
-            if name in os.environ:
-                raise UnrenderableCommandError(
-                    f"cmd.exe would expand %{name}% and change this command; "
-                    "quote the whole command as one argument to run it verbatim"
-                )
 
     exe = tokens[0]
     # Windows paths cannot contain `"`, so plain quoting is unambiguous. A `/`
     # is quoted too: unquoted, cmd reads `./.venv/Scripts/python.exe` (the
     # spelling a Git Bash command arrives in) as the program `.` and a switch.
     if '"' not in exe and (
-        any(ch.isspace() for ch in exe) or any(ch in _CMD_METACHARS or ch == "/" for ch in exe)
+        any(ch.isspace() for ch in exe) or any(ch in _CMD_METACHARS or ch in "/%" for ch in exe)
     ):
         head = f'"{exe}"'
     else:
         head = _caret_escape(subprocess.list2cmdline([exe]))
     rest = _caret_escape(subprocess.list2cmdline(tokens[1:]))
-    return f"{head} {rest}" if rest else head
+    line = f"{head} {rest}" if rest else head
+    if name := _expanded_name(line):
+        raise UnrenderableCommandError(
+            f"cmd.exe would expand %{name}% and change this command; "
+            "quote the whole command as one argument to run it verbatim"
+        )
+    return line
 
 
 def _caret_escape(rendered: str) -> str:
-    return "".join("^" + ch if ch in _CMD_METACHARS else ch for ch in rendered)
+    escaped = "".join("^" + ch if ch in _CMD_METACHARS else ch for ch in rendered)
+    # Not before a caret that is there already, which it would escape.
+    return re.sub(r"%(?=[^^])", "%^", escaped)
+
+
+def _expanded_name(line: str) -> str | None:
+    """The first variable of *line* cmd.exe would replace, or ``None``."""
+    known = {name.upper() for name in (*os.environ, *user_environ())} | _CMD_OWN_NAMES
+    for text in _CMD_VAR_RE.findall(line):
+        # ``=C:`` holds a drive's folder: a name with a colon, in no environment listing.
+        name = text if text.startswith("=") else text.partition(":")[0]
+        if name.startswith("=") or {name.upper(), text.upper()} & known:
+            return name
+    return None
 
 
 @dataclass(frozen=True, slots=True)

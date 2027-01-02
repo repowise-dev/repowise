@@ -21,6 +21,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from repowise.core.ingestion.languages.registry import REGISTRY
+
 from ....co_change import parse_partners
 from ..queue.eligibility import DeadSpan, dead_spans, dead_target
 from .extract_helper import ACTIVE_CO_CHANGE
@@ -168,12 +170,17 @@ def _dead_code_risk(
     suggestion: RefactoringSuggestion, dead: Mapping[str, list[DeadSpan]]
 ) -> PlanRisk | None:
     """A target a sure dead-code finding covers, by the rule Fix first excludes it with."""
-    if not dead_target(
+    found = dead_target(
         dead, suggestion.file_path, suggestion.target_symbol or None, suggestion.line_start
-    ):
+    )
+    if found is None:
         return None
     what = f"`{suggestion.target_symbol}`" if suggestion.target_symbol else "this file"
-    return PlanRisk("dead_code", f"Nothing reaches {what}; delete it instead of refactoring it.")
+    if found.safe:
+        text = f"Nothing reaches {what}; delete it instead of refactoring it."
+    else:
+        text = f"{what[0].upper()}{what[1:]} may be unused; check that before refactoring it."
+    return PlanRisk("dead_code", text)
 
 
 def _public_api_risk(
@@ -210,6 +217,12 @@ def _relocation_risk(suggestion: RefactoringSuggestion) -> PlanRisk | None:
     if not dependents:
         return None
     files = "1 file" if dependents == 1 else f"{dependents} files"
+    unit = REGISTRY.import_unit(suggestion.file_path)
+    if unit:
+        # The count is the unit's: which of them use this file is not known.
+        what = "what moves" if kind == "split_file" else "the class that changes shape"
+        text = f"{files} use{'s' if dependents == 1 else ''} its {unit}; check them for {what}."
+        return PlanRisk("public_api", text)
     if kind == "split_file":
         verb = "uses" if dependents == 1 else "use"
         text = f"{files} {verb} this file; update them unless it re-exports what moves."

@@ -23,8 +23,9 @@
    unordered dict, and taking item 0 called a 59%-Python repo a "dockerfile
    codebase" because that is what happened to hash first. #}
 {% set _langs = ctx.language_distribution.items() | sort(attribute='1', reverse=true) | list -%}
-`{{ ctx.repo_name }}` is a {% if ctx.is_monorepo %}multi-package {% endif %}
-{%- if _langs %}{{ _langs[0][0] }} {% endif %}codebase of {{ ctx.total_files }} files
+{% set _lang = _langs[0][0] | language_name if _langs else "" -%}
+`{{ ctx.repo_name }}` is {{ "an" if _lang | takes_an and not ctx.is_monorepo else "a" }} {% if ctx.is_monorepo %}multi-package {% endif %}
+{%- if _lang %}{{ _lang }} {% endif %}codebase of {{ ctx.total_files }} files
 {%- if ctx.is_monorepo %}, split across {{ ctx.packages | length }} packages{% endif %}.
 {%- if ctx.entry_points %} Execution starts at {% for ep in ctx.entry_points[:3] %}`{{ ep }}`{% if not loop.last %}, {% endif %}{% endfor %}{% if ctx.entry_points | length > 3 %} and {{ ctx.entry_points | length - 3 }} other entry point{{ "s" if ctx.entry_points | length - 3 != 1 else "" }}{% endif %}.{% endif %}
 {%- if ctx.communities %} Dependency analysis splits it into {{ ctx.communities | length }} clusters{% set _named = ctx.communities | selectattr("label") | list %}{% if _named %}, led by {% for c in _named[:3] %}**{{ c.label }}**{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}.{% endif %}
@@ -37,7 +38,7 @@
    table would be appended after the footer. #}
 ## Packages
 {% for pkg in ctx.packages %}
-- **{{ pkg.name }}** (`{{ pkg.path }}`, {{ pkg.language }})
+- **{{ pkg.name }}** (`{{ pkg.path }}`, {{ pkg.language | language_name }})
 {% endfor %}
 {% endif %}
 

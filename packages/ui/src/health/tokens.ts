@@ -307,8 +307,10 @@ export function coverageTextColor(pct: number | null | undefined): string {
 }
 
 export function deltaColor(delta: number | null | undefined): string {
-  if (delta == null || delta === 0) return "text-[var(--color-text-tertiary)]";
-  return delta > 0 ? "text-[var(--color-success)]" : "text-[var(--color-error)]";
+  // By the rounded figure, as `formatDelta` prints it.
+  const rounded = delta == null ? 0 : Number(delta.toFixed(2));
+  if (rounded === 0) return "text-[var(--color-text-tertiary)]";
+  return rounded > 0 ? "text-[var(--color-success)]" : "text-[var(--color-error)]";
 }
 
 export function formatDelta(delta: number | null | undefined): string {

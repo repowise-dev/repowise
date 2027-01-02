@@ -19,6 +19,7 @@ from ..bindings.ts_js import (
 from ..helpers import node_text
 from ._types import ImportExtractor
 from .generic import _generic_import
+from .own_require import is_own_require
 
 # CommonJS is read for plain TS/JS files only, not the SFC tags.
 _CJS_LANGUAGES = ("javascript", "typescript")
@@ -208,6 +209,71 @@ def _cjs_imports(stmt_node: Node, raw: str, src: str) -> list[Import]:
     ]
 
 
+def _is_require_call(node: Node, src: str) -> bool:
+    fn = node.child_by_field_name("function") if node.type == "call_expression" else None
+    return fn is not None and fn.type == "identifier" and node_text(fn, src) == "require"
+
+
+def _is_literal(call: Node) -> bool:
+    args = call.child_by_field_name("arguments")
+    return args is not None and any(arg.type == "string" for arg in args.named_children)
+
+
+def _has_its_own_statement(call: Node, src: str) -> bool:
+    """Whether the declaration, assignment or ``Object.assign`` around a ``require()``
+    is an import statement of its own."""
+    parent = call.parent
+    holder = parent.parent if parent is not None and parent.type == "member_expression" else parent
+    if holder is not None and holder.type == "variable_declarator":
+        return True
+    if parent is not None and parent.type == "assignment_expression":
+        left = parent.child_by_field_name("left")
+        return left is not None and left.type == "member_expression"
+    return _in_object_assign(call, src)
+
+
+def _in_object_assign(call: Node, src: str) -> bool:
+    """An ``Object.assign`` given a module collects every ``require()`` inside it."""
+    holder = call.parent
+    while holder is not None:
+        fn = holder.child_by_field_name("function")
+        args = holder.child_by_field_name("arguments")
+        if (
+            fn is not None
+            and args is not None
+            and node_text(fn, src) == "Object.assign"
+            and any(_is_require_call(arg, src) and _is_literal(arg) for arg in args.named_children)
+        ):
+            return True
+        holder = holder.parent
+    return False
+
+
+def _is_not_inline(call: Node, src: str) -> bool:
+    return _has_its_own_statement(call, src) or is_own_require(call)
+
+
+def _inline_require(
+    call: Node, module_text: str, raw: str, language: str, src: str
+) -> list[Import]:
+    """``require('./x')(app)``: the module is loaded and no name of it is bound here.
+
+    The picked name of ``require('./x').fetch()`` is not recorded, or a later plain
+    ``fetch()`` would be read as the module's.
+    """
+    if language not in _CJS_LANGUAGES or _is_not_inline(call, src):
+        return []
+    return [
+        Import(
+            raw_statement=raw,
+            module_path=module_text,
+            imported_names=[],
+            is_relative=module_text.startswith("."),
+            resolved_file=None,
+        )
+    ]
+
+
 def _ts_js_statement(
     stmt_node: Node, module_node: Node, module_text: str, raw: str, language: str, src: str
 ) -> list[Import]:
@@ -229,6 +295,8 @@ def _ts_js_statement(
         ]
     if _is_dynamic_esm_import(stmt_node):
         return _dynamic_import(stmt_node, module_node, module_text, raw, src)
+    if _is_require_call(stmt_node, src):
+        return _inline_require(stmt_node, module_text, raw, language, src)
     if language in _CJS_LANGUAGES and stmt_node.type in _CJS_STATEMENTS:
         return _cjs_imports(stmt_node, raw, src)
     return [_generic_import(stmt_node, module_text, raw, language, src)]
@@ -238,6 +306,9 @@ def _ts_js_dedup_key(stmt_node: Node, raw: str, src: str) -> str:
     # Two ``import('./m')`` calls share their text but not the names each one binds.
     if _is_dynamic_esm_import(stmt_node):
         return f"{raw}|at={stmt_node.start_byte}"
+    # A ``require()`` that records nothing must not hide or change another of its text.
+    if _is_require_call(stmt_node, src) and _is_not_inline(stmt_node, src):
+        return f"{raw}|covered"
     return raw
 
 

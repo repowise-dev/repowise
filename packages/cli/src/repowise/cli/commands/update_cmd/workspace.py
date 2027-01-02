@@ -53,6 +53,8 @@ def _print_repo_result(result: Any) -> None:
             f"    [green]✓[/green] {result.alias}: "
             f"{result.file_count} files, {result.symbol_count:,} symbols"
         )
+        if result.repair_dropped:
+            console.print(f"    {result.repair_dropped}", style="yellow", markup=False)
 
 
 def _workspace_update(
@@ -325,7 +327,10 @@ def _repo_staleness(
 ) -> _RepoStaleness:
     """Whether one repo is behind its index, its config or its working tree."""
     from repowise.cli.helpers import load_state
-    from repowise.core.ingestion.change_detector import has_working_tree_changes
+    from repowise.core.analysis.health.rescore_due import coverage_unread
+    from repowise.core.ingestion.change_detector import ChangeDetector, has_working_tree_changes
+    from repowise.core.pipeline.incremental.repair import repair_is_owed
+    from repowise.core.pipeline.uncommitted_reads import undone_reads
     from repowise.core.repo_config import config_fingerprint, health_scores_outdated
     from repowise.core.workspace import check_repo_staleness
 
@@ -347,12 +352,17 @@ def _repo_staleness(
     unfinished = index_left_ahead(repo_state, index_only=index_only, docs_flag=docs_flag)
     no_docs = _resolve_index_only_mode(index_only=index_only, docs_flag=docs_flag, state=repo_state)
     lost = indexed and member_lost(abs_path, repo_state, head, docs=not no_docs)
-    is_stale = is_stale or config_stale or prune_held or unfinished or lost
+    # Only an index-only run redoes a failed step while HEAD has not moved.
+    owed = no_docs and repair_is_owed(repo_state)
+    is_stale = is_stale or config_stale or prune_held or unfinished or lost or owed
     dirty = bool(
         indexed and not is_stale and include_working_tree and has_working_tree_changes(abs_path)
     )
-    is_stale = is_stale or dirty
+    is_stale = is_stale or dirty or bool(undone_reads(repo_state, ChangeDetector(abs_path)))
+    coverage_waits = bool(indexed and head and not is_stale and coverage_unread(abs_path))
+    is_stale = is_stale or coverage_waits
     status = _staleness_label(
+        coverage_waits=coverage_waits,
         indexed=indexed,
         config_stale=config_stale,
         dirty=dirty,
@@ -371,6 +381,7 @@ def _staleness_label(
     behind: int,
     is_stale: bool,
     prune_held: bool = False,
+    coverage_waits: bool = False,
 ) -> str:
     """The scan line's status for one repo, most specific reason first."""
     if not indexed:
@@ -385,6 +396,8 @@ def _staleness_label(
         return "[yellow]uncommitted changes[/yellow]"
     if behind:
         return f"[yellow]{behind} new commit(s)[/yellow]"
+    if coverage_waits:
+        return "[yellow]new coverage[/yellow]"
     if is_stale:
         # HEAD unmoved: a moved version stamp or a stale page owes the work.
         return "[yellow]stale[/yellow]"

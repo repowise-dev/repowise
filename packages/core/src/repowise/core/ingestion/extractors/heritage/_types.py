@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from tree_sitter import Node
 
-from ...type_names import bare_type_name
+from ...type_names import bare_type_name, qualified_spelling
 from ..helpers import node_text
 
 
@@ -24,8 +24,8 @@ def type_runs(
     src: str,
     separators: frozenset[str],
     skip: frozenset[str] = frozenset(),
-) -> list[tuple[str, str]]:
-    """Return ``(separator, bare_name)`` for each type listed under *node*.
+) -> list[tuple[str, str, str]]:
+    """Return ``(separator, bare name, qualified spelling or "")`` for each type listed under *node*.
 
     Children are joined into runs delimited by *separators* and by ``,``, and
     each run is reduced to a bare name. The separator is the keyword that
@@ -34,15 +34,15 @@ def type_runs(
     the run — a Scala superclass constructor's ``arguments`` is not part of its
     name.
     """
-    runs: list[tuple[str, str]] = []
+    runs: list[tuple[str, str, str]] = []
     parts: list[str] = []
     separator = ""
 
     def flush() -> None:
         if parts:
-            bare = bare_type_name("".join(parts))
-            if bare:
-                runs.append((separator, bare))
+            text = "".join(parts)
+            if bare := bare_type_name(text):
+                runs.append((separator, bare, qualified_spelling(text)))
             parts.clear()
 
     for child in node.children:

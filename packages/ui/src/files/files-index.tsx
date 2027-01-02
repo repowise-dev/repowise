@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
 import type { FileLanguageCount, FileRow } from "@repowise-dev/types/files";
 import { bandForScore } from "@repowise-dev/types/health";
 import { cn } from "../lib/cn";
@@ -12,7 +11,8 @@ import { FilesTable, lineCoverage, type SortKey } from "./files-table";
 // to emphasise a figure identically, and two identical local copies is how that
 // stops being true without anyone noticing.
 import { Fig } from "./file-section";
-import { FIELD_CLASS } from "../ui/input";
+import { ListSearch, ListSelect, ListToolbar } from "../shared/list-toolbar";
+import { Segmented } from "../shared/segmented";
 
 interface FilesIndexProps {
   files: FileRow[];
@@ -44,50 +44,41 @@ const SORT_DEFAULT_DIR: Record<SortKey, "asc" | "desc"> = {
 };
 
 /**
- * A segmented control, optionally named.
- *
- * The `label` is not decoration on the map's two controls. They steer different
- * axes and sat unlabelled side by side, so `Importance | Size` next to
- * `Health | Language` gave the reader four pills and no statement of which pair
- * did what. One axis, one control, and the control says which axis. The
- * toolbar's `All | Code | Tests` needs no such help and passes nothing.
+ * One of the map's two controls. The name shows because they steer different
+ * axes side by side, and four pills alone do not say which pair does what.
  */
-function Segmented<T extends string>({
+function MapControl<T extends string>({
   label,
   options,
   value,
   onChange,
 }: {
-  label?: string;
+  label: string;
   options: { value: T; label: string }[];
   value: T;
   onChange: (v: T) => void;
 }) {
-  const control = (
-    <div className="inline-flex rounded-md border border-[var(--color-border-default)] p-0.5">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          onClick={() => onChange(o.value)}
-          className={cn(
-            "rounded px-2 py-1 text-xs font-medium transition-colors",
-            value === o.value
-              ? "bg-[var(--color-selection-wash)] text-[var(--color-text-primary)]"
-              : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]",
-          )}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-  if (!label) return control;
   return (
     <div className="inline-flex items-center gap-2">
       <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
         {label}
       </span>
-      {control}
+      <div className="inline-flex rounded-md border border-[var(--color-border-default)] p-0.5">
+        {options.map((o) => (
+          <button
+            key={o.value}
+            onClick={() => onChange(o.value)}
+            className={cn(
+              "rounded px-2 py-1 text-xs font-medium transition-colors",
+              value === o.value
+                ? "bg-[var(--color-selection-wash)] text-[var(--color-text-primary)]"
+                : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]",
+            )}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -212,7 +203,7 @@ export function FilesIndex({ files, languages, fileHref }: FilesIndexProps) {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-            <Segmented<TreemapSize>
+            <MapControl<TreemapSize>
               label="Area"
               value={sizeBy}
               onChange={setSizeBy}
@@ -221,7 +212,7 @@ export function FilesIndex({ files, languages, fileHref }: FilesIndexProps) {
                 { value: "loc", label: "Lines" },
               ]}
             />
-            <Segmented<TreemapColor>
+            <MapControl<TreemapColor>
               label="Colour"
               value={colorBy}
               onChange={setColorBy}
@@ -263,48 +254,47 @@ export function FilesIndex({ files, languages, fileHref }: FilesIndexProps) {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-text-tertiary)]" />
-            <input
+        {/* One block, so the bar's hairline is the table's top edge. */}
+        <div>
+          <ListToolbar size="sm">
+            <ListSearch
+              label="Filter files by path"
+              placeholder="Filter files by path"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter files by path…"
-              className={cn(FIELD_CLASS, "h-9 w-full pl-8 pr-3 text-sm")}
+              onChange={setQuery}
             />
-          </div>
-          <Segmented<TestFilter>
-            value={testFilter}
-            onChange={setTestFilter}
-            options={[
-              { value: "all", label: "All" },
-              { value: "code", label: "Code" },
-              { value: "tests", label: "Tests" },
-            ]}
-          />
-          {languages.length > 1 && (
-            <select
-              value={langFilter}
-              onChange={(e) => setLangFilter(e.target.value)}
-              className="h-9 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-2 text-sm text-[var(--color-text-secondary)] outline-none focus:border-[var(--color-focus-ring)]"
-            >
-              <option value="">All languages</option>
-              {languages.map((l) => (
-                <option key={l.language} value={l.language}>
-                  {l.language} ({l.count})
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+            <Segmented<TestFilter>
+              variant="line"
+              label="Kind of file"
+              value={testFilter}
+              onChange={setTestFilter}
+              options={[
+                { value: "all", label: "All" },
+                { value: "code", label: "Code" },
+                { value: "tests", label: "Tests" },
+              ]}
+            />
+            {languages.length > 1 && (
+              <ListSelect
+                label="Language"
+                value={langFilter}
+                onChange={setLangFilter}
+                options={[
+                  { value: "", label: "All languages" },
+                  ...languages.map((l) => ({ value: l.language, label: l.language, count: l.count })),
+                ]}
+              />
+            )}
+          </ListToolbar>
 
-        <FilesTable
-          files={tableFiles}
-          fileHref={fileHref}
-          sortKey={sortKey}
-          sortDir={sortDir}
-          onSort={handleSort}
-        />
+          <FilesTable
+            files={tableFiles}
+            fileHref={fileHref}
+            sortKey={sortKey}
+            sortDir={sortDir}
+            onSort={handleSort}
+          />
+        </div>
       </section>
     </div>
   );

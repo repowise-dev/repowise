@@ -959,6 +959,8 @@ def _recompute_report(
     report = analyzer.analyze(
         analyzer_config(repo_path, [pf.file_info.path for pf in parsed_files])
     )
+    if report.clone_note:
+        (status or console).print(f"[yellow]{report.clone_note}[/yellow]")
     if persist and own_index:
         _persist_health(repo_path, report=report)
     hotspots = {p for p, m in git_meta_map.items() if m.get("is_hotspot")}

@@ -4,15 +4,19 @@ resolved items against the stored report, and the exports that print it."""
 from __future__ import annotations
 
 import dataclasses
+import json
 
-from sqlalchemy import delete, update
+import pytest
+from sqlalchemy import delete, select, update
 
 from repowise.core.analysis.health.grading import format_score
+from repowise.core.persistence.crud.analysis.actions import get_action_states
 from repowise.core.persistence.models import (
     DocDriftFinding,
     GitCommitFile,
     GitMetadata,
     HealthFileMetric,
+    HealthFinding,
     PerformanceOpportunity,
 )
 from repowise.core.report.first_look.living import build_living
@@ -311,3 +315,112 @@ async def test_a_cycle_leaves_when_any_member_left_production_but_security_stays
     assert cycle["id"] not in {i["id"] for i in data["baseline"]["resolved"]}
     # Security lists every origin, so the answered secret is still read.
     assert _items(data)[secret["id"]]["status"] == "done"
+
+
+def _dispatch_finding(rid: str, marker: str, public_id: str, **fields) -> HealthFinding:
+    values = {
+        "severity": "high", "function_name": "App.dispatch", "health_impact": 1.5,
+        "line_start": 10, "line_end": 120,
+        "details_json": json.dumps({"ccn": 40, "nloc": 94, "max_nesting": 4,
+                                    "deepest_block": {"start": 20, "end": 60}}),
+        **fields,
+    }
+    return HealthFinding(
+        repository_id=rid, file_path="src/big.py", biomarker_type=marker, public_id=public_id, **values
+    )
+
+
+async def _seed_dispatch(session) -> str:
+    """One function with three findings, the strongest leading its item, and an
+    overload of the same name in the same file."""
+    rid = await _seed(session)
+    await seed_hotspots(session, rid)
+    await session.execute(delete(HealthFinding).where(HealthFinding.file_path == "src/big.py"))
+    session.add_all([
+        _dispatch_finding(rid, "complex_method", "hf_ccn", health_impact=2.0),
+        _dispatch_finding(rid, "nested_complexity", "hf_nest"),
+        _dispatch_finding(rid, "large_method", "hf_size", queue_reason="not_file_lead"),
+        _dispatch_finding(rid, "primitive_obsession", "hf_never", queue_reason="low_value_kind"),
+        _dispatch_finding(
+            rid, "nested_complexity", "hf_other", health_impact=0.2, line_start=200, line_end=260,
+            details_json=json.dumps({"ccn": 12, "nloc": 50, "max_nesting": 5, "symbol_index": 1,
+                                     "deepest_block": {"start": 210, "end": 250}}),
+        ),
+    ])
+    await session.commit()
+    return rid
+
+
+async def _rows(session) -> dict[str, str]:
+    found = await session.execute(
+        select(HealthFinding.public_id, HealthFinding.status).where(
+            HealthFinding.file_path == "src/big.py"
+        )
+    )
+    return dict(found.all())
+
+
+async def _big(session, rid: str, tmp_path) -> dict:
+    data = (await build_living(session, rid, tmp_path, store_missing=True)).to_json()
+    return next(
+        i for i in _items(data).values()
+        if i["rule"] == "finding" and i["locations"][0]["path"] == "src/big.py"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mark", "row", "reads"),
+    [("ack", "acknowledged", "acknowledged"), ("done", "resolved", "done")],
+)
+async def test_an_answer_covers_every_finding_the_item_can_lead_with(
+    async_session, tmp_path, mark, row, reads
+) -> None:
+    rid = await _seed_dispatch(async_session)
+    item = await _big(async_session, rid, tmp_path)
+    assert item["status"] == "open"
+    out = await mark_item(async_session, rid, item["id"], mark, reason="a dispatch table")
+    await async_session.commit()
+
+    assert out["store"] == "health_finding"
+    assert await _rows(async_session) == {
+        "hf_ccn": row, "hf_nest": row, "hf_size": row, "hf_other": "open",
+        "hf_never": "open",
+    }
+    await async_session.execute(
+        delete(HealthFinding).where(HealthFinding.public_id == "hf_other")
+    )
+    await async_session.commit()
+    after = await _big(async_session, rid, tmp_path)
+    assert (after["id"], after["status"]) == (item["id"], reads)
+
+    # A finding the answer never saw is still to do.
+    async_session.add(_dispatch_finding(rid, "nested_complexity", "hf_new"))
+    await async_session.commit()
+    assert (await _big(async_session, rid, tmp_path))["status"] == "open"
+
+
+async def test_a_false_positive_labels_one_detector_and_answers_the_item(
+    async_session, tmp_path
+) -> None:
+    rid = await _seed_dispatch(async_session)
+    item = await _big(async_session, rid, tmp_path)
+    await mark_item(async_session, rid, item["id"], "false_positive", reason="a flat table")
+    await async_session.commit()
+
+    assert await _rows(async_session) == {
+        "hf_ccn": "false_positive", "hf_nest": "open", "hf_size": "open", "hf_other": "open",
+        "hf_never": "open",
+    }
+    after = await _big(async_session, rid, tmp_path)
+    assert (after["id"], after["status"], after["status_reason"]) == (
+        item["id"], "acknowledged", "a flat table",
+    )
+
+    async_session.add(_dispatch_finding(rid, "complex_conditional", "hf_new", health_impact=3.0))
+    await async_session.commit()
+    assert (await _big(async_session, rid, tmp_path))["status"] == "open"
+    # The next answer is the one that counts.
+    await mark_item(async_session, rid, item["id"], "done")
+    await async_session.commit()
+    assert set((await _rows(async_session)).values()) == {"false_positive", "resolved", "open"}
+    assert await get_action_states(async_session, rid) == {}

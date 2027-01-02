@@ -23,7 +23,7 @@ from collections.abc import AsyncIterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 import structlog
-from tenacity import RetryError, retry
+from tenacity import RetryError
 
 from repowise.core.providers._litellm import gateway_url, import_litellm
 from repowise.core.providers.llm.base import (
@@ -37,9 +37,8 @@ from repowise.core.providers.llm.base import (
     fallback_model_option,
     is_temperature_rejection,
     normalize_stop_reason,
-    provider_retry_stop,
-    provider_retry_wait,
-    provider_should_retry,
+    provider_error_from,
+    provider_retry,
     rate_limit_error_from,
     record_generation_cost,
     remember_temperature_rejection,
@@ -286,10 +285,7 @@ def _litellm_model_options(fallback_model: str) -> tuple[ProviderModelOption, ..
 
 def _litellm_error(exc: BaseException, message: str) -> ProviderError:
     """Wrap a LiteLLM failure, keeping the HTTP status the SDK carried."""
-    status_code = getattr(exc, "status_code", None)
-    return ProviderError(
-        "litellm", message, status_code=status_code if isinstance(status_code, int) else None
-    )
+    return provider_error_from("litellm", exc, message)
 
 
 class LiteLLMProvider(BaseProvider):
@@ -364,8 +360,7 @@ class LiteLLMProvider(BaseProvider):
             _litellm_supported_reasoning_modes(self._model),
             detail="LiteLLM reasoning support comes from litellm.supports_reasoning().",
         )
-        if self._rate_limiter:
-            await self._rate_limiter.acquire(estimated_tokens=max_tokens)
+        await self._admit(max_tokens)
 
         try:
             return await self._generate_with_retry(
@@ -382,12 +377,7 @@ class LiteLLMProvider(BaseProvider):
                 f"All retries exhausted: {exc}",
             ) from exc
 
-    @retry(
-        retry=provider_should_retry,
-        stop=provider_retry_stop,
-        wait=provider_retry_wait,
-        reraise=True,
-    )
+    @provider_retry
     async def _generate_with_retry(
         self,
         system_prompt: str,

@@ -849,7 +849,10 @@ body {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* Not a short duration: with the default `transition-property: all` that puts
+       a transition on every element, and Mermaid then measures its drawing at the
+       old values and sizes it far too large. */
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }

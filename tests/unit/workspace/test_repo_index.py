@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from sqlalchemy import delete, select, update
+
 from repowise.core.ingestion.models import Symbol
+from repowise.core.persistence.models import GraphEdge, WikiSymbol
 from repowise.core.workspace.repo_index import open_repo_index, open_workspace_index
 
 from ._repo_index import make_repo_index
@@ -125,6 +128,42 @@ class TestOpening:
             await workspace.close()
 
 
+    async def test_held_symbols_stand_in_until_the_store_has_others(self, tmp_path: Path) -> None:
+        index = await make_repo_index(
+            tmp_path,
+            {"a.py": [_symbol("f", 1, 2)]},
+            external_edges=[("a.py", "external:pkg", ["One"])],
+        )
+        held = index.stored_symbols()
+        try:
+            await index.session.execute(update(GraphEdge).values(imported_names_json='["Two"]'))
+            await index.session.commit()
+            same = await open_repo_index("alpha", tmp_path, held)
+            await same.close()
+            assert same.symbols_for_file("a.py") is index.symbols_for_file("a.py")
+            assert same.symbol_named("f") is index.symbol_named("f")
+            # Imports have no write time to compare, so they are always read.
+            assert same.external_import_edges()[0].imported_names == ("Two",)
+
+            # As the MCP server corrects a row: it names no write time. A clock that
+            # went back writes one that is not the newest.
+            await index.session.execute(update(WikiSymbol).values(start_line=2))
+            assert (await index.session.scalar(select(WikiSymbol.updated_at))) > held.stamp[1]
+            await index.session.execute(update(WikiSymbol).values(updated_at=held.stamp[1]))
+            await index.session.commit()
+            moved = await open_repo_index("alpha", tmp_path, held)
+            await moved.close()
+            assert moved.symbols_for_file("a.py")[0].start_line == 2
+
+            await index.session.execute(delete(WikiSymbol))
+            await index.session.commit()
+            gone = await open_repo_index("alpha", tmp_path, held)
+            await gone.close()
+            assert gone.files() == set()
+        finally:
+            await index.close()
+
+
 class TestFromSymbols:
     def _indexed(self, name: str, start: int, end: int, path: str = "a.py"):
         from repowise.core.workspace.repo_index import IndexedSymbol
@@ -151,6 +190,7 @@ class TestFromSymbols:
         assert index.symbol_named("inner") is inner
         assert index.repo_id == "r1"
         assert index.session is None
+        assert index.stored_symbols() is None  # no store to compare them with later
 
     def test_a_name_lookup_can_reach_past_the_loaded_files(self) -> None:
         from repowise.core.workspace.repo_index import RepoIndex

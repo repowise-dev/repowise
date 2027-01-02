@@ -51,6 +51,12 @@ _DECLARATOR = "variable_declarator"
 _RESOURCE = "resource"  # ``try (var res = open())``
 _CATCH = "catch_clause"
 _CATCH_PARAM = "catch_formal_parameter"  # ``catch (IOException e)``
+_SPREAD_PARAM = "spread_parameter"  # ``String... names``
+_INSTANCEOF = "instanceof_expression"
+# ``case String s`` and a part of ``case Point(int x, var y)``.
+_PATTERNS = frozenset({"type_pattern", "record_pattern_component"})
+_BINDERS = frozenset({_CATCH_PARAM, _SPREAD_PARAM})
+_NO_TYPE = frozenset({"modifiers", "line_comment", "block_comment", _DECLARATOR})
 _ENHANCED_FOR = "enhanced_for_statement"
 _METHOD_INVOCATION = "method_invocation"
 _METHOD_REFERENCE = "method_reference"  # ``Integer::parseInt``
@@ -64,11 +70,61 @@ _CONDITIONAL_KINDS = frozenset({"switch_expression", "switch_statement"})
 _SCOPE_BOUNDARIES = frozenset({"lambda_expression", "class_body"})
 
 
+def _bound_type(name: Node) -> str | None:
+    """The type of a name bound outside a typed declaration: a caught exception
+    (empty for ``A | B e``, which has no one type to write), or a varargs parameter, which the
+    method sees as an array."""
+    holder = name.parent
+    if holder is not None and holder.type == _DECLARATOR:
+        holder = holder.parent
+    if holder is None or holder.type not in _BINDERS:
+        return None
+    kinds = [c for c in holder.named_children if c.type not in _NO_TYPE and c != name]
+    typ = next(iter(kinds), None)
+    if typ is None:
+        return None
+    if typ.type == "catch_type" and sum("comment" not in c.type for c in typ.named_children) != 1:
+        return ""
+    text = node_text(typ)
+    return f"{text}[]" if holder.type == _SPREAD_PARAM else text
+
+
+def _pattern_name(node: Node) -> Node | None:
+    """The name a pattern declares, last in ``case String s``."""
+    if node.type in _PATTERNS and node.named_children:
+        return node.named_children[-1]
+    return node.child_by_field_name("name") if node.type == _INSTANCEOF else None
+
+
+def _pattern_names(fn_node: Node) -> frozenset[str]:
+    """Names a pattern in *fn_node* declares."""
+    names: set[str] = set()
+    stack = [fn_node]
+    while stack:
+        node = stack.pop()
+        name = _pattern_name(node)
+        if name is not None:
+            names.add(node_text(name))
+        stack.extend(node.named_children)
+    return frozenset(names)
+
+
 class JavaDeclaredTypes(DeclaredTypes):
-    """Java declarations, including explicit types implied by a ``var`` initializer."""
+    """Java declarations, including explicit types implied by a ``var`` initializer,
+    a caught exception and a varargs parameter."""
+
+    def reaches(self, name: Node, start_line: int, end_line: int) -> bool:
+        """False for a caught exception whose handler does not hold the lines:
+        it ended, and the same name is a field or another variable there."""
+        handler = name.parent.parent if name.parent is not None else None
+        if handler is None or handler.type != _CATCH:
+            return True
+        return handler.start_point[0] < start_line and end_line <= handler.end_point[0] + 1
 
     def of(self, name: Node) -> str | None:
         declared = super().of(name)
+        if declared is None:
+            declared = _bound_type(name)
         if declared is not None:
             return declared
         holder = name.parent
@@ -110,7 +166,9 @@ class JavaDefUseDialect(BaseDefUseDialect):
         if param is None:
             return (), None
         kinds = next((c for c in param.named_children if c.type == "catch_type"), None)
-        types = tuple(node_text(t) for t in kinds.named_children) if kinds else ()
+        types = tuple(
+            node_text(t) for t in (kinds.named_children if kinds else ()) if "comment" not in t.type
+        )
         name = param.child_by_field_name("name")
         return types, node_text(name) if name is not None else None
 
@@ -139,6 +197,9 @@ class JavaDefUseDialect(BaseDefUseDialect):
                 out.append(self._occ(first))
             return
         super().collect_reads(node, out)
+
+    def pattern_names(self, fn_node: Node) -> frozenset[str]:
+        return _pattern_names(fn_node)
 
     # -- public contract ------------------------------------------------------
 
@@ -170,13 +231,14 @@ class JavaDefUseDialect(BaseDefUseDialect):
 
     def _own_receiver(self, fn_node: Node, lmap: LanguageNodeMap) -> Receiver | None:
         """``this`` for an instance method or constructor, where a bare name
-        can also be a field; a ``static`` method has none. A lambda has none
-        of its own: it reaches the enclosing method's (``receiver``)."""
+        can also be a field; a ``static`` method has none, but a bare name can
+        still be a static field. A lambda has none of its own: it reaches the
+        enclosing method's (``receiver``)."""
         if fn_node.type in lmap.lambda_kinds:
             return NO_RECEIVER
         modifiers = next((c for c in fn_node.named_children if c.type == "modifiers"), None)
         if modifiers is not None and any(c.type == "static" for c in modifiers.children):
-            return NO_RECEIVER
+            return self._receiver(frozenset(), implicit=True)
         return self._receiver(lmap.self_identifiers, implicit=True)
 
     def _binder_identifier(self, node: Node) -> Node | None:
@@ -184,6 +246,8 @@ class JavaDefUseDialect(BaseDefUseDialect):
         if named is not None and named.type in self.identifier_kinds:
             return named
         for child in node.named_children:
+            if child.type == "modifiers":  # ``@Ann String... xs``: ``Ann`` binds nothing
+                continue
             found = self._binder_identifier(child)
             if found is not None:
                 return found
@@ -275,6 +339,9 @@ class JavaDefUseDialect(BaseDefUseDialect):
             if first is not None and first.type in self.identifier_kinds:
                 uses.append(self._occ(first))
             return
+        if t == _INSTANCEOF or t in _PATTERNS:
+            self._pattern(node, defs, uses)
+            return
         if t in _CONDITIONAL_KINDS:
             self._process_may_def(node, defs, uses)
             return
@@ -289,6 +356,16 @@ class JavaDefUseDialect(BaseDefUseDialect):
             return
         for child in node.named_children:
             self._process(child, defs, uses)
+
+    def _pattern(self, node: Node, defs: list[Occurrence], uses: list[Occurrence]) -> None:
+        """``o instanceof String s`` and ``case String s`` declare ``s``."""
+        self._process(node.child_by_field_name("left"), defs, uses)
+        self._process(node.child_by_field_name("pattern"), defs, uses)
+        name = _pattern_name(node)
+        start = len(defs)
+        if name is not None and name.type in self.identifier_kinds:
+            defs.append(self._occ(name))
+            self._declare(defs, start, node)
 
     # -- write-target extraction ----------------------------------------------
 
@@ -307,3 +384,46 @@ class JavaDefUseDialect(BaseDefUseDialect):
 
 
 DIALECT = JavaDefUseDialect()
+
+# JDK exceptions no method has to declare. One missing here is declared for
+# nothing, which still compiles.
+_UNCHECKED = frozenset(
+    {
+        "ArithmeticException", "ArrayIndexOutOfBoundsException", "AssertionError",
+        "ClassCastException", "ConcurrentModificationException", "DateTimeException",
+        "DateTimeParseException", "Error", "IllegalArgumentException", "IllegalStateException",
+        "IndexOutOfBoundsException", "LinkageError", "NoClassDefFoundError",
+        "NoSuchElementException", "NullPointerException", "NumberFormatException",
+        "OutOfMemoryError", "PatternSyntaxException", "RejectedExecutionException",
+        "RuntimeException", "SecurityException", "StackOverflowError",
+        "UncheckedIOException", "UnsupportedOperationException",
+    }
+)  # fmt: skip
+_COVERS_ALL = frozenset({"Throwable", "Exception", "java.lang.Throwable", "java.lang.Exception"})
+
+
+def _last_name(typ: str) -> str:
+    return typ.rsplit(".", 1)[-1]
+
+
+def _may_need_declaring(typ: str) -> bool:
+    """False for an unchecked JDK type, written short or in full."""
+    short = _last_name(typ)
+    return short not in _UNCHECKED or (typ != short and not typ.startswith("java."))
+
+
+def declared_types(own: tuple[str, ...], caught: tuple[str, ...]) -> tuple[str, ...]:
+    """What a helper declares: the types its host does (*own*) and, unless
+    those cover them, the checked ones of those *caught* around its lines."""
+    needed = [t for t in caught if _may_need_declaring(t)]
+    if any(t in _COVERS_ALL for t in own):
+        needed = [t for t in needed if _last_name(t) == "Throwable"]
+    return tuple(dict.fromkeys((*own, *needed)))
+
+
+def thrown_types(fn_node: Node) -> tuple[str, ...]:
+    """The types *fn_node*'s own ``throws`` clause names."""
+    clause = next((c for c in fn_node.named_children if c.type == "throws"), None)
+    if clause is None:
+        return ()
+    return tuple(node_text(t) for t in clause.named_children if "comment" not in t.type)

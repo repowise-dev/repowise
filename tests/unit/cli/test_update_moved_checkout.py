@@ -236,7 +236,9 @@ def test_update_adopts_before_any_write_and_not_on_dry_run(tmp_path, monkeypatch
 
     monkeypatch.setattr(cmd, "adopt_moved_repo_best_effort", _adopt)
     monkeypatch.setattr(
-        cmd, "_start_run", lambda opts: SimpleNamespace(repo_path=None, workspace_lock_root=None)
+        cmd,
+        "_start_run",
+        lambda opts: SimpleNamespace(repo_path=None, workspace_lock_root=None, timings=None),
     )
     monkeypatch.setattr(
         cmd,

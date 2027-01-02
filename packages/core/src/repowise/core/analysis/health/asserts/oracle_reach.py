@@ -70,22 +70,16 @@ there is no repo-wide quantity to store. The subset relation holds only while
 ``max_depth`` stays within the closure's forward bound, which is what
 ``CLOSURE_FORWARD_DEPTH`` records and a test pins.
 
-**What that argument does not cover is the reverse edit.** This marker's verdict
-is now a function of another file's contents, and an incremental run re-reports
-only the files in its own changed set. A helper that loses its assertions leaves
-every test delegating to it stale until that test's own file is next edited: the
-closure walks those files, but ``_performance_only_config`` disables a
-``test_quality`` detector on them and the report is filtered back to the changed
-set afterwards. The perf passes this one is modelled on do not have that gap,
-because ``performance`` is the dimension both of those filters make an exception
-for. It is tolerable for an advisory marker that never scores, and the honest
-statement is that the staleness is bounded by the next edit to the test, not
-that it cannot arise.
+**The reverse edit has its own pass.** A helper that loses its assertions, or a
+call to it that comes or goes, moves the verdict of tests nobody edited.
+``OracleCalls.files_of_moved_reach`` names their files, and ``health.neighbours`` judges
+them again together with the helpers they reach.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections import defaultdict
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -226,6 +220,69 @@ def collect_cross_file_oracles(
     return out
 
 
+class OracleCalls:
+    """The binding calls of a graph, with those that an update took away."""
+
+    def __init__(self, graph: Any, moved: Iterable[tuple[str, str, Any, Any]] = ()) -> None:
+        """*moved* has each edge's ends and its attributes before and after."""
+        self._graph = graph
+        self._gone_callers: dict[str, set[str]] = defaultdict(set)
+        #: The calls that bind on one side only.
+        self.moved: list[tuple[str, str]] = []
+        for source, target, before, after in moved:
+            if _binds(before) == _binds(after):
+                continue
+            self.moved.append((source, target))
+            if _binds(before):
+                self._gone_callers[target].add(source)
+
+    def _callers(self, nodes: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for node in nodes:
+            out |= self._gone_callers.get(node, set())
+            if node in self._graph:
+                out.update(u for u, _, data in self._graph.in_edges(node, data=True) if _binds(data))
+        return out
+
+    def _callees(self, nodes: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for node in nodes:
+            if node in self._graph:
+                out.update(v for _, v, data in self._graph.out_edges(node, data=True) if _binds(data))
+        return out
+
+    def files_of_moved_reach(
+        self, edited: Iterable[str], holds_oracles: Callable[[str], bool]
+    ) -> set[str]:
+        """Files with a caller whose way to an oracle moved, within ``DEFAULT_MAX_DEPTH``.
+
+        Its end moved when the oracle is one of the *edited* functions. A call on the way
+        moved when it leads to a file that *holds_oracles*, at once or by one more call.
+        """
+        near = self._callers(edited)
+        nodes = near | self._callers(near)
+        for source, target in self.moved:
+            if holds_oracles(file_of_symbol(target)):
+                nodes |= {source} | self._callers({source})
+            # A second call that went is a moved call itself, handled above.
+            elif any(holds_oracles(file_of_symbol(n)) for n in self._callees({target})):
+                nodes.add(source)
+        return {file_of_symbol(node) for node in nodes}
+
+    def files_reached(self, symbols: Collection[str]) -> set[str]:
+        """The files an oracle of *symbols* can be in."""
+        near = self._callees(symbols)
+        return {file_of_symbol(node) for node in near | self._callees(near)}
+
+
+def _binds(data: Mapping[str, Any] | None) -> bool:
+    return (
+        data is not None
+        and data.get("edge_type") == "calls"
+        and data.get("resolution_origin") in BINDING_ORIGINS
+    )
+
+
 def _resolve_one(
     path: str,
     fn: Any,
@@ -291,11 +348,8 @@ def _binding_adjacency(graph: Any) -> dict[str, tuple[str, ...]]:
     except Exception:
         return {}
     for source, target, data in edges:
-        if data.get("edge_type") != "calls":
-            continue
-        if data.get("resolution_origin") not in BINDING_ORIGINS:
-            continue
-        out.setdefault(source, []).append(target)
+        if _binds(data):
+            out.setdefault(source, []).append(target)
     return {k: tuple(v) for k, v in out.items()}
 
 

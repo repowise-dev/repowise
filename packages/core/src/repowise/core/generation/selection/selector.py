@@ -307,8 +307,7 @@ def count_eligible_file_pages(
 def file_page_eligible(parsed: Any, *, is_hotspot: bool) -> bool:
     """Whether *parsed* clears every per-file gate of file-page selection.
 
-    Repo-wide gates (cap, near-clone dedupe) are not asked: an update rendering
-    the file alone would still give it a page.
+    Repo-wide gates (cap, near-clone dedupe) are not asked: one file cannot answer them.
     """
     return (
         _is_code_file(parsed)
@@ -328,14 +327,14 @@ def file_page_eligible(parsed: Any, *, is_hotspot: bool) -> bool:
 
 def near_clone_paths(
     parsed_files: Iterable[Any], pagerank: dict[str, float], *, enabled: bool = True
-) -> set[str]:
-    """Code files selection leaves out as near-clones of a sibling it keeps.
+) -> dict[str, str]:
+    """Code files selection leaves out as near-clones, each with the sibling it keeps.
 
     Generation, its plan and the file-page scope all ask this one question, so
     they agree on which files are meant to have a page.
     """
     if not enabled:
-        return set()
+        return {}
     from ..page_generator.helpers import _select_clone_representatives
 
     return _select_clone_representatives([p for p in parsed_files if _is_code_file(p)], pagerank)
@@ -568,6 +567,32 @@ def _rank_symbol_candidates(
     # never loses a slot it had; those only hand theirs to the next symbol.
     ranked = _capped_per_file([c for c in eligible if c[1][0] not in test_paths])
     return ranked, keep, winners
+
+
+def select_spotlights(
+    graph_builder: Any, parsed_files: Iterable[Any], config: Any
+) -> dict[tuple[str, str], str]:
+    """The spotlights a full index of *parsed_files* writes: ``target -> symbol id``.
+
+    An update holds the whole repository's files and graph, so it renders and
+    retires by this choice, never by one among the files it re-renders.
+    """
+    parsed = list(parsed_files)
+    pagerank = graph_builder.pagerank()
+    losers = near_clone_paths(parsed, pagerank, enabled=getattr(config, "dedupe_near_clones", True))
+    ranked, keep, winners = _rank_symbol_candidates(
+        SelectionInputs(
+            parsed_files=[p for p in parsed if p.file_info.path not in losers],
+            pagerank=pagerank,
+            betweenness={},
+            community={},
+            community_info=None,
+            git_meta_map=None,
+            config=config,
+            symbol_uses=graph_builder.symbol_uses(),
+        )
+    )
+    return {target: winners[target] for _, target in ranked[:keep]}
 
 
 def _layer_map_from_kg(

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -115,6 +115,7 @@ class _GenerationRun:
         timings: Any | None = None,
         on_warning: Callable[[str], None] | None = None,
         persisted_page_ids: set[str] | None = None,
+        kept_page_ids: Collection[str] = (),
         on_embed: Callable[[int, bool], None] | None = None,
     ) -> None:
         self.gen = gen
@@ -123,6 +124,8 @@ class _GenerationRun:
         # The page ids the store holds, read once on first need. See
         # ``_new_vectors_only``.
         self._stored_vector_ids: set[str] | None = None
+        # The lookups of levels._repo_indexes, built by the first level that asks.
+        self.repo_indexes: tuple | None = None
         # Scoped generation: when set, a level emits a page only if its id is
         # in this set (and not already completed). None means "every page the
         # selection allows", the historical behaviour. The whole repo is still
@@ -211,7 +214,7 @@ class _GenerationRun:
         self.completed_page_summaries: dict[str, str] = {}
         # Module pages written this run, by target, for the map pages above them.
         self.module_page_content: dict[str, str] = {}
-        self.completed_ids: set[str] = set()
+        self.completed_ids: set[str] = set(kept_page_ids)
         self.job_id: str | None = None
         self.file_page_contexts: dict[str, FilePageContext] = {}
 
@@ -240,6 +243,14 @@ class _GenerationRun:
     # ------------------------------------------------------------------
     # Setup
     # ------------------------------------------------------------------
+
+    @cached_property
+    def repo_files(self) -> dict[str, Any]:
+        """``path -> ParsedFile`` of the whole repository, also when the run holds a slice."""
+        return {
+            **indexed_parsed_files(self.graph_builder, self.parsed_files),
+            **{p.file_info.path: p for p in self.parsed_files},
+        }
 
     @cached_property
     def external_systems(self) -> list[dict]:
@@ -304,6 +315,25 @@ class _GenerationRun:
             )
 
         return [title for page_id, title in stored_titles(prior).items() if not goes(page_id)]
+
+    def _new_near_copies(self, copies: dict[str, str]) -> set[str]:
+        """Of *copies* (file: the one kept for it), those an update writes no page for.
+
+        One with a page is kept current; the sweep after the run decides whether it goes.
+        One whose group has no page, here or stored, is written.
+        """
+        paged = {
+            page_id
+            for page_id, page in self.gen._prior_pages.items()
+            if page.freshness_status != "tombstone"
+        }
+        rendered = {p.file_info.path for p in self.parsed_files}
+        return {
+            path
+            for path, kept in copies.items()
+            if compute_page_id("file_page", path) not in paged
+            and (kept in rendered or compute_page_id("file_page", kept) in paged)
+        }
 
     def _flow_page_count(self) -> int:
         """Flow pages this run will emit; none on a file-pages-only update."""
@@ -378,11 +408,15 @@ class _GenerationRun:
         # scoring budget. Entry points are never dropped.
         parsed_files_for_selection = self.parsed_files
         with timed(self.timings, "generation.setup.near_clones"):
-            drop_paths = near_clone_paths(
-                code_files,
+            # Among the whole repository: an update holds one file of a group and
+            # would take it for the only one.
+            near_copies = near_clone_paths(
+                self.repo_files.values(),
                 self.pagerank,
                 enabled=getattr(self.config, "dedupe_near_clones", True),
             )
+            is_update = len(self.repo_files) > len(self.parsed_files)
+            drop_paths = self._new_near_copies(near_copies) if is_update else set(near_copies)
         if drop_paths:
             log.info("page_selection.clone_dedupe", dropped=len(drop_paths))
             code_files = [p for p in code_files if p.file_info.path not in drop_paths]
@@ -420,6 +454,9 @@ class _GenerationRun:
                 )
             )
 
+        if getattr(self.config, "file_pages_only", False):
+            self._select_moved_spotlights(selection)
+
         self.selection = selection
         self.gen.selection = selection
         self.sel_file_paths = set(selection.file_page_paths)
@@ -446,6 +483,27 @@ class _GenerationRun:
                 -self.pagerank.get(p.file_info.path, 0.0),
             ),
         )
+
+    def _select_moved_spotlights(self, selection: Any) -> None:
+        """The repository's spotlights whose stored page is not what this run renders.
+
+        This run holds only the changed files, and the most used symbols among
+        them are not the repository's. A change also moves pages outside them:
+        a new caller is listed on the page of the symbol it calls, and can earn
+        that symbol a page.
+        """
+        from ..selection.selector import select_spotlights
+
+        chosen = select_spotlights(self.graph_builder, self.repo_files.values(), self.config)
+        self.graph_builder.spotlight_picks = chosen
+        moved = {
+            target: symbol_id
+            for target, symbol_id in chosen.items()
+            if (found := _levels.spotlight_symbol(self.repo_files, target, symbol_id))
+            and not self.gen.spotlight_is_current(*found, self.graph)
+        }
+        selection.symbol_spotlights = list(moved)
+        selection.spotlight_symbol_ids = moved
 
     async def _name_concept_groups(self) -> None:
         """Give every concept group a title, a scope and a section, in one call.
@@ -661,7 +719,10 @@ class _GenerationRun:
         # imports-type edges only, and excludes support paths — and the wiki's
         # file cards already cite its steps. One tour, every surface.
         if self.kg_ctx.available and self.kg_ctx.get_graph_mode():
-            self.tour_stops = [dict(s) for s in self.kg_ctx.get_tour()]
+            # The page ids are added to the stored graph after a run: not part of a stop.
+            self.tour_stops = [
+                {k: v for k, v in s.items() if k != "wikiPageIds"} for s in self.kg_ctx.get_tour()
+            ]
         if not self.tour_stops:
             # Tour: ordered stops over the selected file/infra pages + overview.
             stops = build_tour(
@@ -935,8 +996,8 @@ class _GenerationRun:
             )
             all_pages.extend(pages)
 
-        # Level 4 is the last reader of the per-file contexts, and there is one
-        # per code file. Dropping them here rather than at the end of the run
+        # Level 4 is the last reader of the per-file contexts, and a full run
+        # has one per code file. Dropping them here rather than at the end of the run
         # keeps them out of levels 6-8 and out of _finalize, whose interlinking
         # and related-pages passes are themselves the memory-heaviest part of a
         # large run (issue #1394). Every later level works off pages, the graph

@@ -223,7 +223,7 @@ def dependency_rows(
     rows += [
         {"kind": "dependency", "change": "removed", **base[k]} for k in base.keys() - head.keys()
     ]
-    return sorted(rows, key=lambda r: (r["change"], r["ecosystem"], r["name"]))
+    return sorted(rows, key=lambda r: (r["change"], r["ecosystem"], r["name"], r["manifest"]))
 
 
 def _well_formed(blobs: Mapping[str, bytes]) -> None:

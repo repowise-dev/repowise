@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from repowise.core.config_text import load_json
 
+from ...framework_facts.npm import npm_dependency_names
 from ..pnpm_workspace import read_pnpm_workspace_patterns
 from .exports import _build_exports_map
 
@@ -103,7 +104,8 @@ def _expand_member_dirs(repo_path: Path, declared: _WorkspaceDeclaration) -> lis
 
 
 def build_workspace_info(repo_path: Path | None) -> dict[str, dict[str, Any]]:
-    """Return ``{pkg_name: {"dir": <posix>, "exports": {...}, "main": str|None}}``."""
+    """Return ``{pkg_name: {"dir": <posix>, "exports": {...}, "main": str|None,
+    "dependencies": <names>}}``."""
     if repo_path is None or not repo_path.is_dir():
         return {}
     declared = _read_workspace_declaration(repo_path)
@@ -132,6 +134,7 @@ def build_workspace_info(repo_path: Path | None) -> dict[str, dict[str, Any]]:
             "dir": rel,
             "exports": _build_exports_map(ws_data),
             "main": _entry_hint(ws_data),
+            "dependencies": npm_dependency_names(ws_data),
         }
     return result
 

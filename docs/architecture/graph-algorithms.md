@@ -199,8 +199,8 @@ rebuild.
 | Declarations or imports change, or files are added or removed | Python, JavaScript, TypeScript, Go, C, C++, as long as the edit reaches at most eight files, or half of the files with code to resolve. The half is a fifth when one of the files it reaches is code in a language other than Python, JavaScript, TypeScript or Go |
 
 `state.json` records under `graph_update` which path ran and why, how many files
-were edited and indexed, and, for an edit that reaches too many files, the name
-most of them share. `REPOWISE_INCREMENTAL_GRAPH=0` always rebuilds the graph in
+were edited and indexed, and, for an edit that reaches too many files, what kind
+of link brought in most of them and the name most of them share. `REPOWISE_INCREMENTAL_GRAPH=0` always rebuilds the graph in
 full.
 
 ---
@@ -311,7 +311,7 @@ except nx.PowerIterationFailedConvergence:
     return {node: 1.0 / n for node in filtered.nodes()}
 ```
 
-`pagerank` (in `ingestion/graph/_pagerank.py`) is networkx's own pure-Python power iteration with the same arguments and scores as `nx.pagerank`, so ranking needs no scipy.
+`pagerank` (in `ingestion/graph/_pagerank.py`) is networkx's own pure-Python power iteration with the same arguments and scores as `nx.pagerank`, so ranking needs no scipy. An unweighted graph without personalization, which every stored score comes from, takes the same steps in the same order on numpy arrays, so its scores are equal in every bit.
 
 If PageRank doesn't converge, every file gets equal score `1/N`. This is safe; no file gets unfairly prioritized.
 
@@ -746,7 +746,7 @@ In-degree = 0 doesn't always mean dead code. Repowise applies several filters:
 - **Non-code files** (JSON, YAML, Markdown): No import semantics at all.
 - **Framework patterns** (`*Handler`, `*Plugin`, `*Middleware`): Loaded dynamically, not via imports.
 
-After filtering, an unreachable file starts at a confidence of 0.6, the most a whole file can have. Anything that speaks against it (its name or path written in another file, a folder where nothing is reached, a mark something may look for, a language we resolve weakly) lowers it to 0.4: it needs a look and leaves the default list. The date of the last commit is shown as a fact and does not move the score.
+After filtering, an unreachable file starts at a confidence of 0.6, the most a whole file can have. Anything that speaks against it (its name or path written in another file, a folder where nothing is reached, a mark something may look for, a language we resolve weakly) lowers it to 0.4: it is less certain, for review, and leaves the default list. The date of the last commit is shown as a fact and does not move the score.
 
 ---
 

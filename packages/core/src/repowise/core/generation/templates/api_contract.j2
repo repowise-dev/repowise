@@ -7,7 +7,7 @@
 {%- set schema_word = labels.type_plural if ctx.schemas | length != 1 else labels.type_singular -%}
 # {{ labels.api_contract }}: {{ ctx.file_path }}
 
-**{{ labels.language }}:** {{ ctx.language }} | **{{ labels.operations }}:** {{ (ctx.routes or ctx.endpoints) | length }} | **{{ labels.types }}:** {{ ctx.schemas | length }}
+**{{ labels.language }}:** {{ ctx.language | language_name }} | **{{ labels.operations }}:** {{ (ctx.routes or ctx.endpoints) | length }} | **{{ labels.types }}:** {{ ctx.schemas | length }}
 
 ## {{ labels.overview }}
 

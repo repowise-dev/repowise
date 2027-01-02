@@ -221,12 +221,10 @@ async def test_removing_many_absent_files(session, tmp_path) -> None:
 
     assert await prune_fix_events_for_missing_paths(session, rid, {"kept.py"}) == _MANY
 
-    import pathspec
-
     from repowise.core.pipeline.incremental.rescore import _load_git_meta
 
     _, excluded = await _load_git_meta(
-        session, rid, tmp_path, [], pathspec.PathSpec.from_lines("gitwildmatch", ["src/"])
+        session, rid, tmp_path, [], ["src/"]
     )
     assert len(excluded) == _MANY
     assert (await session.execute(select(GitMetadata))).first() is None

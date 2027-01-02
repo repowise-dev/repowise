@@ -454,6 +454,9 @@ class BasePerfDialect:
     # Nodes whose children are statements run in order (a block, a case body):
     # where :meth:`runs_once_in_loop` looks for a later exit. Empty = no gate.
     statement_block_kinds: frozenset[str] = frozenset()
+    # Whether a call :meth:`runs_once_in_loop` names is left out of the findings.
+    # Off, it is still reported and only :meth:`not_batchable` reads the answer.
+    drops_run_once_calls: bool = True
     # Jumps that start the next pass before a later exit is reached.
     _LOOP_BACK = frozenset({"continue_statement", "goto_statement"})
     # Methods that grow a sequence in call order (``append`` / ``push``).
@@ -500,6 +503,11 @@ class BasePerfDialect:
             condition is not None and self._reads(condition, results)
         )
         return "turn_loop" if carried else None
+
+    def asks_collaborator(self, call: Node, loop: Node) -> bool:
+        """*call* goes to the element of *loop* itself, which is one of several
+        implementations (a provider, a listener), not a row of data."""
+        return False
 
     def _bound_by(self, node: Node) -> tuple[Node | None, Node | None]:
         """``(target, value)`` of a binding statement that is not a loop header."""

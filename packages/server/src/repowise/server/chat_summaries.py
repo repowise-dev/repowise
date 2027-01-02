@@ -88,7 +88,7 @@ def _dead_code_summary(result: dict[str, Any]) -> str:
     high_count = tiers.get("high", {}).get("count", 0)
     total = summary.get("total_findings", 0)
     lines = summary.get("deletable_lines", 0)
-    line = f"{total} findings ({high_count} high-confidence), {lines} deletable lines"
+    line = f"{total} findings ({high_count} high-confidence), {lines} lines safe to delete"
     if more := need_a_look_text(left_out(summary), "ask for the low tier"):
         line += f"; {more}"
     if not_judged := not_judged_text(summary.get("not_judged") or {}, units=False):

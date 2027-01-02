@@ -84,7 +84,7 @@ describe("CouplingAreaPairList", () => {
     // Said once, over the hidden pairs; the layered ones sit in their own group.
     expect(screen.getAllByText("No import link between the areas")).toHaveLength(1);
     const linked = screen.getByRole("region", { name: "Import link between the areas" });
-    expect(linked.textContent).toContain("9 file pairs with no direct import (90%)");
+    expect(linked.textContent).toContain("9 pairs of source files with no import found between them (90%)");
     // Nothing unexplained and no import link: its own group, not a claimed import.
     const other = screen.getByRole("region", { name: "Other area pairs" });
     expect(other.textContent).toContain("All explained");
@@ -111,6 +111,16 @@ describe("CouplingAreaPairList", () => {
     renderList(data);
     expect(screen.getByText(/predates the dependency check/)).toBeTruthy();
     expect(screen.queryByText(/Every area pair/)).toBeNull();
+  });
+});
+
+describe("area coupling copy", () => {
+  const { pairHeadline, unexplained } = DEFAULT_AREA_COUPLING_COPY;
+
+  it("does not say the other file pairs have an import", () => {
+    expect(pairHeadline(5, 14)).toBe("5 of 14 file pairs are source files with no import found between them.");
+    expect(pairHeadline(1, 14)).toBe("1 of 14 file pairs is two source files with no import found between them.");
+    expect(unexplained(1, 20)).toBe("1 pair of source files with no import found between them (20%)");
   });
 });
 

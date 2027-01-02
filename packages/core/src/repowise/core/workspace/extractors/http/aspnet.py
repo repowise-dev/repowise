@@ -32,6 +32,7 @@ from repowise.core.ingestion.framework_routes import aspnet_groups, aspnet_route
 from ..base import line_at
 from ..calls import code_matches, outside_comments
 from ..langs import CSHARP
+from ..strings import match_paren
 from .dialect import build_provider_contract
 from .mounts import compose_prefix, declare_mount, declared_mount, group_prefixes
 
@@ -72,6 +73,14 @@ _ASPNET_ACTION_ROUTE_RE = re.compile(
     r"""\bRoute\s*\(\s*(?:template\s*[=:]\s*)?['"]([^'"]+)['"]""",
     re.IGNORECASE,
 )
+
+# A minimal-API group, and a call chained on another. The lookbehind keeps a long
+# word (an embedded base64 string) from being rescanned from each of its letters. A prefix
+# built from parts is not read.
+_MAP_GROUP_RE = re.compile(
+    r"""(?<!\w)(?P<receiver>\w*)\s*\.\s*MapGroup\s*(?P<paren>\()\s*(?P<verbatim>@?)"(?P<prefix>(?:[^"\\]|\\.)*)"\s*[,)]"""
+)
+_CHAINED_CALL_RE = re.compile(r"\s*\.\s*(?P<name>\w+)\s*(?:<[^()]*>\s*)?(?P<paren>\()")
 
 _AREA_RE = re.compile(r"""\bArea\s*\(\s*['"]([^'"]+)['"]""", re.IGNORECASE)
 _ACTION_NAME_RE = re.compile(r"""\bActionName\s*\(\s*['"]([^'"]+)['"]""", re.IGNORECASE)
@@ -270,6 +279,29 @@ def _block_at(blocks: list[tuple[int, int]], pos: int) -> tuple[int, int] | None
     return None
 
 
+def _chained_groups(content: str, code: str, prefixes: Mapping[str, str]) -> dict[int, str]:
+    """The prefix of each call chained on a ``MapGroup(...)``, by its opening paren."""
+    out: dict[int, str] = {}
+    for m in _MAP_GROUP_RE.finditer(content):
+        paren = m.start("paren")
+        outer = out.get(paren, prefixes.get(m.group("receiver"), ""))
+        literal = m.group("prefix")
+        if not m.group("verbatim"):
+            if re.search(r"\\[^\\\"']", literal.replace("\\\\", "")):
+                continue  # an escape that stands for another character, as ``\u0076`` does
+            literal = re.sub(r"\\(.)", r"\1", literal)
+        prefix = compose_prefix(outer, literal)
+        while (close := match_paren(code, paren)) != -1:
+            link = _CHAINED_CALL_RE.match(code, close + 1)
+            if link is None:
+                break
+            paren = link.start("paren")
+            out[paren] = prefix
+            if link.group("name") == "MapGroup":
+                break
+    return out
+
+
 def _compose_aspnet_path(prefix: str, action_path: str) -> str:
     if action_path.startswith("~"):
         # Absolute route override in ASP.NET Web API / MVC
@@ -322,11 +354,15 @@ class AspNetDialect:
         # Minimal API — the prefix comes from the MapGroup chain its receiver
         # is bound to, not from a class [Route(...)].
         prefixes = group_prefixes(aspnet_groups(content))
+        chained = _chained_groups(content, code, prefixes)
         for route in outside_comments(ctx, aspnet_routes(content)):
             c = build_provider_contract(
                 ctx,
                 method=route.verb,
-                path_raw=compose_prefix(prefixes.get(route.receiver or "", ""), route.path or ""),
+                path_raw=compose_prefix(
+                    chained.get(route.paren_offset, prefixes.get(route.receiver or "", "")),
+                    route.path or "",
+                ),
                 framework="aspnet-minimal",
                 line=line_at(content, route.offset),
                 handler=route.handler,

@@ -9,7 +9,6 @@ from typing import Any
 from sqlalchemy import delete, not_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.analysis.dead_code.risk_factors import path_risk_factors
 from repowise.core.analysis.dead_code.serving import (
@@ -20,6 +19,7 @@ from repowise.core.analysis.dead_code.serving import (
     finding_origins_from,
     is_safe,
     judged_split,
+    kind_counts,
     production_language_counts,
     serve_findings,
     split_listed,
@@ -94,9 +94,7 @@ def finding_data_from_row(row: DeadCodeFinding) -> DeadCodeFindingData:
         commit_count_90d=row.commit_count_90d,
         lines=row.lines,
         evidence=json.loads(row.evidence_json or "[]"),
-        safe_to_delete=effective_safe_to_delete(
-            row.confidence, row.file_path, row.safe_to_delete, row.kind
-        ),
+        safe_to_delete=is_safe(row),
         primary_owner=row.primary_owner,
         age_days=row.age_days,
         risk_factors=list(path_risk_factors(row.file_path)),
@@ -377,7 +375,7 @@ async def shown_production_findings(
     figures, graph node signals and the chat ``dead_code`` dataset all count
     these, so their totals agree. In a workspace, *lookup* and *alias* apply
     the cross-repo cut first. ``file_paths`` scopes the read to those files and
-    ``kinds`` to those finding kinds.
+    ``kinds`` to those finding kinds, as a list asked for one kind is.
     """
     production, outside = await stored_production_findings(
         session,
@@ -412,7 +410,7 @@ async def stored_production_findings(
         ),
     )
     if kinds is not None:
-        q = q.where(DeadCodeFinding.kind.in_(list(kinds)))
+        q = q.where(DeadCodeFinding.kind.in_(kinds))
     found = await scalars_in(session, q, DeadCodeFinding.file_path, file_paths)
     served = serve_findings(found, lookup, alias)
     return split_production(served, await finding_origins(session, repository_id, served))
@@ -454,7 +452,7 @@ async def production_counts_by_repo(
         .where(
             DeadCodeFinding.status == "open",
             DeadCodeFinding.kind.not_in(excluded_types(include_provisional=False)),
-            DeadCodeFinding.kind.in_(list(kinds)),
+            DeadCodeFinding.kind.in_(kinds),
             ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
         )
     )
@@ -521,12 +519,10 @@ async def get_dead_code_summary(
 
     summary: dict[str, int] = {"high": 0, "medium": 0, "low": len(rest)}
     total_lines = 0
-    by_kind: dict[str, int] = {}
 
     for f in findings:
         summary[tier_of(f.confidence)] += 1
         total_lines += f.lines or 0
-        by_kind[f.kind] = by_kind.get(f.kind, 0) + 1
 
     # Re-derive effective safety from confidence + path risk factors rather
     # than trusting the persisted boolean alone, so findings written before the
@@ -547,7 +543,7 @@ async def get_dead_code_summary(
         "deletable_lines": deletable_lines,
         "safe_to_delete_count": len(deletable),
         "total_lines": total_lines,
-        "by_kind": by_kind,
+        "by_kind": kind_counts(production),
         "gated": gated,
         "outside_production": outside_production,
         "judged_languages": judged,

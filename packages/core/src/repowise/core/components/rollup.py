@@ -19,6 +19,7 @@ from typing import Any
 from repowise.core.analysis.dead_code.serving import NOT_JUDGED_LANGUAGES
 from repowise.core.analysis.finding_registry import gate_for, language_of
 from repowise.core.analysis.health.aggregation import module_rollups
+from repowise.core.analysis.health.queue.eligibility import path_verdict
 from repowise.core.analysis.health.rows import field
 from repowise.core.analysis.held_origins import counts_as_hotspot
 from repowise.core.analysis.owners import people_resolver
@@ -28,6 +29,8 @@ from repowise.core.ingestion.languages.registry import REGISTRY
 _TOP_HOTSPOTS = 5
 #: Below this many owned files a truck factor is an anecdote, not a measure.
 _MIN_OWNED_FILES = 5
+#: Git rows of these are read for history alone, so no figure counts them.
+_NOT_SOURCE = "(documents, data and config files are not counted)"
 
 
 def rollup_component(
@@ -40,7 +43,8 @@ def rollup_component(
     dead_code_ran: bool,
     dead_need_a_look: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Figures for one component from rows keyed by file path. *dead_rows* are the
+    """Figures for one component from rows keyed by file path. *git_rows* hold source
+    files only (``crud.git.code_file_rows``). *dead_rows* are the
     listed dead-code findings, *dead_need_a_look* the path of each one the list
     leaves out."""
     paths = list(files)
@@ -119,7 +123,7 @@ def _hotspots(
 ) -> dict[str, Any]:
     rows = [git_rows[p] for p in paths if p in git_rows]
     if not rows:
-        return _unavailable("no git history indexed for this component's files")
+        return _unavailable(f"no source file here has indexed git history {_NOT_SOURCE}")
     hot = sorted(
         (r for r in rows if _counted_hotspot(r, health_rows)),
         key=lambda r: (-(r.get("temporal_hotspot_score") or 0.0), r["file_path"]),
@@ -140,7 +144,7 @@ def _bus_factor(paths: list[str], git_rows: Mapping[str, Mapping[str, Any]]) -> 
     owned_rows = owned_files(rows, people_resolver(rows))
     value = truck_factor(owned_rows)
     if value is None:
-        return _unavailable("no file in this component has a known primary owner")
+        return _unavailable(f"no source file here has a known primary owner {_NOT_SOURCE}")
     owned = owned_rows.owned_total
     out: dict[str, Any] = {
         "value": value,
@@ -157,10 +161,26 @@ def _bus_factor(paths: list[str], git_rows: Mapping[str, Mapping[str, Any]]) -> 
     return out
 
 
+def _is_production_code(path: str, row: Any) -> bool:
+    """Code of the product by Fix first's scope: no vendored, generated or tooling
+    file, and none a test cannot name (SQL, a Dockerfile)."""
+    origin = field(row, "code_origin", None)
+    return (
+        language_of(path) in _CODE
+        and path_verdict(path, field(row, "is_test", None), origin=origin).eligible
+    )
+
+
 def _test_reach(production: list[str], health_rows: Mapping[str, Any]) -> dict[str, Any]:
-    rows = [health_rows[p] for p in production if p in health_rows]
+    rows = [
+        health_rows[p]
+        for p in production
+        if p in health_rows and _is_production_code(p, health_rows[p])
+    ]
     if not rows:
-        return _unavailable("health analysis has not recorded test pairing for these files")
+        if any(p not in health_rows and language_of(p) in _CODE for p in production):
+            return _unavailable("health analysis has not recorded test pairing for these files")
+        return _unavailable("no production code file in this component")
     reached = sum(1 for r in rows if field(r, "has_test_file", False))
     out: dict[str, Any] = {
         "reached_files": reached,
@@ -239,7 +259,9 @@ def _dead_code(
         "basis": "inferred",
         "method": "static reachability findings"
         + _gated_note(len(gated))
-        + (f"; {len(unjudged)} file(s) in languages it does not judge excluded" if unjudged else ""),
+        + (
+            f"; {len(unjudged)} file(s) in languages it does not judge excluded" if unjudged else ""
+        ),
     }
     if rest := sum(1 for p in need_a_look if p in in_served):
         out["need_a_look"] = rest

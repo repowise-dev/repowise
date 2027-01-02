@@ -756,7 +756,8 @@ async def stamp_bodies(
 
     rows = list(rows)
     paths = {file_of_symbol(row["symbol_id"]) for row in rows}
-    bodies = {b.symbol_id: b for b in await stored_bodies(session, repository_id, paths)}
+    stored = await stored_bodies(session, repository_id, paths, indexed=True)
+    bodies = {b.symbol_id: b for b in stored}
     for row in rows:
         body = bodies.get(row["symbol_id"])
         if body is None:

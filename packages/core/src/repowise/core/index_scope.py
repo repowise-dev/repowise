@@ -167,17 +167,16 @@ def load_index_scope(repo_path: str | Path) -> dict[str, Any] | None:
 
 
 def _read_index_scope(state_file: Path, config_file: Path) -> dict[str, Any] | None:
-    try:
-        state = json.loads(state_file.read_text(encoding="utf-8"))
-    except (OSError, TypeError, ValueError):
-        return None
+    import yaml
+
+    from .config_text import load_json, load_yaml
 
     try:
-        import yaml
-    except ImportError:
-        return resolve_index_scope(state)
+        state = load_json(state_file.read_text(encoding="utf-8"), state_file)
+    except (OSError, TypeError, ValueError):
+        return None
     try:
-        config = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
+        config = load_yaml(config_file.read_text(encoding="utf-8"), config_file) or {}
     except (OSError, TypeError, ValueError, yaml.YAMLError):
         config = {}
     return resolve_index_scope(state, config)

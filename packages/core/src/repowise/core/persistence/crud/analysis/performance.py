@@ -390,8 +390,8 @@ async def hotspot_rows(
     Nothing is read when no function is hot. A read that fails leaves every
     hotspot without a row (listed, never leading), never the health write.
 
-    Ceiling: the row is stored as of this finalize, which runs before the
-    index writes function blame and the per-test map and before this finalize
+    Ceiling: the row is stored as of this finalize, which runs before a
+    full index writes function blame, before the per-test map and before this finalize
     reconciles the causes, so its ``owner``, ``last_change``, map-backed
     ``tests`` and ``on_static_findings`` can lag one update (none of them
     decides the step or the lead; Fix first shows no owner). No ``slower``:
@@ -2733,6 +2733,7 @@ async def _fresh_bodies(
     digest is the indexed one (``evidence.hotness`` freshness)."""
     from ....analysis.health.coverage.freshness import coverage_freshness
     from ...models import FunctionFact, Repository
+    from .function_facts import in_index
 
     costs = list(costs)
     repo = await session.get(Repository, repository_id)
@@ -2746,6 +2747,7 @@ async def _fresh_bodies(
             select(FunctionFact.symbol_id, FunctionFact.body_digest).where(
                 FunctionFact.repository_id == repository_id,
                 FunctionFact.symbol_id.in_(ids[start : start + 500]),
+                in_index(),
             )
         )
         indexed.update(found.all())
@@ -2920,6 +2922,7 @@ async def _namable(
     evidence that is not stale, whose indexed body digest is the one the run
     stored), and each one's body tokens."""
     from ...models import FunctionFact, SymbolHotness
+    from .function_facts import in_index
 
     hot: set[str] = set()
     facts: dict[str, tuple[int | None, str | None]] = {}
@@ -2938,7 +2941,11 @@ async def _namable(
         found = await session.execute(
             select(
                 FunctionFact.symbol_id, FunctionFact.body_tokens, FunctionFact.body_digest
-            ).where(FunctionFact.repository_id == repository_id, FunctionFact.symbol_id.in_(batch))
+            ).where(
+                FunctionFact.repository_id == repository_id,
+                FunctionFact.symbol_id.in_(batch),
+                in_index(),
+            )
         )
         facts.update({sid: (tokens, digest) for sid, tokens, digest in found})
     eligible = {

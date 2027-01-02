@@ -202,7 +202,9 @@ async def test_counts_tests_apart_and_names_the_changed_files_owner(client, sess
     signals = {s["path"]: s for s in body["affected_signals"]}
     assert signals["tests/test_core.py"]["is_test"] is True
     assert signals["core.py"]["is_test"] is False
-    assert body["changed_owners"] == [{"email": "bo@example.com", "name": "Bo Chen", "files": 1}]
+    assert body["changed_owners"] == [
+        {"email": "bo@example.com", "name": "Bo Chen", "files": 1, "other_emails": []}
+    ]
 
 
 async def test_signals_flag_a_test_by_its_code_origin(session, client, tmp_path):
@@ -820,3 +822,32 @@ async def test_a_test_the_branch_deletes_is_not_one_to_run(client, session, tmp_
     assert impact["recommendations_total"] == 1
     assert "test_old" not in " ".join(body["test_commands"])
     assert "test_core" in " ".join(body["test_commands"])
+
+
+async def test_one_person_with_two_addresses_is_asked_once(session, client, tmp_path):
+    repo = await create_test_repo(client, tmp_path)
+    owners = {
+        "a.py": ("Bo Chen", "bo@home.example"),
+        "b.py": ("Bo Chen", "bo@work.example"),
+        "c.py": ("bo chen", "bo@work.example"),
+        "d.py": ("Sam", "sam@home.example"),
+        "e.py": ("Sam", "sam@work.example"),
+    }
+    session.add_all(
+        GitMetadata(repository_id=repo["id"], file_path=path, primary_owner_name=name,
+                    primary_owner_email=email, primary_owner_commit_pct=0.5)
+        for path, (name, email) in owners.items()
+    )
+    await session.commit()
+    analyzer = PRBlastRadiusAnalyzer(session, repo["id"])
+    bo, *sams = await analyzer._changed_owners(list(owners))
+    assert bo == {
+        "email": "bo@work.example", "other_emails": ["bo@home.example"],
+        "name": "Bo Chen", "files": 3,
+    }
+    # A single first name is shared by too many people to join on.
+    assert [s["email"] for s in sams] == ["sam@home.example", "sam@work.example"]
+    first = (await analyzer._recommend_reviewers(list(owners)))[0]
+    assert (first["email"], first["other_emails"], first["files"], first["ownership_pct"]) == (
+        "bo@work.example", ["bo@home.example"], 3, 0.5,
+    )

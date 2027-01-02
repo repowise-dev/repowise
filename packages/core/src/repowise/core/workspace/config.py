@@ -422,13 +422,19 @@ class WorkspaceConfig:
         ``repos`` holds the members to work on, ``left_out`` the others (see
         :func:`why_left_out`).
 
-        Raises :class:`FileNotFoundError` if the config file does not exist.
+        Raises :class:`FileNotFoundError` if the config file does not exist,
+        and :class:`yaml.YAMLError` naming it when it does not parse.
         """
+        from repowise.core.config_text import load_yaml
+
         config_path = workspace_root / WORKSPACE_CONFIG_FILENAME
         if not config_path.is_file():
             raise FileNotFoundError(f"Workspace config not found: {config_path}")
         text = config_path.read_text(encoding="utf-8")
-        data = yaml.safe_load(text) or {}
+        try:
+            data = load_yaml(text, config_path) or {}
+        except yaml.YAMLError as exc:
+            raise yaml.YAMLError(f"Could not parse {config_path}: {exc}") from exc
         config = cls.from_dict(data)
         listed, config.repos = config.repos, []
         for position, entry in enumerate(listed):

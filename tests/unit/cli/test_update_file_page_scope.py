@@ -94,6 +94,18 @@ def test_explicit_unlimited_cap_is_kept(monkeypatch, no_config) -> None:
     assert (pages["configured_cap"], pages["effective_cap"], pages["omitted"]) == (0, None, 0)
 
 
+@pytest.mark.parametrize("paged", [{"a.py"}, {"a.py", "b.py"}])
+def test_the_fill_marker_goes_once_no_page_is_missing(monkeypatch, no_config, paged) -> None:
+    monkeypatch.setattr(persistence, "_load_page_paths_and_hotspots", _stored(paged, set()))
+    state = _stale_state() | {persistence.FILE_PAGE_FILL_KEY: "h1"}
+
+    parsed = [_parsed("a.py"), _parsed("b.py")]
+    persistence.stamp_file_page_scope("repo", state, parsed, _Builder(), {})
+
+    # A full index has none, so an update that filled every page keeps none either.
+    assert (persistence.FILE_PAGE_FILL_KEY in state) == (paged == {"a.py"})
+
+
 def test_docs_update_stamps_before_the_editor_files_quote_it() -> None:
     import inspect
 

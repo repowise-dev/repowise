@@ -477,7 +477,7 @@ async def test_the_dead_code_section_lists_what_the_other_surfaces_list(async_se
     assert block.facts["not_listed"] == 0
     text = section_text(block)
     assert "in the app" not in text
-    assert "1 more needs a look: `repowise dead-code --min-confidence 0.4`" in text
+    assert "1 less certain, for review: `repowise dead-code --min-confidence 0.4`" in text
 
 
 async def test_a_batched_callee_is_placed_at_its_call_site(async_session) -> None:

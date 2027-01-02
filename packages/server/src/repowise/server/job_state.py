@@ -13,6 +13,7 @@ from typing import Any
 
 import structlog
 
+from repowise.core.config_text import load_json
 from repowise.core.docs_mode import DocsMode, docs_mode_state_fields, resolve_docs_mode
 
 logger = structlog.get_logger(__name__)
@@ -36,9 +37,12 @@ def _read_head_sha(repo_path: Path) -> str | None:
 
 def _load_state(repo_path: Path) -> dict:
     state_path = repo_path / ".repowise" / "state.json"
-    if state_path.is_file():
-        return json.loads(state_path.read_text(encoding="utf-8"))
-    return {}
+    if not state_path.is_file():
+        return {}
+    try:
+        return load_json(state_path.read_text(encoding="utf-8"), state_path)
+    except ValueError as exc:
+        raise ValueError(f"Could not parse {state_path}: {exc}") from exc
 
 
 def _save_state(repo_path: Path, state: dict) -> None:
@@ -56,7 +60,7 @@ def _stamp_last_sync_commit(
     repo_path: Path,
     head: str | None,
     *,
-    health_rescored: bool = False,
+    health_rescored: bool | None = None,
     wiki_rewritten: bool = False,
 ) -> None:
     """Record *head*, read before the code was, so CLI incremental updates know the baseline.
@@ -68,8 +72,8 @@ def _stamp_last_sync_commit(
         return
     state = _load_state(repo_path)
     state["last_sync_commit"] = head
-    if health_rescored:
-        _stamp_health_analyzer(state)
+    if health_rescored is not None:
+        _stamp_health_analyzer(state, health_rescored)
     if wiki_rewritten:
         _stamp_store_format(state, repo_path)
     _save_state(repo_path, state)
@@ -91,11 +95,12 @@ async def owed_wiki_rebuild(repo_path: Path, session_factory: Any) -> str | None
     return " ".join(m.summary for m in owed) or None
 
 
-def _stamp_health_analyzer(state: dict) -> None:
-    """Label the health rows a full index just wrote with this process's analyzer."""
+def _stamp_health_analyzer(state: dict, stored: bool) -> None:
+    """Label the health rows a full index just wrote with this process's analyzer, or owe
+    the next update a re-score when it could not write them."""
     from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 
-    state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+    state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION if stored else 0
 
 
 def stored_health_analyzer(repo_path: Path) -> int | None:
@@ -131,7 +136,7 @@ def _persist_initial_index_state(
     total_pages: int,
     wiki_style: str,
     exclude_patterns: list[str],
-    health_rescored: bool = False,
+    health_rescored: bool | None = None,
 ) -> None:
     """Write the ``repowise init`` baseline after a first API-driven index.
 
@@ -174,8 +179,8 @@ def _persist_initial_index_state(
     # Written by an index that records only a provider the repo chose.
     state[PIN_REVIEWED_KEY] = True
     _stamp_store_format(state, repo_path)
-    if health_rescored:
-        _stamp_health_analyzer(state)
+    if health_rescored is not None:
+        _stamp_health_analyzer(state, health_rescored)
     state["config_fingerprint"] = config_fingerprint(repo_path)
     _save_state(repo_path, state)
 

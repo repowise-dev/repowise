@@ -61,8 +61,8 @@ class OnboardingSignals:
     parts: tuple[Any, ...] = ()
     # The checkout, when there is one: the build files and CI the index leaves out.
     repo_path: Path | None = None
-    # ``code_origin`` of each parsed file as the health pass stores it. Empty
-    # when the run has no checkout; a file without one falls back on its path.
+    # ``code_origin`` of each parsed file as the health pass stores it.
+    # A file without one falls back on its path.
     origins: Mapping[str, str] = field(default_factory=dict)
     # What a user types or calls (``surface.Surfaces``), read once per run.
     # ``None`` when the run did not build it; subkinds treat that as empty.

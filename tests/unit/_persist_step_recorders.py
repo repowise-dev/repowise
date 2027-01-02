@@ -27,21 +27,24 @@ INDEX_ORDER = [
     "replace_dead_code_findings",
     "replace_doc_drift_guarded",
     "persist_graph_nodes",
-    "persist_partial_health",
     "persist_incremental_symbols",
-    "persist_incremental_security_findings",
     "persist_incremental_edges",
+    "persist_partial_health",
+    "persist_incremental_security_findings",
     "refresh_external_systems",
     "prune_deleted_file_rows",
     "prune_absent_synthetic_nodes",
+    "recompute_git_percentiles",
     "_analyzed_commit",
     "finalize_performance_opportunities",
-    "finalize_refactoring_opportunities",
+    "snapshot_health_from_store",
     "apply_fix_rollups",
 ]
-#: The same when every step fails: the queue rebuild stops at its first half, and
-#: new dead code is checked on the stored evidence because health could not.
-INDEX_ORDER_FAILING = [x for x in INDEX_ORDER if x != "finalize_refactoring_opportunities"]
+#: What the refactoring queue's own step calls, once health or the prune owes it.
+QUEUE_ORDER = ["_analyzed_commit", "finalize_refactoring_opportunities"]
+#: The same when every step fails: health that was not written gets no snapshot and owes
+#: no refactoring queue, and new dead code is checked on the stored evidence because health could not.
+INDEX_ORDER_FAILING = [x for x in INDEX_ORDER if x != "snapshot_health_from_store"]
 INDEX_ORDER_FAILING.insert(
     INDEX_ORDER_FAILING.index("persist_partial_health") + 1, "refresh_ran_findings"
 )
@@ -57,12 +60,13 @@ INDEX_FAILURES = [
         "Dead-code persist",
         "Doc-drift persist",
         "Graph nodes persist",
-        "Health persist",
         "Symbol persist",
-        "Security persist",
         "Graph edges persist",
+        "Health persist",
+        "Security persist",
         "External systems refresh",
         "Synthetic graph node prune",
+        "Git ranks after prune",
         "Queue rebuild after prune",
         "Git rollups",
     )
@@ -186,7 +190,9 @@ def install_shared_steps(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] 
     rec.patch(crud, "refresh_ran_findings")
     rec.patch(crud, "replace_doc_drift_guarded")
     rec.patch(persist, "persist_graph_nodes")
-    rec.patch(health, "persist_partial_health", where=reexported)
+    # True: the refactoring queue was left for its own step.
+    rec.patch(health, "persist_partial_health", ret=True, where=reexported)
+    rec.patch(persist, "snapshot_health_from_store")
     rec.patch(persist, "persist_incremental_symbols")
     rec.patch(persist, "persist_incremental_security_findings")
     rec.patch(persist, "persist_incremental_edges")

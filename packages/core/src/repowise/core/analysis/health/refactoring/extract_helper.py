@@ -65,6 +65,9 @@ log = structlog.get_logger(__name__)
 # The biomarker this detector answers — the recovered impact is read off it.
 _SOURCE_BIOMARKER = "dry_violation"
 
+#: The kind of plan made from the repository's clones.
+CLONE_PLANS = "extract_helper"
+
 # Minimum shared-line span for a clone to be worth a helper. The clone
 # pipeline already floors regions at 6 lines (``DEFAULT_MIN_LINES``); a
 # helper is a real unit of behaviour, so we ask for a little more and reject
@@ -459,7 +462,7 @@ def _within_one_declaration(
 
 @register
 class ExtractHelperDetector(RefactoringDetector):
-    name = "extract_helper"
+    name = CLONE_PLANS
 
     def detect(self, ctx: RefactoringContext) -> list[RefactoringSuggestion]:
         if not ctx.clones:
@@ -599,7 +602,7 @@ class ExtractHelperDetector(RefactoringDetector):
             "token_count": block.token_count,
             "co_change_count": block.co_change,
             "is_intra_file": is_intra,
-            RECOVERED_SHARE: round(share, 3),
+            RECOVERED_SHARE: round(share, 6),
         }
         other_files = [f for f in occ_files if f != ctx.file_path]
         blast_radius = {

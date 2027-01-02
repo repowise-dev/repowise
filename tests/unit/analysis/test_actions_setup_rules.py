@@ -28,6 +28,7 @@ from repowise.core.analysis.actions.setup import (
     SetupFacts,
     ladder_left,
 )
+from repowise.core.paste import paste_word
 from repowise.core.plugins.catalog import CatalogRow, Signal
 from repowise.core.plugins.catalog import entry as catalog_entry
 
@@ -641,7 +642,7 @@ def test_each_suggested_plugin_is_its_own_row_at_its_first_step() -> None:
     assert clis[-1] == "repowise sources sync --source sentry"
     # The secret only the person has comes after the settings an agent can set.
     assert clis[-2] == "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN"
-    assert "repowise config set plugins.sentry.org '<value>'" in clis
+    assert f"repowise config set plugins.sentry.org {paste_word('<value>')}" in clis
     assert sentry.done_when == "A production error run is stored."
     assert postgres.title == "Connect Postgres"
     assert postgres.command == "export REPOWISE_PLUGIN_POSTGRES_URL=<value>"

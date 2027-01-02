@@ -43,6 +43,7 @@ import {
   contractLede,
   contractMetaEntries,
   contractMetaLabel,
+  contractMetaText,
   flattenSchemaFields,
   missingRouteProse,
   providerLinkedProse,
@@ -328,14 +329,13 @@ function Body({
             </Fact>
             {metaEntries.map(([key, value]) => (
               <Fact key={key} label={contractMetaLabel(key)}>
-                <Mono>{value}</Mono>
+                <Mono>{contractMetaText(key, value)}</Mono>
               </Fact>
             ))}
           </Facts>
           {contract.meta?.extraction_layer === "regex" ? (
             <Quiet>
-              Found by a text pattern rather than the parsed symbol table, which is where recall is
-              least certain.
+              Read from the source text, so a call written in an unusual way can be missed.
             </Quiet>
           ) : null}
         </Section>

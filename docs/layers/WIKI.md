@@ -162,6 +162,10 @@ health are identical.
 the last sync, walks the dependency graph for the pages those changes affect,
 and re-renders only those, typically a handful per commit.
 
+In a wiki built from code, the pages about many files (modules, the overview,
+onboarding) catch up once a week: the update that re-scores health for every file
+also renders the whole wiki. A wiki with pages a model wrote is left as it is.
+
 A model-written page whose prompt and model are unchanged is reused verbatim,
 with no tokens spent. A structure-rendered page re-renders when its subject or
 the renderer (template, style, output language) changes, so a Repowise release
@@ -174,8 +178,9 @@ tombstone for 30 days, and a renamed file's as a redirect. Page counts and
 freshness shares leave tombstones out.
 
 `--cascade-budget N` caps how many pages a single update may regenerate from
-cascading changes. It is adaptive when unset, which is what you want except on a
-very large refactor commit. The pages it leaves stale are listed in the warning;
+cascading changes. Unset, it is adaptive in a wiki a model writes, which is what
+you want except on a very large refactor commit. A wiki built from code normally
+needs no cap: only pages whose text can move are rendered. The pages it leaves stale are listed in the warning;
 `repowise update --full` refreshes all of them.
 
 Pages also carry a freshness status of `fresh`, `stale`, `expired` or `unknown`.
