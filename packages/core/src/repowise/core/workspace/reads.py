@@ -334,8 +334,8 @@ def list_co_changes(
     pairs.sort(
         key=lambda cc: co_change_order(
             (cc.get("source_file", ""), cc.get("target_file", "")),
-            cc.get("frequency", 0),
-            cc.get("strength", 0.0),
+            cc.get("frequency") or 0,
+            cc.get("strength") or 0.0,
         )
     )
 

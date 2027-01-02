@@ -125,7 +125,7 @@ describe("buildCoChangePairAiPrompt", () => {
 describe("buildCoChangeRepoPairAiPrompt", () => {
   it("keeps the order of the evidence, caps the list and names recurring files", () => {
     const pairs = Array.from({ length: MAX_PROMPT_PAIRS + 3 }, (_, i) =>
-      pair({ target_file: `src/f${i}.ts`, strength: 0.3 + i / 100 }),
+      pair({ target_file: `src/f${i}.ts`, strength: 0.3 + ((i * 7) % 18) / 100 }),
     );
     const p = buildCoChangeRepoPairAiPrompt({
       repo1: "backend",
@@ -136,8 +136,8 @@ describe("buildCoChangeRepoPairAiPrompt", () => {
     expect(p).toContain("File pairs: **18** (only the 18 with the most shared sessions are kept for each repository pair, tests and docs last");
     expect(p).toContain("...and 3 more file pairs not listed.");
     // In the order given, whatever the strength.
-    expect(p).toContain("src/f0.ts");
-    expect(p.indexOf("src/f0.ts")).toBeLessThan(p.indexOf("src/f1.ts"));
+    const listed = [...p.matchAll(/^\d+\. .*`(src\/f\d+\.ts)`/gm)].map((m) => m[1]);
+    expect(listed).toEqual(pairs.slice(0, MAX_PROMPT_PAIRS).map((x) => x.target_file));
     expect(p).toContain("Strongest pair: 47%");
     expect(p).toContain("`backend` `app/models/schemas/repos.py` appears in 18 pairs");
   });

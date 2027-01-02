@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.server.mcp_server._enrichment import CrossRepoEnricher
-from repowise.server.mcp_server.tool_risk.enrichment import _combined_analysis
+from repowise.server.mcp_server.tool_risk.enrichment import _combined_analysis, _cross_repo_links
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -243,3 +244,34 @@ class TestEnricherFromData:
         assert enricher.get_system_graph() is None
         assert enricher.has_conformance is True
         assert enricher.contract_analysis["status"] == "unavailable"
+
+
+def _pair(file: str, frequency: int | None) -> dict:
+    return {
+        "source_repo": "api",
+        "source_file": "api.py",
+        "target_repo": "web",
+        "target_file": file,
+        "strength": 0.5,
+        "frequency": frequency,
+    }
+
+
+def _partners(*pairs: dict) -> CrossRepoEnricher:
+    overlay = CrossRepoOverlay().to_dict() | {"co_changes": list(pairs)}
+    return CrossRepoEnricher.from_data(overlay=overlay)
+
+
+def test_a_pair_without_a_number_of_sessions_is_skipped_and_counted() -> None:
+    enricher = _partners(_pair("a.ts", None), _pair("b.ts", 3))
+    assert [p["file"] for p in enricher.get_cross_repo_partners("api", "api.py")] == ["b.ts"]
+    assert enricher.cross_repo_analysis["malformed_co_changes_skipped"] == 1
+
+
+def test_risk_rows_keep_the_partner_with_the_most_sessions_first() -> None:
+    enricher = _partners(*(_pair(f"{n}.ts", 2) for n in "abcde"), _pair("z.ts", 9))
+    partners = enricher.get_cross_repo_partners("api", "api.py")
+    package = {"source_repo": "app", "target_repo": "api", "target_package": "api"}
+    rows = _cross_repo_links("api", "api.py", partners, [], [], [package])
+    assert [r["evidence_kind"] for r in rows] == ["structural"] + ["historical"] * 6
+    assert rows[1]["target_file"] == "z.ts"

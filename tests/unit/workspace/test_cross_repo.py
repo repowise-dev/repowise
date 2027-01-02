@@ -248,7 +248,7 @@ class TestCrossRepoCoChanges:
         assert recent and old
         assert recent[0].strength > old[0].strength
 
-    def test_the_caps_keep_the_most_shared_sessions(self) -> None:
+    def test_each_cap_keeps_the_most_shared_sessions(self) -> None:
         """A pair seen twice and never apart is the strongest, and the weakest evidence."""
         import repowise.core.workspace.cross_repo as cr
 
@@ -276,6 +276,15 @@ class TestCrossRepoCoChanges:
         with patch.object(cr, "MAX_EDGES_PER_REPO_PAIR", 1):
             (kept,) = self._detect_with_mocked_logs(logs, min_score=0.0)
         assert (kept.source_file, kept.target_file) == ("api.py", "client.ts")
+        # The workspace-wide cap, between pairs of two different repository pairs.
+        logs["c"] = [c for c in logs["b"] if c.files == ["other.ts"]]
+        logs["b"] = [c for c in logs["b"] if c.files != ["other.ts"]]
+        found = self._detect_with_mocked_logs(logs, min_score=0.0)
+        strength = {(r.source_file, r.target_repo): r.strength for r in found}
+        assert strength["once.py", "c"] > strength["api.py", "b"]
+        with patch.object(cr, "MAX_EDGES", 1):
+            (kept,) = self._detect_with_mocked_logs(logs, min_score=0.0)
+        assert (kept.source_file, kept.target_repo) == ("api.py", "b")
 
     def test_min_score_filter(self) -> None:
         """Low-strength edges are filtered by min_score."""
