@@ -291,7 +291,7 @@ class ContractLink:
     #: table, each with a verb of its own (``consumer_symbol`` has the first). A file has one
     #: link per contract, and ``consumer_symbol_id`` names the first function only.
     more_consumer_symbol_ids: list[str] = field(default_factory=list)
-    #: The lines of those calls. Another line of the file may hold the same path on a
+    #: The lines of those calls, for a table the first use of each function and verb. Another line of the file may hold the same path on a
     #: host this link does not reach.
     consumer_lines: list[int] = field(default_factory=list)
 

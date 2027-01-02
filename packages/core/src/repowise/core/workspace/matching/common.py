@@ -159,7 +159,7 @@ class MatchState:
         """Record one link made by *strategy* unless an identical one exists; True when added.
 
         A call the file already has a link for adds its function to that link, unless it
-        reaches another contract of the provider's file or was matched on other evidence (an
+        reaches another contract of the provider's file or was matched on weaker evidence (an
         exact link names no caller that is only a candidate).
 
         Its confidence is the weakest of the two ends (and *via*, the binding a
@@ -187,15 +187,22 @@ class MatchState:
             if via_alias
             else "",
         )
+        confidence = link_confidence(
+            strategy,
+            provider.confidence,
+            consumer.confidence,
+            *((via.confidence,) if via is not None else ()),
+        )
+        calls = strategy != LinkStrategy.SHARED_TABLE  # a model declares the table, no more
         known = self.seen.get(dedup_key)
         if known is not None:
             # The same call written twice in one file: already linked, so later
             # passes must not place it again.
-            # A table two models declare is joined too: a declaration, which calls nothing.
-            if strategy != LinkStrategy.SHARED_TABLE and (known.contract_id, known.match_type) == (
+            same = (known.contract_id, known.match_type) == (
                 provider.contract_id,
                 match_type_for(strategy),
-            ):
+            )
+            if calls and same and confidence >= known.confidence:
                 known.add_callers(consumer)
             self.matched.add(id(consumer))
             return False
@@ -203,12 +210,7 @@ class MatchState:
             contract_id=provider.contract_id,
             contract_type=consumer.contract_type,
             match_type=match_type_for(strategy),
-            confidence=link_confidence(
-                strategy,
-                provider.confidence,
-                consumer.confidence,
-                *((via.confidence,) if via is not None else ()),
-            ),
+            confidence=confidence,
             provider_repo=provider.repo,
             provider_file=provider.file_path,
             provider_symbol=provider.symbol_name,
@@ -224,7 +226,8 @@ class MatchState:
             ),
             strategy=strategy,
         )
-        link.add_callers(consumer)
+        if calls:
+            link.add_callers(consumer)
         self.seen[dedup_key] = link
         self.links.append(link)
         self.matched.add(id(consumer))

@@ -89,6 +89,18 @@ def test_a_call_that_reaches_another_route_of_the_file_is_no_caller() -> None:
     assert link.more_consumer_symbol_ids == []
 
 
+def test_a_call_read_with_less_confidence_is_no_caller_of_a_surer_link() -> None:
+    weaker = replace(_contract("consumer", "reset"), confidence=0.6)
+    assert _link(_contract("consumer", "save"), weaker).more_consumer_symbol_ids == []
+
+
+def test_a_lone_model_gives_its_link_no_call_line() -> None:
+    state = MatchState.build([])
+    model = replace(_contract("consumer", "Order"), line=3)
+    state.add(model, _contract("provider", "x"), LinkStrategy.SHARED_TABLE)
+    assert state.links[0].consumer_lines == []
+
+
 def test_a_model_that_declares_the_table_is_no_caller() -> None:
     state = MatchState.build([])
     for name, strategy in (("save", LinkStrategy.EXACT_ID), ("Order", LinkStrategy.SHARED_TABLE)):
