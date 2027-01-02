@@ -296,11 +296,10 @@ from the Fix-first builder itself.
 Every plan is counted once: the rollup's `plans_total` is the steps as indexed,
 plus `evidence_total`, plus `unattached_plans_total` (plans in no opportunity,
 such as a file whose only plan is a cycle). Plans the finding registry holds back
-(Extract Helper) are still stored but are in none of these counts, also on an index
-written before the hold; marking such a plan does not change them. They are left out when
-opportunities are composed, not again when a stored one is read: the detector marks
-every one `dry_violation`, which was held back before the kind was. The opportunity and step totals
-served beside it (`served_refactoring_rollup`) count the open rows the lists
+(Extract Helper) are stored but left out when the index composes the opportunities and
+writes these counts. An older index shows its old `plans_total` and
+`unattached_plans_total` until its next update with a change to index, and a stored
+opportunity is not filtered again when it is read. The opportunity and step totals served beside it (`served_refactoring_rollup`) count the open rows the lists
 hold, so held-back and triaged files are not in them. The plan list's `structural_total`
 leaves Break Cycle out, matching the opportunities; `by_type` still counts it.
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 
 import pytest
@@ -73,11 +72,7 @@ def test_no_opportunity_holds_one_as_step_or_evidence() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["open", "acknowledged", "false_positive", "resolved"])
-@pytest.mark.parametrize("older_index", [False, True])
-async def test_the_plan_inventory_leaves_it_out_whatever_its_status(
-    async_session, older_index, status
-) -> None:
-    from repowise.core.persistence.crud.analysis import get_refactoring_summary
+async def test_the_plan_inventory_is_indexed_without_it(async_session, status) -> None:
     from repowise.core.persistence.crud.analysis.refactoring import (
         update_refactoring_suggestion_status,
     )
@@ -87,30 +82,14 @@ async def test_the_plan_inventory_leaves_it_out_whatever_its_status(
     )
 
     repo = await insert_repo(async_session)
-    # As the detector writes it: the clone marker, which was hidden before the kind was.
+    # As the detector writes it, with the clone marker.
     helper = replace(_plan("extract_helper"), source_biomarker="dry_violation")
-    decided = replace(helper, file_path="src/c.py", plan={"snippet": "other"})
     cycle = replace(_plan("break_cycle"), file_path="src/b.py", source_biomarker="")
-    plans = [helper, decided, _plan("extract_method"), cycle]
+    plans = [helper, _plan("extract_method"), cycle]
     await save_refactoring_suggestions(async_session, repo.id, plans)
-    await update_refactoring_suggestion_status(
-        async_session, repo.id, refactoring_public_id(decided), "false_positive"
-    )
-    await finalize_refactoring_opportunities(async_session, repo.id)
-
-    summary = await get_refactoring_summary(async_session, repo.id)
-    stored = json.loads(summary.summary_json)
-    assert (stored["plans_total"], stored["unattached_plans_total"]) == (2, 1)
-    if older_index:
-        # It counted the open hidden plan, and nothing marks that it did.
-        del stored["shown_inventory"]
-        older = {**stored, "plans_total": 3, "unattached_plans_total": 2}
-        summary.summary_json = json.dumps(older)
-        await async_session.flush()
     await update_refactoring_suggestion_status(
         async_session, repo.id, refactoring_public_id(helper), status
     )
-    await async_session.flush()
+    await finalize_refactoring_opportunities(async_session, repo.id)
     served = await served_refactoring_rollup(async_session, repo.id)
     assert (served["plans_total"], served["unattached_plans_total"]) == (2, 1)
-    assert "shown_inventory" not in served
