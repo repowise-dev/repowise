@@ -991,6 +991,12 @@ BY_REF_LOST = "by_ref_lost"
 #: Why a span was refused: it awaits, and its C# helper would take or return a
 #: ``Span<T>``, which no async method may.
 ASYNC_STACK_ONLY = "async_stack_only"
+#: Why a span was refused: its C# helper would take or return a value of an
+#: anonymous type, which no signature can write.
+ANONYMOUS_TYPE = "anonymous_type"
+#: Why a span was refused: it uses a C# local function declared outside it,
+#: which the helper cannot call, and does not take it as a plain delegate.
+LOCAL_FUNCTION = "local_function"
 #: Why a span was refused: it takes ``sizeof`` of a C / C++ local array its
 #: helper would take as a parameter, where the array is only a pointer.
 ARRAY_DECAYS = "array_decays"
@@ -1072,7 +1078,13 @@ def _tied_to_caller(analysis: FunctionAnalysis, x: Extraction, tied: TiedLocals)
     by-ref name the span declares itself stays inside the helper."""
     if x.needs_async and tied.stack_only & {*x.params, *x.returns}:
         return ASYNC_STACK_ONLY
+    passed = {*x.params, *x.returns}
+    if any(a.name in passed and a.start_line <= x.start_line <= a.end_line for a in tied.anonymous):
+        return ANONYMOUS_TYPE
     inside = range(x.start_line, x.end_line + 1)
+    called = [u for u in tied.local_functions if u.line in inside and u.declared_at not in inside]
+    if not all(u.delegable and u.name in x.params for u in called):
+        return LOCAL_FUNCTION
     held = [d for d in analysis.def_use.definitions if d.var in tied.by_ref and d.line in inside]
     written = {d.var for d in held} - {d.var for d in held if d.declares}
     return BY_REF_LOST if (written | set(x.params)) & tied.by_ref - set(x.returns) else None

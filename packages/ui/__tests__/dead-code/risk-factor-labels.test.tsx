@@ -45,30 +45,28 @@ describe("risk-factor labels", () => {
     const marker = screen.getByText(/may load at runtime/);
     expect(marker.textContent).toContain("runtime-loaded web asset, configuration");
     expect(marker.textContent).not.toContain("asset, config)");
-    expect(screen.getByText("Review first")).toBeInTheDocument();
+    expect(screen.getByText("For review")).toBeInTheDocument();
   });
 
-  it("marks nothing on a deletion-ready row", () => {
+  it("says Safe to delete on a safe row", () => {
     const { container } = render(
       <FindingSafety finding={finding({ safe_to_delete: true, confidence: 0.9 })} />,
     );
-    expect(container).toBeEmptyDOMElement();
+    expect(container.textContent).toBe("Safe to delete");
   });
 
-  it("marks only deletion-ready rows when they are the exception", () => {
-    const { rerender, container } = render(
-      <FindingSafety mark="safe" finding={finding({ safe_to_delete: true, confidence: 0.9 })} />,
+  it("gives the reason a row is for review, before its risk factors", () => {
+    const { container } = render(
+      <FindingSafety
+        finding={finding({ review_reason: "A loader may read it", risk_factors: ["config"] })}
+      />,
     );
-    expect(screen.getByText("Deletion-ready")).toBeInTheDocument();
-    rerender(<FindingSafety mark="safe" finding={finding({})} />);
-    expect(container).toBeEmptyDOMElement();
-    rerender(<FindingSafety mark="safe" finding={finding({ risk_factors: ["config"] })} />);
-    expect(container.textContent).toBe("may load at runtime (configuration)");
+    expect(container.textContent).toBe("For review · A loader may read it");
   });
 
-  it("says just Review first when no risk factor is known", () => {
+  it("says just For review when no risk factor is known", () => {
     const { container } = render(<FindingSafety finding={finding({})} />);
-    expect(container.textContent).toBe("Review first");
+    expect(container.textContent).toBe("For review");
   });
 
   it("labels the risk factors in the dead-code agent prompt", () => {

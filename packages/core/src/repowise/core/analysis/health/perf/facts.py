@@ -157,6 +157,9 @@ def evidence_row(facts: ObservationFacts) -> dict[str, Any]:
         **({"sink_call": call} if (call := facts.details.get("sink_call")) else {}),
         **({"subject": subject} if (subject := facts.details.get("subject")) else {}),
         **({"loop_iterates": what} if (what := facts.details.get("loop_iterates")) else {}),
+        **(
+            {"loop_not_batchable": why} if (why := facts.details.get("loop_not_batchable")) else {}
+        ),
     }
 
 

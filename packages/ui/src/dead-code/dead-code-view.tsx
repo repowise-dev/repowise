@@ -3,7 +3,7 @@
 /**
  * Dead Code view, on the section design language.
  *
- * Three things, top to bottom: a lede with the deletion-ready line count and one
+ * Three things, top to bottom: a lede with the safe-to-delete line count and one
  * posture sentence, the safe-to-delete list, and the full findings table with
  * its status control in the section header. Carries the optimistic row patch
  * + Undo toast, bulk resolve, the "Propose cleanup" agent brief, and

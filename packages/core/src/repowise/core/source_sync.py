@@ -510,7 +510,7 @@ def _legacy_entry(repo_path: Path, planned: PlannedSource, *, strict: bool) -> d
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         if strict:  # read mid-write: try again next sync, never from no cursor
             raise
         return {}

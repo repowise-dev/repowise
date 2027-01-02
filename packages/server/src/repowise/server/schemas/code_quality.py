@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from repowise.core.analysis.dead_code.deletion_gate import deletion_verdict
+from repowise.core.analysis.dead_code.ran_veto import current_words
 from repowise.core.analysis.dead_code.risk_factors import (
     path_risk_factors,
 )
@@ -81,7 +82,7 @@ class DeadCodeFindingResponse(PreviewLabelled, BaseModel):
             safe_to_delete=verdict.safe,
             review_reason=None if verdict.safe else verdict.reasons[0],
             risk_factors=list(path_risk_factors(file_path)),
-            evidence=evidence,
+            evidence=[current_words(x) if isinstance(x, str) else x for x in evidence],
             primary_owner=obj.primary_owner,  # type: ignore[attr-defined]
             status=obj.status,  # type: ignore[attr-defined]
             note=obj.note,  # type: ignore[attr-defined]

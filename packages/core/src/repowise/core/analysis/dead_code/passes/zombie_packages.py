@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Collection, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -13,13 +14,14 @@ from ....entry_candidacy import is_reachability_root
 from ....ids import framework_asset_path
 from ....ingestion.build_roots import BuildRoots
 from ....ingestion.package_roots import package_manifest_names
-from ...published_packages import BuildFacts, jvm_deployed_modules
+from ...published_packages import BuildFacts, dotnet_program_dirs, jvm_deployed_modules
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _NEVER_PACKAGE_DIRS,
     _PROJECT_FILE_SUFFIXES,
     _RUN_NOT_IMPORTED_LANGUAGES,
 )
+from ..entered_folders import entered_folders, holds_commands
 from ..entry_shape import defines_main_function, is_program
 from ..file_reachability import _NON_DEPENDENCY_EDGES
 from ..finding_helpers import _is_synthetic_node
@@ -31,6 +33,10 @@ if TYPE_CHECKING:
     from ..analyzer import DeadCodeAnalyzer
 
 
+#: How much of an unindexed script or project file is read.
+_COMMAND_FILE_CHARS = 1_000_000
+
+
 class ZombiePackagePass:
     """Groups files by top-level directory and judges each package."""
 
@@ -38,6 +44,9 @@ class ZombiePackagePass:
         self.ctx = ctx
         self.graph = ctx.graph
         self._used_by_builds: frozenset[str] | None = None
+        self._entered_folders: set[str] | None = None
+        root = ctx._repo_root
+        self._facts = BuildFacts(repo_root=Path(root) if root is not None else None)
 
     def run(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges.
@@ -54,6 +63,7 @@ class ZombiePackagePass:
             if self._is_package_candidate(pkg, files, whitelist)
             and not self._has_cross_package_importer(pkg, files)
             and not self._build_uses(pkg)
+            and pkg not in self._entered(packages)
         ]
 
     def _packages(self) -> dict[str, list[str]]:
@@ -176,18 +186,37 @@ class ZombiePackagePass:
         dependency), or another Gradle build composes *pkg* in (``includeBuild``,
         ``buildSrc``), which is how a build loads the plugins it applies.
         Deleting *pkg* breaks that build either way. A module that builds an
-        application or a war is what the repository deploys, so nothing
-        depends on it.
+        application or a war, or a .NET program, is what the repository
+        deploys, so nothing depends on it.
         """
         if self._used_by_builds is None:
             self._used_by_builds = self._packages_builds_use()
         return pkg in self._used_by_builds
 
+    def _entered(self, packages: Collection[str]) -> set[str]:
+        """Which *packages* a script, a pipeline or a build file outside them works in."""
+        if self._entered_folders is None:
+            self._entered_folders = entered_folders(self._command_texts(), packages)
+        return self._entered_folders
+
+    def _command_texts(self) -> Iterator[tuple[str, str]]:
+        """Each file of the repository that holds commands, the unindexed ones included
+        (a ``.csproj``, a ``.ps1``)."""
+        sources = self.ctx._source_map or {}
+        yield from ((p, b.decode("utf-8", "replace")) for p, b in sources.items() if holds_commands(p))
+        for folder, names in self._facts.tree.items():
+            for name in names:
+                path = f"{folder}/{name}" if folder else name
+                if path not in sources and holds_commands(path):
+                    yield path, self._facts.read(folder, name, _COMMAND_FILE_CHARS) or ""
+
     def _packages_builds_use(self) -> frozenset[str]:
         """Every top-level package :meth:`_build_uses` is true for, found in one pass."""
-        repo = Path(self.ctx._repo_root) if self.ctx._repo_root is not None else None
-        used = {_top(module) for module in jvm_deployed_modules(BuildFacts(repo_root=repo))}
+        repo = self._facts.repo_root
+        used = {_top(module) for module in jvm_deployed_modules(self._facts)}
         used |= self._unit_dependencies()
+        if self.ctx._dotnet_index is not None:
+            used |= {_top(d) for d in dotnet_program_dirs(self.ctx._dotnet_index)}
         paths = (
             str(n)
             for n, data in self.graph.nodes(data=True)

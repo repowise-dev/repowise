@@ -76,7 +76,7 @@ _LIGHTNING_FLOW_RE = re.compile(
 )
 _NS_UU_RE = re.compile(r"^([A-Za-z0-9]+)__(.+)$")
 _SFDX_NS_RE = re.compile(r'"namespace"\s*:\s*"(\w+)"')
-_CCI_NS_RE = re.compile(r"^\s+namespace:\s*['\"]?(\w+)", re.MULTILINE)
+_CCI_NS_RE = re.compile(r"^(?:[^\S\n]+|[^\S\n]*\n)namespace:\s*['\"]?(\w+)", re.MULTILINE)
 
 # Liveness metadata: glob -> (element names that hold a component, a flow, an Apex class).
 _COMPONENT_TAGS = r"componentName|lightningComponent|lightningWebComponent|lwcComponent|auraComponent"

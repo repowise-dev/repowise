@@ -74,7 +74,8 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
 
     A Go named container type records its container under
     :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it. So does a
-    type that stands for another one (``type A = B``).
+    type that stands for another one, as ``= B`` for an alias (``type A = B``) and as ``B``
+    for a defined type (``type A B``).
     A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`, and
     its constraint lines are the one field of :data:`GO_BUILD_CONSTRAINT`.
     """

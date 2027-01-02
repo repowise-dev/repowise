@@ -743,7 +743,7 @@ Counts of different windows are listed side by side, never summed. No message, u
 
 | Field | Meaning |
 |-------|---------|
-| `headline` | What is shown, of how many match, how many were withheld, how many more need a look, and the production languages no pass judges with their file counts |
+| `headline` | What is shown, of how many match, how many were withheld, how many less certain ones are for review, and the production languages no pass judges with their file counts |
 | `coverage` | When the tiers list every match: the languages judged, what no pass judges, and the languages not judged at all |
 | `tiers` | `high` (0.7+), `medium` (0.5 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id` |
 | `finding` | With `finding_id`: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days`, `last_meaningful_change`, and `ran` when stored runtime evidence saw the code run |

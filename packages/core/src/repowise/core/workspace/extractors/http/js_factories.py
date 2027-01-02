@@ -45,7 +45,7 @@ _ARROW = "=>"
 
 _NAME = r"[A-Za-z_$][\w$]*"
 # `import a, { b, c as d } from "x"` and `const { e } = require("x")`.
-_IMPORT_RE = re.compile(r"\bimport\s+(?:type\s+)?([^;'\"`]*?)\s+from\s*['\"]")
+_IMPORT_RE = re.compile(r"\bimport\s++(?:type\s++)?([^;'\"`]*?)\s+from\s*['\"]")
 _REQUIRE_RE = re.compile(r"\b(?:const|let|var)\s+\{([^}]*)\}\s*=\s*require\s*\(")
 # A function this file defines, named.
 _DEF_RE = re.compile(

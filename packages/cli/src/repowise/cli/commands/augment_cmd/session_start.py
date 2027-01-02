@@ -71,7 +71,7 @@ def _indexed_repo(cwd: str) -> tuple[Path, str] | None:
         return None
     try:
         state = json.loads((repo_path / ".repowise" / "state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(state, dict):
         return None

@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from .test_update_moved_bars import _UPDATE, _Repo
+from .test_update_moved_bars import _INIT, _UPDATE, _Repo
+from .test_update_subfolder_git_keys import _FOLDER, _Below
 
 _FILES = {
     "pkg/__init__.py": "",
@@ -93,3 +94,23 @@ def test_a_document_that_names_a_computed_script_moves_its_finding(
     after = _findings(repo.run(repo.path, _UPDATE))
     assert after == _findings(repo.fresh())
     assert (script in after) is not named
+
+
+def test_a_subfolder_s_document_that_names_them_no_more_moves_the_findings(
+    tmp_path, monkeypatch
+) -> None:
+    """Git keeps the document under its path from the top of the repository."""
+    repo = _Below(tmp_path, monkeypatch)
+    named = "# Guide\n\nCall `old_total`, read OldReport and set numberFormat.\n"
+    files = {**_FILES, "docs/guide.md": named}
+    repo.commit({f"{_FOLDER}/{path}": text for path, text in files.items()})
+    repo.run(repo.folder, _INIT)
+    repo.commit({f"{_FOLDER}/docs/guide.md": named + "\nMore plain words.\n"})
+    before = _findings(repo.run(repo.folder, _UPDATE))
+    repo.commit({f"{_FOLDER}/docs/guide.md": "# Guide\n\nPlain words.\n"})
+    after = _findings(repo.run(repo.folder, _UPDATE))
+    assert after == _findings(repo.fresh())
+    assert before["pkg/totals.py", "old_total", "unused_export"] != (
+        after["pkg/totals.py", "old_total", "unused_export"]
+    )
+    assert ("web/js/numberFormat.js", None, "unreachable_file") in after.keys() - before.keys()

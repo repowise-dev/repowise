@@ -252,7 +252,7 @@ _SYSTEM_EXPORT_MACROS: frozenset[str] = frozenset(
 )
 
 _PROJECT_EXPORT_MACRO_RE = re.compile(
-    r"^\s*#\s*define\s+([A-Z][A-Z0-9_]{2,})\s+(?:__declspec\(\s*dllexport|__attribute__\(\(\s*(?:visibility\(\s*\"default\"|used)|EMSCRIPTEN_KEEPALIVE"
+    r"^[^\S\n]*#\s*define\s+([A-Z][A-Z0-9_]{2,})\s+(?:__declspec\(\s*dllexport|__attribute__\(\(\s*(?:visibility\(\s*\"default\"|used)|EMSCRIPTEN_KEEPALIVE"
     rf"|(?:{'|'.join(sorted(_SYSTEM_EXPORT_MACROS))})\b)",
     re.MULTILINE,
 )

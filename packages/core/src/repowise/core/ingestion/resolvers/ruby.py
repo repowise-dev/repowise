@@ -22,7 +22,7 @@ from pathlib import PurePosixPath
 from .context import ResolverContext
 
 # Gemfile:  gem 'rack', '~> 3.0'
-_GEMFILE_GEM_RE = re.compile(r"^\s*gem\s+[\"']([A-Za-z0-9_.-]+)[\"']", re.MULTILINE)
+_GEMFILE_GEM_RE = re.compile(r"^[^\S\n]*gem\s+[\"']([A-Za-z0-9_.-]+)[\"']", re.MULTILINE)
 # gemspec:  spec.add_dependency 'rack' / add_runtime_dependency / add_development_dependency
 _GEMSPEC_DEP_RE = re.compile(
     r"\.add_(?:runtime_|development_)?dependency\s*\(?\s*[\"']([A-Za-z0-9_.-]+)[\"']"
@@ -30,7 +30,7 @@ _GEMSPEC_DEP_RE = re.compile(
 # gemspec name:  spec.name = 'mygem' / s.name = "mygem" / spec.name = %q{mygem}, or the
 # first argument of ``Gem::Specification.new 'mygem', '1.0' do |s|``.
 _GEMSPEC_NAME_RE = re.compile(
-    r"^\s*\w+\.name\s*=\s*(?:%q[{(]|[\"'])([A-Za-z0-9_.-]+)", re.MULTILINE
+    r"^[^\S\n]*\w+\.name\s*=\s*(?:%q[{(]|[\"'])([A-Za-z0-9_.-]+)", re.MULTILINE
 )
 _GEMSPEC_NEW_NAME_RE = re.compile(r"Specification\.new\s*\(?\s*[\"']([A-Za-z0-9_.-]+)[\"']")
 

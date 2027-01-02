@@ -262,7 +262,7 @@ async def component_rollups(
     ``IN``), and the dead-code run status once, whatever the batch size; the
     rows are then partitioned by file, so each component folds only its own.
     *cut* is ``lookup`` and ``alias`` for the dead-code cross-repo cut.
-    *every_stored* counts the dead-code findings that need a look too, for a
+    *every_stored* counts the dead-code less certain findings too, for a
     comparison over time: a finding that ages onto the default list is not new.
     """
     files = sorted({f for paths in files_by_component.values() for f in paths})

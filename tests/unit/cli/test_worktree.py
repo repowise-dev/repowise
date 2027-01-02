@@ -319,6 +319,15 @@ os._exit(0)
         assert reader.execute("SELECT value FROM visits").fetchall() == [("committed",)]
 
 
+def test_seed_names_a_base_state_file_it_cannot_read(base_repo: Path, tmp_path: Path, capsys) -> None:
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    (base_repo / ".repowise" / "state.json").write_text("[" * 120_000, encoding="utf-8")
+    assert not seed_index_from_base(root=wt, repo_paths=[wt], seed_base=base_repo, dry_run=True)
+    assert "Could not read" in capsys.readouterr().out
+
+
 def test_failed_snapshot_preserves_existing_checkout(base_repo: Path, tmp_path: Path) -> None:
     from repowise.cli.worktree import seed_index_from_base
 

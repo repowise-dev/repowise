@@ -76,12 +76,12 @@ if TYPE_CHECKING:
 
 # ``using Foo.Bar;`` / ``global using Foo.Bar;`` — namespace usings.
 _USING_NS_RE = re.compile(
-    r"^\s*(?:global\s+)?using\s+(?:static\s+)?([A-Za-z_][\w.]*)\s*;", re.MULTILINE
+    r"^[^\S\n]*(?:global\s+)?using\s+(?:static\s+)?([A-Za-z_][\w.]*)\s*;", re.MULTILINE
 )
 
 # ``using Alias = Foo.Bar.Baz;`` — the alias name shadows bare identifiers.
 _USING_ALIAS_RE = re.compile(
-    r"^\s*(?:global\s+)?using\s+([A-Za-z_]\w*)\s*=", re.MULTILINE
+    r"^[^\S\n]*(?:global\s+)?using\s+([A-Za-z_]\w*)\s*=", re.MULTILINE
 )
 
 # Ubiquitous BCL type names — references are overwhelmingly stdlib, so a

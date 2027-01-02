@@ -522,6 +522,10 @@ class PerfFnFacts:
     # ``(callee_name, call_line)`` of the calls made inside a closure bound to a
     # user event: calling this function does not make them.
     event_calls: tuple[tuple[str, int], ...] = ()
+    # ``(callee_name, call_line)`` of the loop-nested calls that go to the loop's
+    # element itself, a provider or a listener. Kept by name: another call on the
+    # line may only be handed the element, and that one can be batched.
+    other_receiver_calls: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass

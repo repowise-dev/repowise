@@ -76,7 +76,7 @@ class _Verdict(NamedTuple):
 
 
 #: A script of a Unity package, which has no project around it.
-_UNITY = re.compile(rb"^\s*(?:global\s+)?using\s+Unity(?:Engine|Editor)\b", re.MULTILINE)
+_UNITY = re.compile(rb"^[^\S\n]*(?:global\s+)?using\s+Unity(?:Engine|Editor)\b", re.MULTILINE)
 
 
 class UnusedMethodPass:
