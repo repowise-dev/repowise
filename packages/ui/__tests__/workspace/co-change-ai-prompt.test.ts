@@ -124,8 +124,9 @@ describe("buildCoChangePairAiPrompt", () => {
 
 describe("buildCoChangeRepoPairAiPrompt", () => {
   it("keeps the order of the evidence, caps the list and names recurring files", () => {
+    // Strengths in no order, the strongest on the last pair, which is not listed.
     const pairs = Array.from({ length: MAX_PROMPT_PAIRS + 3 }, (_, i) =>
-      pair({ target_file: `src/f${i}.ts`, strength: 0.3 + ((i * 7) % 18) / 100 }),
+      pair({ target_file: `src/f${i}.ts`, strength: 0.3 + ((i * 5 + 4) % 18) / 100 }),
     );
     const p = buildCoChangeRepoPairAiPrompt({
       repo1: "backend",
