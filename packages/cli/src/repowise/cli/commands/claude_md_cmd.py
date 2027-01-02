@@ -230,7 +230,7 @@ def _generate_workspace(
         WorkspaceConfig,
     )
     from repowise.core.workspace.contracts import CONTRACTS_FILENAME
-    from repowise.core.workspace.cross_repo import load_overlay
+    from repowise.core.workspace.cross_repo import co_change_order, load_overlay
 
     ws_root = find_workspace_root(start_path)
     if ws_root is None:
@@ -250,7 +250,14 @@ def _generate_workspace(
     if overlay is not None:
         from dataclasses import asdict
 
-        co_changes = [asdict(c) for c in overlay.co_changes]
+        # The template shows the first few, and an older overlay is stored by strength.
+        ranked = sorted(
+            overlay.co_changes,
+            key=lambda c: co_change_order(
+                (c.source_file or "", c.target_file or ""), c.frequency, c.strength
+            ),
+        )
+        co_changes = [asdict(c) for c in ranked]
         package_deps = [asdict(d) for d in overlay.package_deps]
 
     # ------------------------------------------------------------------
