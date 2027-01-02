@@ -257,6 +257,32 @@ _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DEFAULT_BASE_KEY = "default_base"
 #: ``meta`` key: the call drops the path of its ``base_token``'s value, as ``urljoin`` does.
 HOST_ONLY_KEY = "base_host_only"
+#: ``meta`` key: the call starts with what a function returns, and the function was not read,
+#: so its path may lack a prefix. Absent when the prefix is known.
+UNREAD_PREFIX_KEY = "unread_prefix"
+#: The function may return only a host: a route found under the path alone stands.
+PREFIX_CALL = "call"
+#: The function writes a path, so the path alone is no route of the call.
+PREFIX_ADDS_PATH = "path"
+
+# `API.replace(/x$/, "")`, `url.toString()`: still the base the name holds.
+_CALL_RE = re.compile(
+    r"(?:await\s+)?[\w$]+(?:\.(?!(?:replace|replaceAll|trim|trimEnd|toString|rstrip|strip)\b)[\w$]+)*"
+    r"\s*\(.*\)",
+    re.DOTALL,
+)
+
+
+def is_call(base_token: str) -> bool:
+    """Whether a base placeholder is the result of a function: ``apiBase(scope)``."""
+    return _CALL_RE.fullmatch(base_token.strip()) is not None
+
+
+def unread_prefix_meta(base_token: str, adds_path: bool) -> dict[str, str]:
+    """:data:`UNREAD_PREFIX_KEY` of a call whose base is what a function returns, else nothing."""
+    if not is_call(base_token):
+        return {}
+    return {UNREAD_PREFIX_KEY: PREFIX_ADDS_PATH if adds_path else PREFIX_CALL}
 
 
 def base_token_identifier(base_token: str) -> str:

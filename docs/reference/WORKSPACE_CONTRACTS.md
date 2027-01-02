@@ -158,6 +158,8 @@ A table named only in SQL strings gets removal checks at table level, never by c
 | Two or more repos, one of them the caller's own | The caller's own repo, when another of its services serves it |
 | Two or more other repos | No link, reported as `ambiguous_provider`. Map the base in `contracts.service_bases` |
 
+**A prefix a function returns** (``fetch(`${teamBase(id)}/members`)``) is read when the function stands in the same JS or TS file and returns one written text. With a choice of two, the call links to nothing, its path is listed as `/{param}/members`, and it is reported as `unknown_prefix`. An imported function may return only a host, so its call still matches on its path, and is `unknown_prefix` when nothing matches.
+
 **Third-party hosts** (Stripe, Formspree) are not matched and show as `external_host`. A public host of your own links when enough of its calls match one repo's routes. To be sure, map it in `service_bases`.
 
 **Health and status paths** (`/health`, `/healthz`, `/ready`, `/metrics`, `/status`, `/version`, `/actuator/info`, the root) link only to the repo the call's host or base names. With neither, they link to the caller's own repo.

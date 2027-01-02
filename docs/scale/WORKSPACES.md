@@ -125,6 +125,7 @@ Each unmatched call has a reason. The report prints the words, and `--format jso
 |---|---|---|
 | Dangling: no repo declares the route, service, topic or table | `no_provider` | Add the repo that does, check that its [framework is read](../reference/WORKSPACE_CONTRACTS.md#what-is-read), or add a [manual link](#manual-links) |
 | Ambiguous: two or more repos serve the route | `ambiguous_provider` | Map the call's host or base in [`service_bases`](#map-a-host-or-base-to-a-repo) |
+| Prefix unknown: a function builds the start of the path | `unknown_prefix` | The route may well exist. Add a [manual link](#manual-links), or let the function return one written text |
 | A matching provider exists but no link formed | `unlinked` | Look at both ends. For an HTTP call map the base, for anything else add a manual link |
 | Calls a third-party host | `external_host` | Nothing. If the host is yours, map it. The calls are listed only with `--format json` |
 

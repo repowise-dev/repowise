@@ -31,6 +31,7 @@ from repowise.core.workspace.contracts import (
     normalize_contract_id,
     same_service,
 )
+from repowise.core.workspace.extractors.http.paths import PREFIX_ADDS_PATH, UNREAD_PREFIX_KEY
 from repowise.core.workspace.matching import MATCHERS
 from repowise.core.workspace.matching.common import (
     AMBIGUOUS_PROVIDER,
@@ -77,6 +78,9 @@ class UnmatchedReason:
     #: Two or more repos serve the call's route and neither its host nor its
     #: base says which one it reaches, so it links to none of them.
     AMBIGUOUS_PROVIDER = "ambiguous_provider"
+    #: The path starts with what a function returns and that was not read, so the call's
+    #: full path is unknown. It says nothing about whether the route exists.
+    UNKNOWN_PREFIX = "unknown_prefix"
 
 
 #: The closed set, for the wire copies that have to agree with it.
@@ -86,6 +90,7 @@ UNMATCHED_REASON_VALUES = (
     UnmatchedReason.UNLINKED,
     UnmatchedReason.EXTERNAL_HOST,
     UnmatchedReason.AMBIGUOUS_PROVIDER,
+    UnmatchedReason.UNKNOWN_PREFIX,
 )
 
 
@@ -711,6 +716,9 @@ def _classify_unmatched(
         return UnmatchedReason.EXTERNAL_HOST
     if consumer.meta.get(AMBIGUOUS_PROVIDER):
         return UnmatchedReason.AMBIGUOUS_PROVIDER
+    unread = consumer.meta.get(UNREAD_PREFIX_KEY)
+    if unread == PREFIX_ADDS_PATH or (unread and not candidates):
+        return UnmatchedReason.UNKNOWN_PREFIX
     if not candidates:
         return UnmatchedReason.NO_PROVIDER
     rules = MATCHERS.get(consumer.contract_type)
@@ -870,8 +878,7 @@ def build_diagnostics(
         http_consumers_linked=sum(
             1
             for c in consumers
-            if c.contract_type == "http"
-            and _contract_key(c.repo, c.file_path, c.contract_id) in matched_consumers
+            if c.contract_type == "http" and _is_linked(c, matched_consumers)
         ),
         topic_names_unresolved=sum(
             s.get(TOPIC_NAMES_UNRESOLVED_STAT, 0) for s in stats_by_repo.values()
@@ -918,6 +925,13 @@ def _runtime_contracts(
     ]
 
 
+def _is_linked(consumer: Contract, matched_consumers: set[tuple[str, str, str]]) -> bool:
+    """Whether a link is *consumer*'s. A call with an unread prefix never links, so one under
+    its key is another call's."""
+    key = _contract_key(consumer.repo, consumer.file_path, consumer.contract_id)
+    return key in matched_consumers and consumer.meta.get(UNREAD_PREFIX_KEY) != PREFIX_ADDS_PATH
+
+
 def _unmatched_consumers(
     consumers: list[Contract],
     matched_consumers: set[tuple[str, str, str]],
@@ -933,9 +947,8 @@ def _unmatched_consumers(
     unmatched: list[UnmatchedConsumer] = []
     in_service: list[UnmatchedConsumer] = []
     for c in consumers:
-        key = _contract_key(c.repo, c.file_path, c.contract_id)
         # A binding is wiring its queue's consumers are matched through, not a call.
-        if key in matched_consumers or c.meta.get("kind") == TOPIC_KIND_BINDING:
+        if _is_linked(c, matched_consumers) or c.meta.get("kind") == TOPIC_KIND_BINDING:
             continue
         reason = _classify_unmatched(c, by_id.get(match_id(c, grpc_names), []), scripts)
         row = UnmatchedConsumer(

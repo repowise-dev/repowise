@@ -188,7 +188,7 @@ class WorkspaceContractDetail(BaseModel):
     #: Links this contract participates in, on whichever side it plays.
     links: list[WorkspaceContractLinkEntry] = []
     #: Why this consumer matched no provider (``external_host``,
-    #: ``internal_only``, ``no_provider``, ``ambiguous_provider``), from the
+    #: ``internal_only``, ``no_provider``, ``ambiguous_provider``, ``unknown_prefix``), from the
     #: system graph's diagnostics.
     #: None for providers, for linked consumers, and when no graph is built.
     unmatched_reason: str | None = None
@@ -428,7 +428,8 @@ class WorkspaceUnmatchedConsumer(BaseModel):
     file_path: str
     contract_id: str
     contract_type: str
-    reason: str  # no_provider | internal_only | unlinked | external_host | ambiguous_provider
+    #: no_provider | internal_only | unlinked | external_host | ambiguous_provider | unknown_prefix
+    reason: str
     #: Places in the file that make this same call.
     sites: int = 1
     #: Set only when the call surely has no route; absent, it is only unmatched.

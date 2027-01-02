@@ -194,6 +194,7 @@ const REASON_TITLE_KEYS: Record<string, string> = {
   internal_only: "detail.reasonTitle.internal_only",
   external_host: "detail.reasonTitle.external_host",
   ambiguous_provider: "detail.reasonTitle.ambiguous_provider",
+  unknown_prefix: "detail.reasonTitle.unknown_prefix",
 };
 
 /**
@@ -236,6 +237,8 @@ function unmatchedConsumerDescription(
       return t("detail.prose.unmatchedUnlinked");
     case "ambiguous_provider":
       return t("detail.prose.unmatchedAmbiguousProvider");
+    case "unknown_prefix":
+      return t("detail.prose.unmatchedUnknownPrefix");
     default:
       return t("detail.prose.unmatchedDefault");
   }

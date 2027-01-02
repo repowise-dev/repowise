@@ -383,6 +383,13 @@ export const UNMATCHED_REASONS: Record<string, UnmatchedReasonCopy> = {
       "Two or more repositories serve these routes and nothing in the call names one, so no link is drawn. A contracts.service_bases entry for the host or base, or a manual link, places them.",
     actionable: true,
   },
+  unknown_prefix: {
+    title: "Prefix unknown",
+    short: "prefix not read",
+    meaning:
+      "The start of these paths comes from a function whose result was not read, so the full path is unknown and nothing is linked. This does not mean the routes are missing. A manual link places them.",
+    actionable: true,
+  },
 };
 
 const UNKNOWN_REASON: UnmatchedReasonCopy = {
@@ -458,6 +465,8 @@ export function unmatchedConsumerProse(reason: string | null, contract: Contract
       return "A declaration with this id exists in another service, but no link was formed between the two. That is rare, and it points at a gap in the matcher rather than at the code.";
     case "ambiguous_provider":
       return "Two or more repositories serve this route, and neither the host nor the base of the call says which one it reaches, so no link is drawn to any of them. To place it, add a contracts.service_bases entry for its host or base, or a manual link.";
+    case "unknown_prefix":
+      return "The start of the path comes from a function whose result was not read, so the full path of this call is unknown and it is linked to nothing. This does not mean the route is missing. A manual link places it.";
     default:
       return "This call matched no declaration, and no reason was recorded for it. Reasons come from the system graph, so a workspace that has not built one reports the count without the explanation.";
   }

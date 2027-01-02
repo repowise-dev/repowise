@@ -14,6 +14,7 @@ from repowise.core.workspace.contracts import (
     normalize_contract_id,
     same_service,
 )
+from repowise.core.workspace.extractors.http.paths import PREFIX_ADDS_PATH, UNREAD_PREFIX_KEY
 from repowise.core.workspace.origins import LinkStrategy, link_confidence, match_type_for
 
 from .schemas import SchemaScripts
@@ -75,7 +76,8 @@ class MatchState:
 
     @classmethod
     def build(cls, contracts: list[Contract]) -> MatchState:
-        """Index providers by normalized id; consumers resolved to a third party are dropped.
+        """Index providers by normalized id; consumers resolved to a third party,
+        or whose path lacks a prefix, are dropped.
 
         A vendored ``.proto`` copy (see :func:`shared_idl`) is not indexed.
         """
@@ -93,7 +95,7 @@ class MatchState:
             else:
                 # Stamped by this run's passes, never carried from a stored row.
                 c.meta.pop(AMBIGUOUS_PROVIDER, None)
-                if not c.meta.get("external"):
+                if not c.meta.get("external") and c.meta.get(UNREAD_PREFIX_KEY) != PREFIX_ADDS_PATH:
                     consumers.append(c)
         state.provider_index, state.own_index = provider_index, dict(own_index)
         state.consumers = consumers
