@@ -45,7 +45,12 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.analysis.published_packages import BuildFacts, jvm_published
+from repowise.core.analysis.health.config import compile_glob
+from repowise.core.analysis.published_packages import (
+    _MAVEN_NON_LIBRARY_PACKAGING,
+    BuildFacts,
+    jvm_published,
+)
 from repowise.core.config_text import load_json, load_toml
 from repowise.core.fsutils import repo_relative
 from repowise.core.ids import SYMBOL_SEP
@@ -60,7 +65,7 @@ from repowise.core.workspace.origins import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Sequence
     from pathlib import Path
 
     from repowise.core.workspace.repo_index import (
@@ -322,12 +327,21 @@ def _cargo(text: str, root: str, crate_dir: Path) -> tuple[str, frozenset[str]] 
     return name, frozenset({f"{root}/{entry}" if root else entry})
 
 
-def _maven_packages(alias: str, repo_path: Path, counts: dict[str, int]) -> list[PublishedPackage]:
+def _maven_packages(
+    alias: str, repo_path: Path, counts: dict[str, int], maven_globs: Sequence[Any]
+) -> list[PublishedPackage]:
     facts = BuildFacts(repo_path)
-    modules = {d: a for d, a in jvm_published(facts).items() if "pom.xml" in facts.tree[d]}
     reactor = facts.maven_reactor
     declared = _declared_reactor_projects(reactor.projects, reactor.declared_manifests)
     projects = {p.manifest.rpartition("/")[0]: p for p in declared}
+    # The model resolves a ``${property}`` packaging, which jvm_published reads as written.
+    listed = {
+        d
+        for d, p in projects.items()
+        if p.packaging.lower() not in _MAVEN_NON_LIBRARY_PACKAGING
+        and any(g.match_file(p.coordinate) for g in maven_globs)
+    }
+    modules = {d: a for d, a in jvm_published(facts, listed).items() if "pom.xml" in facts.tree[d]}
     module_infos = [d for d, files in facts.tree.items() if "module-info.java" in files]
     packages: list[PublishedPackage] = []
     for root, artifact in sorted(modules.items()):
@@ -356,9 +370,13 @@ def _maven_packages(alias: str, repo_path: Path, counts: dict[str, int]) -> list
 
 
 def find_published_packages(
-    alias: str, repo_path: Path
+    alias: str, repo_path: Path, maven_globs: Sequence[Any] = ()
 ) -> tuple[list[PublishedPackage], dict[str, int]]:
-    """Every package *repo_path* declares it publishes, plus skip counters."""
+    """Every package *repo_path* declares it publishes, plus skip counters.
+
+    *maven_globs* are the compiled patterns of the Maven ``groupId:artifactId`` the
+    user lists.
+    """
     from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
     from repowise.core.ingestion.resolvers.dotnet.msbuild import find_csproj_files, parse_csproj
 
@@ -433,7 +451,7 @@ def find_published_packages(
                 import_names=frozenset({package_id}),
             )
         )
-    packages.extend(_maven_packages(alias, repo_path, counts))
+    packages.extend(_maven_packages(alias, repo_path, counts, maven_globs))
     return packages, counts
 
 
@@ -617,16 +635,18 @@ class CodeSurface:
 
 
 def find_workspace_packages(
-    repo_paths: dict[str, Path],
+    repo_paths: dict[str, Path], maven_modules: Collection[str] = ()
 ) -> tuple[list[PublishedPackage], dict[str, dict[str, int]]]:
     """Every package the workspace repos publish, plus per-repo skip counters.
 
-    Read from manifests alone, so it needs no repo's index open.
+    Read from manifests alone, so it needs no repo's index open. *maven_modules*
+    is the setting ``contracts.published_maven_modules``.
     """
     published: list[PublishedPackage] = []
     stats: dict[str, dict[str, int]] = {}
+    maven_globs = [compile_glob(pattern) for pattern in maven_modules]
     for alias, repo_path in repo_paths.items():
-        packages, counts = find_published_packages(alias, repo_path)
+        packages, counts = find_published_packages(alias, repo_path, maven_globs)
         published.extend(packages)
         if counts:
             stats.setdefault(alias, {}).update(counts)

@@ -73,6 +73,7 @@ In `.repowise-workspace.yaml`. Run `repowise update --workspace` after a change.
 | `manual_links` | none | [Links you declare](../scale/WORKSPACES.md#manual-links) |
 | `exclude_globs` | none | Files to skip, added to the built-in test patterns |
 | `contract_project_pattern` | `(?:.+\.)?contracts` | Which .NET project folders hold [MassTransit](../architecture/workspace.md#masstransit) messages: a regex on the whole folder name, ignoring case. `(?:.+\.)?contracts?` also takes singular names |
+| `published_maven_modules` | none | [Maven modules](#code-contracts-of-maven-modules) that are published although no pom and no CI file Repowise reads shows it (a pipeline kept outside the repo, or a pom that skips deploy), as patterns over `groupId:artifactId`, such as `com.acme:*-client` |
 
 Test files are skipped, except spec files such as `openapi.yaml` and `.proto`.
 

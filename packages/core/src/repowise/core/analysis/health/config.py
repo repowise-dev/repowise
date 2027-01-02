@@ -207,7 +207,7 @@ def compile_glob(pattern: str) -> Any:
 
     try:
         return pathspec.PathSpec([GitWildMatchPattern(pattern)])
-    except GitWildMatchPatternError:
+    except (GitWildMatchPatternError, re.error):
         log.warning("health_rules_bad_glob", pattern=pattern)
         return pathspec.PathSpec([])
 
