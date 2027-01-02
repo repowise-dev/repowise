@@ -14,10 +14,12 @@ from functools import lru_cache
 from tree_sitter import Node
 
 _REQUIRE_NAME = re.compile(rb"\brequire\b")
-# ``createRequire``, under any name it was imported as. Made for another path, it
-# would resolve ``./x`` from there.
+# ``createRequire`` under any name it was imported as, for this file: also as
+# ``createRequire(fileURLToPath(import.meta.url))``. Made for another path, it would
+# resolve ``./x`` from there.
 _NODE_REQUIRE = re.compile(
-    rb"(?:\w+\.)?[\w$]+\(\s*(?:import\.meta\.(?:url|filename)|__filename)\s*,?\s*\)"
+    rb"(?:(?:new\s++)?[\w$.]++\(\s*+)++(?:import\.meta\.(?:url|filename)|__filename)"
+    rb"(?:\s*+(?:,\s*+)?\))++"
 )
 _PATTERN_TYPES = (
     "object_pattern",
