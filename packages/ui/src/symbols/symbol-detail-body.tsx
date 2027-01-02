@@ -213,7 +213,7 @@ function DeadCodeSection({ findings }: { findings: SymbolDetailData["dead_code"]
             <span>
               {f.reason}
               {f.lines != null && ` (${plural(f.lines, "line")})`}
-              {f.safe_to_delete && ", safe to delete"}
+              {f.safe_to_delete ? ", safe to delete" : ", for review"}
             </span>
           </li>
         ))}

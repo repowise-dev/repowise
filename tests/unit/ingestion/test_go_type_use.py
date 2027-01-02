@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.ingestion.graph import GraphBuilder
@@ -159,10 +160,12 @@ class TestGoTypeRefExtraction:
         )
         names = {r.type_name for r in refs}
         # Pointer/slice/map unwrapped to their named element; map key (string)
-        # filtered; qualifier on pkg.Delta dropped to the bare type.
+        # filtered; qualifier on pkg.Delta kept beside the bare type.
         assert {"Alpha", "Beta", "Gamma", "Delta"} <= names
         assert "pkg" not in names
         assert "string" not in names
+        assert {r.type_name: r.qualifier for r in refs}["Delta"] == "pkg"
+        assert {r.type_name: r.qualifier for r in refs}["Alpha"] is None
 
     def test_single_uppercase_generic_param_skipped(self) -> None:
         refs = self._parse("package p\nfunc f[T any](x T) T { return x }\n")
@@ -194,6 +197,120 @@ class TestGoTypeUseEdges:
             "cache/dynacache/options.go", "cache/dynacache/dynacache.go", {}
         )
         assert "Partition" in edge.get("imported_names", [])
+
+
+class TestGoQualifiedTypes:
+    """The package a type is written with decides where it is looked up."""
+
+    _FILES: ClassVar[dict[str, str]] = {
+        "go.mod": "module example.com/app\n\ngo 1.22\n",
+        "shop/buffer.go": "package shop\n\ntype Buffer struct{}\n",
+        "store/buffer.go": "package store\n\ntype Buffer struct{}\n\ntype Crate struct{}\n",
+        # The package's name is not the end of its path.
+        "go-cart/cart.go": "package cart\n\ntype Buffer struct{}\n",
+    }
+
+    def _links(
+        self,
+        repo: Path,
+        source: str,
+        name: str = "Buffer",
+        path: str = "shop/use.go",
+        **more: str,
+    ) -> set[str]:
+        """The files that *path* is linked to by the type *name*."""
+        files = {**self._FILES, **more, path: source}
+        builder = GraphBuilder(repo_path=repo)
+        for rel, body in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(body, encoding="utf-8")
+        for rel in files:
+            if rel.endswith(".go"):
+                info = _file_info(rel, str((repo / rel).resolve()))
+                builder.add_file(_PARSER.parse_file(info, (repo / rel).read_bytes()))
+        graph = builder.build()
+        return {
+            target
+            for _, target, data in graph.out_edges(path, data=True)
+            if name in data.get("imported_names", [])
+        }
+
+    @pytest.mark.parametrize(
+        ("imported", "written", "expected"),
+        [
+            ('"bytes"', "*bytes.Buffer", set()),
+            ('"bytes"', "[]*bytes.Buffer", set()),
+            ('"bytes"', "map[string]bytes.Buffer", set()),
+            ('"bytes"', "*Buffer", {"shop/buffer.go"}),
+            ('"example.com/app/store"', "*store.Buffer", {"store/buffer.go"}),
+            ('st "example.com/app/store"', "*st.Buffer", {"store/buffer.go"}),
+            ('"example.com/app/go-cart"', "*cart.Buffer", {"go-cart/cart.go"}),
+            ('"example.com/app/store"', "*Buffer", {"shop/buffer.go"}),
+        ],
+    )
+    def test_the_qualifier_picks_the_package(
+        self, tmp_path: Path, imported: str, written: str, expected: set[str]
+    ) -> None:
+        source = f"package shop\n\nimport {imported}\n\nfunc use(b {written}) {{}}\n"
+        assert self._links(tmp_path, source) == expected
+
+    def test_both_forms_in_one_file_link_to_both(self, tmp_path: Path) -> None:
+        source = (
+            'package shop\n\nimport "example.com/app/store"\n\n'
+            "func use(a *Buffer, b *store.Buffer) {}\n"
+        )
+        assert self._links(tmp_path, source) == {"shop/buffer.go", "store/buffer.go"}
+
+    def test_a_dot_import_is_written_bare(self, tmp_path: Path) -> None:
+        source = 'package shop\n\nimport . "example.com/app/store"\n\nfunc use(c *Crate) {}\n'
+        assert self._links(tmp_path, source, "Crate") == {"store/buffer.go"}
+
+
+    def test_a_test_or_ignored_file_does_not_name_the_package(self, tmp_path: Path) -> None:
+        more = {
+            "go-cart/api_test.go": "package cart_test\n",
+            "go-cart/a_gen.go": "//go:build ignore\n\npackage main\n\nfunc main() {}\n",
+        }
+        source = 'package shop\n\nimport "example.com/app/go-cart"\n\nfunc use(b cart.Buffer) {}\n'
+        assert self._links(tmp_path, source, **more) == {"go-cart/cart.go"}
+
+    def test_an_external_test_sees_what_the_packages_tests_export(self, tmp_path: Path) -> None:
+        more = {"store/export_test.go": "package store\n\ntype Shown = Crate\n"}
+        source = (
+            'package store_test\n\nimport "example.com/app/store"\n\n'
+            "func check(a *store.Shown, b *store.Crate) {}\n"
+        )
+        where = "store/store_test.go"
+        assert self._links(tmp_path, source, "Shown", where, **more) == {"store/export_test.go"}
+        assert self._links(tmp_path, source, "Crate", where, **more) == {"store/buffer.go"}
+
+    @pytest.mark.parametrize(("dot", "written"), [(". ", "*Buffer"), ("", "*store.Buffer")])
+    def test_an_external_test_finds_its_package_by_an_unknown_path(
+        self, tmp_path: Path, dot: str, written: str
+    ) -> None:
+        source = f'package store_test\n\nimport {dot}"lib/store"\n\nfunc check(b {written}) {{}}\n'
+        found = self._links(tmp_path, source, path="store/store_test.go")
+        assert found == {"store/buffer.go"}
+
+    def test_an_alias_hides_the_packages_own_name(self, tmp_path: Path) -> None:
+        more = {"zlib/v2/decoder.go": "package json\n\ntype Buffer struct{}\n"}
+        source = (
+            'package shop\n\nimport (\n\t"encoding/json"\n\tv2 "example.com/app/zlib/v2"\n)\n\n'
+            "func use(a *json.Buffer, b v2.Options) {}\n"
+        )
+        assert self._links(tmp_path, source, **more) == set()
+
+    def test_a_replaced_module_keeps_its_packages_name(self, tmp_path: Path) -> None:
+        more = {
+            "go.mod": (
+                "module example.com/app\n\ngo 1.22\n\n"
+                "replace example.com/legacy/go-client => ./libs/client\n"
+            ),
+            "libs/client/go.mod": "module example.com/go-client\n\ngo 1.22\n",
+            "libs/client/client.go": "package client\n\ntype Buffer struct{}\n",
+        }
+        source = 'package shop\n\nimport "example.com/go-client"\n\nfunc use(b client.Buffer) {}\n'
+        assert self._links(tmp_path, source, **more) == {"libs/client/client.go"}
 
 
 class TestGoCallResolution:

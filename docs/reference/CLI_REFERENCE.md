@@ -645,7 +645,7 @@ repowise dead-code --safe-only --min-confidence 0.8 --repo backend
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--min-confidence` | Minimum confidence to list. `0.4` adds the findings that need a look. | `0.5` |
+| `--min-confidence` | Minimum confidence to list. `0.4` adds the less certain ones. | `0.5` |
 | `--safe-only` | Only safe-to-delete findings. | off |
 | `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package`. | all |
 | `--format` | `table`, `json`, `md`. | `table` |

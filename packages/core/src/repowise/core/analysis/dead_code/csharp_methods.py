@@ -37,7 +37,7 @@ _CREATED = re.compile(rb"^\s*new\s+(?:\w+\.)*(\w+)")
 _IN_ATTRIBUTE = re.compile(rb"(?m)^[ \t]*\[[^\n]*?\btypeof\(\s*([\w.]+)")
 _DELEGATE = re.compile(rb"\bdelegate\s[^;{(]*?(\w+)\s*(?:<[^()]*>\s*)?\(")
 #: A script of a Unity package, which has no project around it.
-_UNITY = re.compile(rb"^\s*(?:global\s+)?using\s+Unity(?:Engine|Editor)\b", re.MULTILINE)
+_UNITY = re.compile(rb"^[^\S\n]*(?:global\s+)?using\s+Unity(?:Engine|Editor)\b", re.MULTILINE)
 
 
 class CSharpMethods(MethodRules):

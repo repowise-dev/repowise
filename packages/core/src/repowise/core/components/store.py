@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from repowise.core.analysis.dead_code.serving import split_listed
+from repowise.core.analysis.dead_code.serving import fold_dead_files, split_listed
 from repowise.core.components.catalog import Catalog, Component, read_catalog
 from repowise.core.components.ownership import Activity, assess_component, build_activity
 from repowise.core.components.resolve import (
@@ -262,7 +262,7 @@ async def component_rollups(
     ``IN``), and the dead-code run status once, whatever the batch size; the
     rows are then partitioned by file, so each component folds only its own.
     *cut* is ``lookup`` and ``alias`` for the dead-code cross-repo cut.
-    *every_stored* counts the dead-code findings that need a look too, for a
+    *every_stored* counts the dead-code less certain findings too, for a
     comparison over time: a finding that ages onto the default list is not new.
     """
     files = sorted({f for paths in files_by_component.values() for f in paths})
@@ -286,7 +286,7 @@ async def component_rollups(
     )
     in_batch = set(files)
     findings = [f for f in findings if f.file_path in in_batch]
-    listed, rest = (findings, []) if every_stored else split_listed(findings)
+    listed, rest = (fold_dead_files(findings), []) if every_stored else split_listed(findings)
     rest_by_file = Counter(f.file_path for f in rest)
     ran = await dead_code_ran(session, repository_id) if files else False
     git_rows = {r.file_path: dict(r._mapping) for r in git}

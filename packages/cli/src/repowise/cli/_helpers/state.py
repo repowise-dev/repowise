@@ -35,7 +35,7 @@ def read_state(repo_path: Path) -> StateReadResult:
 
     try:
         data = json.loads(content)
-    except (json.JSONDecodeError, UnicodeDecodeError) as err:
+    except (ValueError, RecursionError) as err:
         return StateReadResult({}, "unreadable", str(err))
 
     if not isinstance(data, dict):

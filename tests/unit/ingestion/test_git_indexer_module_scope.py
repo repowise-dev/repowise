@@ -48,8 +48,8 @@ def _paths(rows: list[dict]) -> set[str]:
 async def test_a_module_index_records_git_rows_for_the_module_only(repo: Path) -> None:
     summary, meta = await GitIndexer(repo / MODULE).index_repo("module")
 
-    assert _paths(meta) == {f"{MODULE}/a.py", f"{MODULE}/b.py"}
-    assert _paths(summary.commit_file_rows) == {f"{MODULE}/a.py", f"{MODULE}/b.py"}
+    assert _paths(meta) == {"a.py", "b.py"}
+    assert _paths(summary.commit_file_rows) == {"a.py", "b.py"}
 
 
 async def test_commit_rows_still_describe_the_whole_commit(repo: Path) -> None:
@@ -65,7 +65,7 @@ async def test_the_repo_scope_switch_restores_whole_repository_rows(
 
     _, meta = await GitIndexer(repo / MODULE).index_repo("module")
 
-    assert len(_paths(meta)) == 8
+    assert _paths(meta) == {"a.py", "b.py", *(f"../../other/o{i}.py" for i in range(6))}
 
 
 async def test_indexing_the_repo_root_is_unchanged(repo: Path) -> None:
@@ -74,10 +74,10 @@ async def test_indexing_the_repo_root_is_unchanged(repo: Path) -> None:
     assert len(_paths(meta)) == 8
 
 
-async def test_an_update_maps_module_paths_back_to_the_repo_key(repo: Path) -> None:
+async def test_an_update_of_a_module_finds_its_history(repo: Path) -> None:
     meta = await GitIndexer(repo / MODULE).index_changed_files(["a.py"])
 
-    assert [m["file_path"] for m in meta] == [f"{MODULE}/a.py"]
+    assert [m["file_path"] for m in meta] == ["a.py"]
     # History was found: the path handed to git is the root-relative one.
     assert meta[0]["commit_count_total"] == 2
 

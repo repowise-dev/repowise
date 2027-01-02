@@ -16,14 +16,28 @@ from typing import Any
 from sqlalchemy import select
 
 from repowise.core.analysis.external_systems import package_key
-from repowise.core.inventory.usage import load_usage_index, lookup_key
+from repowise.core.analysis.external_systems.pypi_imports import PYPI_IMPORT_NAMES, pypi_dist_key
+from repowise.core.inventory.usage import UsageIndex, load_usage_index, lookup_key
 
 INVENTORY_VERSION = 1
+
+#: Ecosystems whose imports spell the package's own name.
+_IMPORTED_BY_NAME = frozenset({"npm", "go"})
 
 
 def _key(decl: Any) -> str:
     """One key per package however its manifests spell it."""
     return package_key(decl.ecosystem, lookup_key(decl.ecosystem, decl.name))
+
+
+def _may_be_imported(index: UsageIndex, decl: Any) -> bool:
+    """Whether code may import *decl* with no link saying so: an import has its name, or
+    the name does not tell what code imports (NuGet's ``linq2db`` is ``LinqToDB``, and
+    Maven coordinates name no Java package)."""
+    told = decl.ecosystem in _IMPORTED_BY_NAME or (
+        decl.ecosystem == "pypi" and pypi_dist_key(decl.name) in PYPI_IMPORT_NAMES
+    )
+    return not told or bool(index.match(decl.name, decl.ecosystem)[1])
 
 
 async def component_inventory(
@@ -93,6 +107,7 @@ async def component_inventory(
         components.append(row)
 
     declared_keys = {_key(d) for d in index.declarations}
+    maybe = {_key(d) for d in index.declarations if _may_be_imported(index, d)}
     return {
         "kind": "repowise.inventory",
         "version": INVENTORY_VERSION,
@@ -101,7 +116,8 @@ async def component_inventory(
         "packages": {
             "declared": len(declared_keys),
             "imported": len(imported),
-            "declared_not_imported": sorted(declared_keys - imported),
+            "declared_not_imported": sorted(declared_keys - imported - maybe),
+            "import_not_decided": sorted(maybe - imported),
         },
         "catalog_sources": list(found.catalog.sources),
         "directory_issues": list(declared.issues),
@@ -112,8 +128,10 @@ async def component_inventory(
             "entry_points": "files the index marks as entry points",
             "packages": "manifest-declared packages the component's production files import, "
             "with the number of importing files; test_only_packages are imported by tests only",
-            "declared_not_imported": "declared packages no import edge links to; the import "
-            "name may differ from the package name, so this is not proof of non-use",
+            "declared_not_imported": "declared packages no file imports by name, which is not "
+            "proof of non-use: a page, script or build can load one",
+            "import_not_decided": "declared packages no import edge links to, which code may "
+            "import under another name",
         },
     }
 

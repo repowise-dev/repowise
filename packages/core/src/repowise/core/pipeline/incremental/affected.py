@@ -651,7 +651,8 @@ def _files_typed_by_name(
     found: set[str] = set()
     for path, parsed in parsed_files.items():
         written = (*(r.parent_name for r in parsed.heritage), *(t.type_name for t in parsed.type_refs))
-        words = {word for name in written for word in _NAME_WORD.findall(name)}
+        # The name whole too: an alias may be a raw identifier of Rust (``r#default``).
+        words = {word for name in written for word in (name, *_NAME_WORD.findall(name))}
         if not words.isdisjoint(names) or any(word.lower() in stems for word in words):
             found.add(path)
     return found
@@ -1015,7 +1016,9 @@ def expand_scope(
     edited = {*plan.scope, *rerouted}
     scope |= _without_other_languages(spelling, plan, edited, parsed_files, source_map)
     exact = {p: pf for p, pf in kept.items() if pf.file_info.language in EXACT_TYPE_LANGUAGES}
-    targets = _edited_targets(seed, resolutions, plan.moved_types.by_file)
+    targets = _edited_targets(
+        seed, resolutions, {*plan.moved_types.by_file, *plan.moved_types.renamed}
+    )
     scope |= files_led_elsewhere(exact, plan.moved_types, plan.stems, targets)
     by_name = {p: pf for p, pf in kept.items() if p not in exact}
     scope |= _files_typed_by_name(by_name, names, plan.stems)

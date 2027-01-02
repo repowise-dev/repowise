@@ -153,7 +153,7 @@ For where these values are stored, see [the SQL store](../architecture/ARCHITECT
 | Dead-code confidence | Certainty from age, recent commits, importers, dynamic imports and deprecation hints. | `1.0` for a year-old unreachable file |
 | Safe-to-delete flag | Confidence passes the delete threshold and no dynamic pattern blocks deletion. | `safe_to_delete: true` |
 | Dead-code evidence | Readable reasons for the finding. | `["No import in the index leads to this file", "Its path is written in tools/build.py, which may load it without an import"]` |
-| Estimated deletable lines | Lines in safe findings. | `deletable_lines: 420` |
+| Lines safe to delete | Lines in findings that are safe to delete. | `deletable_lines: 420` |
 | Finding status | Your triage status. | `open`, `acknowledged`, `resolved`, `false_positive` |
 
 ## Decisions And Governance

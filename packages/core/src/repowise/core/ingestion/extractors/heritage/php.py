@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from tree_sitter import Node
 
-from ...models import HeritageRelation
-from ...type_names import bare_type_name
+from ...models import HeritageKind, HeritageRelation
+from ...type_names import bare_type_name, qualified_spelling
 from ..helpers import node_text
 
 # A namespaced reference (``\Ns\Qual``) is a ``qualified_name``, not a ``name``,
@@ -25,20 +25,25 @@ def _named_children_text(node: Node, src: str, name: str) -> list[tuple[str, Nod
     return out
 
 
+def _relation(
+    child: str, parent: str, kind: HeritageKind, line: int, node: Node, src: str
+) -> HeritageRelation:
+    written = qualified_spelling(node_text(node, src))
+    return HeritageRelation(child, parent, kind, line, written)
+
+
 def _base_clause(clause: Node, name: str, line: int, src: str, out: list[HeritageRelation]) -> None:
     """``class Foo extends Bar``."""
-    for parent, _ in _named_children_text(clause, src, name):
-        out.append(HeritageRelation(child_name=name, parent_name=parent, kind="extends", line=line))
+    for parent, node in _named_children_text(clause, src, name):
+        out.append(_relation(name, parent, "extends", line, node, src))
 
 
 def _interface_clause(
     clause: Node, name: str, line: int, src: str, out: list[HeritageRelation]
 ) -> None:
     """``class Foo implements IFoo, IBar``."""
-    for parent, _ in _named_children_text(clause, src, name):
-        out.append(
-            HeritageRelation(child_name=name, parent_name=parent, kind="implements", line=line)
-        )
+    for parent, node in _named_children_text(clause, src, name):
+        out.append(_relation(name, parent, "implements", line, node, src))
 
 
 def _trait_uses(body: Node, name: str, src: str, out: list[HeritageRelation]) -> None:
@@ -46,15 +51,8 @@ def _trait_uses(body: Node, name: str, src: str, out: list[HeritageRelation]) ->
     for stmt in body.children:
         if stmt.type != "use_declaration":
             continue
-        for trait_name, _ in _named_children_text(stmt, src, name):
-            out.append(
-                HeritageRelation(
-                    child_name=name,
-                    parent_name=trait_name,
-                    kind="mixin",
-                    line=stmt.start_point[0] + 1,
-                )
-            )
+        for trait_name, node in _named_children_text(stmt, src, name):
+            out.append(_relation(name, trait_name, "mixin", stmt.start_point[0] + 1, node, src))
 
 
 def _extract_php_heritage(

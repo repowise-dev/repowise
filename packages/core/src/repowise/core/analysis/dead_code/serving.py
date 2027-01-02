@@ -58,16 +58,14 @@ TIER_FLOORS: dict[str, float] = {
 TIER_DESCRIPTIONS: dict[str, str] = {
     "high": (
         f"High confidence (>={SAFE_CONFIDENCE_THRESHOLD}): No references found in the codebase. "
-        "Strong cleanup candidates — review (especially whole files and runtime-loaded files) "
-        "before deleting."
+        "Delete only what is marked safe to delete; the rest is for review."
     ),
     "medium": (
         f"Medium confidence ({LIST_FLOOR}-{SAFE_CONFIDENCE_THRESHOLD}): Likely unused "
-        "but may have indirect references. Review before deleting."
+        "but may have indirect references. For review."
     ),
     "low": (
-        f"Low confidence (<{LIST_FLOOR}): Needs a look, it may still be used. "
-        "Investigate first."
+        f"Low confidence (<{LIST_FLOOR}): It may still be used. For review."
     ),
 }
 
@@ -88,17 +86,28 @@ def passes_floor(f: Any, min_confidence: float) -> bool:
 
 
 def split_listed(served: Iterable[Any]) -> tuple[list, list]:
-    """``(listed, need a look)``: the default list, and the stored rest it only counts.
+    """``(listed, less certain)``: the default list, and the stored rest it only counts.
 
     The one split behind every list, rollup and count. Pass
     :func:`serve_findings` rows, so a finding a cross-repo or runtime cut
-    lowered counts under what it is shown with.
+    lowered counts under what it is shown with. A dead file counts once
+    (:func:`fold_dead_files`).
     """
-    listed: list = []
-    rest: list = []
-    for f in served:
-        (listed if (field(f, "confidence") or 0.0) >= LIST_FLOOR else rest).append(f)
-    return listed, rest
+    served = list(served)
+    listed = [f for f in served if _is_listed(f)]
+    # Over all of them, so a doubtful symbol of a listed dead file is in neither.
+    rest = [f for f in fold_dead_files(served) if not _is_listed(f)]
+    return fold_dead_files(listed), rest
+
+
+def kind_counts(served: Iterable[Any]) -> dict[str, int]:
+    """How many findings the list of each kind holds: filtered first, so a dead
+    file's symbols count under their own kind, though not in the default list."""
+    return dict(Counter(field(f, "kind") for f in served if _is_listed(f)))
+
+
+def _is_listed(f: Any) -> bool:
+    return (field(f, "confidence") or 0.0) >= LIST_FLOOR
 
 
 def finding_order(f: Any) -> tuple:
@@ -112,15 +121,70 @@ def finding_order(f: Any) -> tuple:
     )
 
 
+#: The kinds an unreachable file's own row covers.
+SYMBOL_KINDS = frozenset({"unused_export", "unused_internal", "unused_method"})
+
+#: Symbols a dead file's row names before it counts the rest.
+_FOLDED_NAMES_SHOWN = 5
+
+
+def fold_dead_files(findings: Iterable[Any]) -> list:
+    """*findings* with the unused symbols of an unreachable file folded into its row.
+
+    One dead file is one thing to look at, so its row names the symbols in its
+    reason and they are not listed or counted again. Run it on the rows a read
+    kept: with the file's row filtered out (by kind, or by confidence) its
+    symbols stay. Two kinds of symbol are never folded: one that is safe to
+    delete, as the file is not, and one on the default list whose file is not.
+    The store keeps every row, and none is changed here.
+    """
+    findings = list(findings)
+    files = {field(f, "file_path"): f for f in findings if field(f, "kind") == "unreachable_file"}
+    if not files:
+        return findings
+    inside: dict[str, set[str]] = {}
+    kept = []
+    for f in findings:
+        holder = files.get(field(f, "file_path"))
+        if holder is not None and _is_covered_by(f, holder):
+            # Its own file uses an export-only one, so the row does not call it unused.
+            name = "" if field(f, "export_only", False) else field(f, "symbol_name", None) or ""
+            inside.setdefault(field(f, "file_path"), set()).add(name)
+        else:
+            kept.append(f)
+    return [
+        _naming(f, sorted(n for n in inside[field(f, "file_path")] if n))
+        if f is files.get(field(f, "file_path")) and field(f, "file_path") in inside
+        else f
+        for f in kept
+    ]
+
+
+def _is_covered_by(f: Any, dead_file: Any) -> bool:
+    if field(f, "kind") not in SYMBOL_KINDS or is_safe(f):
+        return False
+    return _is_listed(dead_file) or not _is_listed(f)
+
+
+def _naming(dead_file: Any, names: list[str]) -> Any:
+    """*dead_file* as served, its reason naming the unused symbols folded into it."""
+    reason = field(dead_file, "reason", None)
+    if not names or not reason:
+        return dead_file
+    more = len(names) - _FOLDED_NAMES_SHOWN
+    shown = ", ".join(names[:_FOLDED_NAMES_SHOWN]) + (f" and {more} more" if more > 0 else "")
+    return ServedFinding.with_reason(dead_file, f"{reason.rstrip('.')}. Unused in it: {shown}")
+
+
 def need_a_look_text(count: int, how: str) -> str | None:
-    """``"12 more need a look: <how>"``, *how* being the surface's way to list
+    """``"12 less certain, for review: <how>"``, *how* being the surface's way to list
     them; ``None`` when there are none."""
     if not count:
         return None
-    return f"{count} more {'needs' if count == 1 else 'need'} a look: {how}"
+    return f"{count} less certain, for review: {how}"
 
 
-#: How a person lists what needs a look.
+#: How a person lists what the default list leaves out.
 NEED_A_LOOK_COMMAND = f"repowise dead-code --min-confidence {EVERYTHING_STORED}"
 
 
@@ -169,6 +233,9 @@ class FindingFilters:
     withheld_kinds: frozenset[str] = frozenset()
     # Shows the findings a language gate holds back (``LANGUAGE_GATES``).
     include_unverified: bool = False
+    # False lists the symbols of a dead file as rows of their own, for a list of
+    # answered findings: each was answered by itself.
+    fold: bool = True
 
     def split_gated(self, findings: list) -> tuple[list, dict[str, dict]]:
         """``(shown rows, {gated language: count/reason})``."""
@@ -210,6 +277,8 @@ class FindingFilters:
         """Say which counts the filters touched, so empty tiers beside a
         non-zero ``total_findings`` do not read as a contradiction."""
         summary["scope"] = SUMMARY_SCOPE
+        if sum(summary.get("by_kind", {}).values()) > summary.get("total_findings", 0):
+            summary["scope"] += "; by_kind also counts the symbols a dead file's row names"
         applied = self.applied()
         if applied:
             summary["filters"] = applied
@@ -235,9 +304,11 @@ def _predicates(filters: FindingFilters) -> list[Callable[[Any], bool]]:
 
 
 def apply_filters(findings: list, filters: FindingFilters) -> list:
-    """Keep the findings that pass the kind/safety/confidence/directory/owner filters."""
+    """Keep the findings that pass the kind/safety/confidence/directory/owner
+    filters, a dead file as one row (:func:`fold_dead_files`)."""
     checks = _predicates(filters)
-    return [f for f in findings if all(check(f) for check in checks)]
+    kept = [f for f in findings if all(check(f) for check in checks)]
+    return fold_dead_files(kept) if filters.fold else kept
 
 
 def summary_counts(served: list) -> dict[str, Any]:
@@ -246,18 +317,15 @@ def summary_counts(served: list) -> dict[str, Any]:
     :func:`merge_summary_counts` so no caller holds every repo's rows at once.
     Pass :func:`serve_findings` rows so safe counts agree with the tiers.
     """
+    served = list(served)
     listed, rest = split_listed(served)
-    by_kind: dict[str, int] = {}
-    for f in listed:
-        kind = field(f, "kind")
-        by_kind[kind] = by_kind.get(kind, 0) + 1
     safe = [f for f in listed if is_safe(f)]
     return {
         "total_findings": len(listed),
         "need_a_look": len(rest),
         "deletable_lines": sum(field(f, "lines") or 0 for f in safe),
         "safe_to_delete_count": len(safe),
-        "by_kind": by_kind,
+        "by_kind": kind_counts(served),
     }
 
 
@@ -281,13 +349,12 @@ def left_out(summary: Mapping[str, Any]) -> int:
 
 def safe_only_note(total: int, safe: int) -> str | None:
     """Why a safe-only view is empty when findings exist but none is
-    deletion-ready; None otherwise. The MCP summary and the CLI share it."""
+    safe to delete; None otherwise. The MCP summary and the CLI share it."""
     if safe or not total:
         return None
     return (
-        f"{total} finding(s), none deletion-ready: a finding is deletion-ready only "
-        "when missing imports are evidence for its language. Review the ranked list "
-        "without the safe-only filter."
+        f"{total} finding(s), none safe to delete: all are for review. "
+        "Read them without the safe-only filter."
     )
 
 
@@ -562,14 +629,10 @@ def split_production(
     says how many it set aside by origin.
     """
     kept: list = []
-    other: dict[str, int] = {}
+    outside: list = []
     for f in findings:
-        origin = finding_origin(f, origins)
-        if origin == PRODUCTION_ORIGIN:
-            kept.append(f)
-        else:
-            other[origin] = other.get(origin, 0) + 1
-    return kept, other
+        (kept if finding_origin(f, origins) == PRODUCTION_ORIGIN else outside).append(f)
+    return kept, dict(Counter(finding_origin(f, origins) for f in fold_dead_files(outside)))
 
 
 def headline_unreachable(
@@ -842,18 +905,18 @@ def _recommendation(tiers: dict, need_a_look: int) -> str:
     if tiers.get("high", {}).get("count"):
         return (
             "Start with the 'high' tier — these have no references in the graph and are the "
-            "strongest cleanup candidates. Confirm each (runtime-loaded config/bootstrap/database "
-            "files are flagged but never auto-marked safe), then review 'medium' tier with your team."
+            "strongest findings. Delete only those marked safe_to_delete; the others are for review, "
+            "then the 'medium' tier."
         )
     if tiers.get("medium", {}).get("count"):
         return (
-            "Review the 'medium' tier with your team — likely unused but may have indirect "
-            "references. Confirm each before deleting."
+            "Nothing in the 'medium' tier is safe to delete: it is for review, likely unused but "
+            "may have indirect references."
         )
     if tiers.get("low", {}).get("count"):
         return (
-            "Only 'low' tier findings — they may be used via dynamic imports or reflection. "
-            "Investigate before deleting."
+            "Only 'low' tier findings, all for review: they may be used via dynamic imports or "
+            "reflection."
         )
     if more := need_a_look_text(need_a_look, f"min_confidence={EVERYTHING_STORED}"):
         return f"Nothing sure enough to list matches your filters. {more}."
@@ -908,7 +971,7 @@ def cross_repo_cut(
         repos = sorted({c["repo"] for c in partners})
         return CrossRepoCut(
             1.0,
-            f"Not cleanup-ready: changes together with {len(partners)} file(s) in "
+            f"For review: changes together with {len(partners)} file(s) in "
             f"{', '.join(repos)}. Verify before deletion.",
         )
     if kind == "unused_export" and (
@@ -916,7 +979,7 @@ def cross_repo_cut(
     ):
         return CrossRepoCut(
             1.0,
-            f"Not cleanup-ready: {', '.join(sorted(reaching))} may consume this export. "
+            f"For review: {', '.join(sorted(reaching))} may consume this export. "
             "Verify before deletion.",
         )
     return None
@@ -929,18 +992,29 @@ class ServedFinding:
     and response models take it wherever they take the row.
     """
 
-    __slots__ = ("confidence", "cross_repo_note", "row", "safe_to_delete")
+    __slots__ = ("confidence", "cross_repo_note", "reason", "row", "safe_to_delete")
 
     def __init__(self, row: Any, cut: CrossRepoCut | None) -> None:
         self.row = row
         self.confidence = field(row, "confidence")
         self.safe_to_delete = field(row, "safe_to_delete")
         self.cross_repo_note = None
+        self.reason = field(row, "reason", None)
         if cut is not None:
             if cut.factor != 1.0:
                 self.confidence = round(self.confidence * cut.factor, 2)
             self.safe_to_delete = False
             self.cross_repo_note = cut.note
+
+    @classmethod
+    def with_reason(cls, f: Any, reason: str) -> ServedFinding:
+        """*f*, served or stored, with another *reason*; the row stays as it is."""
+        served = cls(f.row if isinstance(f, cls) else f, None)
+        if isinstance(f, cls):
+            served.confidence, served.safe_to_delete = f.confidence, f.safe_to_delete
+            served.cross_repo_note = f.cross_repo_note
+        served.reason = reason
+        return served
 
     def __getattr__(self, name: str) -> Any:
         row = object.__getattribute__(self, "row")

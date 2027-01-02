@@ -152,7 +152,7 @@ export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
     performance: "worth fixing now",
     health: "to do first",
     tests: "lines covered",
-    dead_code: "safe to remove",
+    dead_code: "safe to delete",
     docs: "broken refs",
     decisions: "to review",
     hygiene: "items",

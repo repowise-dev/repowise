@@ -48,7 +48,7 @@ _ROUTE_CALL_RE = re.compile(
 _REGISTER_RE = re.compile(r"(?P<dot>\.)\s*register\s*(?P<paren>\()")
 
 # A function's head: `function name(p`, `async (p: T, opts) =>`, `p =>`.
-_FUNCTION_RE = re.compile(r"\bfunction\b\s*\*?\s*(?P<name>[\w$]*)\s*\(\s*(?P<param>[\w$]+)")
+_FUNCTION_RE = re.compile(r"\bfunction\b\s*+(?:\*\s*+)?(?P<name>[\w$]*)\s*\(\s*(?P<param>[\w$]+)")
 # An arrow with a block body, found from its `=>`; the parameters are read
 # back from a bounded window before it, so a long line costs nothing.
 _ARROW_BODY_RE = re.compile(r"=>\s*\{")

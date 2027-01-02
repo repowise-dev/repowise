@@ -29,7 +29,7 @@ export interface DeadCodeAdapter {
    * it explicitly so an acknowledged or false-positive finding can be reviewed
    * and reopened, which was otherwise only possible from a toast that expires
    * after six seconds. Without `min_confidence` or `tier` it is the default
-   * list; `tier: "low"` is the findings that need a look.
+   * list; `tier: "low"` is the less certain findings.
    */
   listFindings(opts?: {
     limit?: number;

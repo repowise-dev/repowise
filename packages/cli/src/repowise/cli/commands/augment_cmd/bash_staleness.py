@@ -64,7 +64,7 @@ def _handle_bash_post(tool_input: dict, tool_output: object, cwd: str) -> str | 
 
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (OSError, ValueError, RecursionError):
         return None
 
     last_sync = state.get("last_sync_commit")

@@ -368,7 +368,8 @@ def test_a_changed_declaration_patches_to_the_full_graph(case: str, tmp_path: Pa
         plan, wrong, moved = repo.update(files)
         assert not wrong, (step, plan.reason, plan.scope, wrong)
         assert moved, step
-        assert plan.eligible, (step, plan.reason)
+        # Code typed through an alias spells neither it nor the edit, so that one rebuilds.
+        assert plan.eligible is not case.endswith("as an alias"), (step, plan.reason)
 
 
 def test_an_import_no_declaration_goes_through_reaches_no_other_file(tmp_path: Path) -> None:

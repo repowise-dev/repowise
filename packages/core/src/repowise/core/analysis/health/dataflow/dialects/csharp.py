@@ -10,7 +10,7 @@ xs)`` / ``foreach (var (a, b) in pairs)``), the C-style ``for`` initializer,
 ``using`` declarations and statements, ``out var`` / ``out T`` / ``out``
 arguments (writes), ``ref`` arguments (both read and write), pattern variables
 (``is string s``, ``case Foo f``) and tuple deconstruction (``(int p, int q) =
-...``). A ``catch (Exception e)`` clause binds ``e`` as a def scoped to the
+...``, ``var (p, q) = ...``). A ``catch (Exception e)`` clause binds ``e`` as a def scoped to the
 handler block, and its ``when (...)`` filter is read as part of the head. Field
 targets (``obj.f = ...`` / ``this.f = ...``) and indexer targets
 (``arr[i] = ...``) bind no *local*, so their base identifiers are reads.
@@ -28,6 +28,12 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from .base import BaseDefUseDialect, HandlerHead, Occurrence, StatementDefUse, node_text
+from .csharp_scope import (
+    AnonymousLocal,
+    LocalFunctionUse,
+    anonymous_locals,
+    local_function_uses,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -39,6 +45,7 @@ _ASSIGN_KINDS = frozenset({"assignment_expression"})
 _UPDATE_KINDS = frozenset({"prefix_unary_expression", "postfix_unary_expression"})
 _DECL_KINDS = frozenset({"local_declaration_statement", "variable_declaration", "using_statement"})
 _DECLARATOR = "variable_declarator"
+_TUPLE_PATTERN = "tuple_pattern"  # the ``(a, b)`` of ``var (a, b)``
 _FOREACH = "foreach_statement"
 _INVOCATION = "invocation_expression"
 _ARGUMENT = "argument"
@@ -317,7 +324,10 @@ class CSharpDefUseDialect(BaseDefUseDialect):
                 self._process(child, defs, uses)
                 continue
             start = len(defs)
-            name_node = child.child_by_field_name("name")
+            # ``var (a, b) = F();``: the tuple stands where the name would, in no field.
+            name_node = child.child_by_field_name("name") or next(
+                (c for c in child.named_children if c.type == _TUPLE_PATTERN), None
+            )
             self._targets(name_node, defs, uses)
             rest = [sub for sub in child.named_children if sub != name_node]
             # ``int x;``: definite assignment makes a read before a write an error.
@@ -408,13 +418,17 @@ DIALECT = CSharpDefUseDialect()
 
 
 class TiedLocals(NamedTuple):
-    """The names of a function that a helper cannot simply take by value."""
+    """What of a function a helper cannot simply take by value or name."""
 
     #: ``ref`` / ``out`` parameters and ``ref`` locals: a write through one
     #: lands in a variable outside the function.
     by_ref: frozenset[str]
     #: ``Span<T>`` / ``ReadOnlySpan<T>`` names, illegal in an async signature.
     stack_only: frozenset[str]
+    #: Locals of an anonymous type, which no signature can write.
+    anonymous: tuple[AnonymousLocal, ...] = ()
+    #: Uses of local functions, which only the method declaring them can call.
+    local_functions: tuple[LocalFunctionUse, ...] = ()
 
 
 def tied_locals(fn_node: Node) -> TiedLocals:
@@ -436,7 +450,12 @@ def tied_locals(fn_node: Node) -> TiedLocals:
             by_ref |= names
         if _STACK_ONLY.search(node_text(typ)):
             stack_only |= names
-    return TiedLocals(frozenset(by_ref), frozenset(stack_only))
+    return TiedLocals(
+        frozenset(by_ref),
+        frozenset(stack_only),
+        anonymous_locals(fn_node),
+        local_function_uses(fn_node),
+    )
 
 
 def _declared_names(node: Node) -> set[str]:

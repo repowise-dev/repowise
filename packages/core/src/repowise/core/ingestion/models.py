@@ -506,7 +506,7 @@ class HeritageRelation:
     parent_name: str  # superclass, interface, or trait name
     kind: HeritageKind  # relationship type
     line: int  # 1-indexed line of the class definition
-    written: str = ""  # the parent as a Java heading, or a dotted Python one, writes it
+    written: str = ""  # the parent as a Java heading writes it, any qualified one, ``Base`1`` in C#
 
 
 # ---------------------------------------------------------------------------
@@ -880,7 +880,8 @@ class TypeReference:
         "mixin",  # Ruby ``include`` / ``extend`` / ``prepend``
         "constant",  # Ruby: any other constant mention
     ] = "ctor_param"
-    qualifier: str | None = None  # Rust: the path before the name ("crate::a")
+    # Rust: the path before the name ("crate::a"); Go: the package ("bytes").
+    qualifier: str | None = None
 
 
 #: How a :class:`TypeMention` names its type. ``extends`` covers both

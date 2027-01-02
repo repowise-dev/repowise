@@ -43,7 +43,7 @@ export interface DeadCodeSummaryResponse {
   need_a_look?: number;
   confidence_summary: Record<string, number>;
   deletable_lines: number;
-  /** Deletion-ready findings, the ones `deletable_lines` sums. */
+  /** Findings safe to delete, the ones `deletable_lines` sums. */
   safe_to_delete_count?: number | null;
   total_lines: number;
   by_kind: Record<string, number>;

@@ -438,7 +438,7 @@ def _working_tree_record(local_path: str) -> tuple[frozenset[str], float] | None
     try:
         paths = json.loads(state_path.read_text(encoding="utf-8")).get("working_tree_paths")
         written = state_path.stat().st_mtime
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         return None
     if not isinstance(paths, list):
         return None

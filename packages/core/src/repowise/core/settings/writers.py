@@ -23,6 +23,7 @@ from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
+from repowise.core.config_text import load_yaml
 from repowise.core.settings import registry
 from repowise.core.settings.model import Resolved, Setting, SettingError, Source
 from repowise.core.settings.plugins import is_plugin_secret, set_secret_command
@@ -161,7 +162,7 @@ def parse_text(setting: Setting, text: str) -> Any:
     if setting.type == "list" and not text.lstrip().startswith("["):
         return [item.strip() for item in text.split(",") if item.strip()]
     try:
-        return yaml.safe_load(text)
+        return load_yaml(text, f"the value of {setting.key}")
     except yaml.YAMLError:
         return text
 

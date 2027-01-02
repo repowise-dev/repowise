@@ -8,6 +8,7 @@ and every keyless module, flow and overview page then failed to render.
 
 from __future__ import annotations
 
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -36,3 +37,30 @@ def test_package_data_globs_reach_every_file_in_their_folders() -> None:
             present = {p for p in (base / folder).rglob(f"*{suffix}") if p.is_file()}
             missed += [p.relative_to(ROOT).as_posix() for p in sorted(present - shipped)]
     assert not missed, f"files a wheel built without MANIFEST.in would leave out: {missed}"
+
+
+def test_every_data_file_in_a_package_is_listed() -> None:
+    """A new data folder that no package-data entry names is missing from the wheel."""
+    setuptools = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"][
+        "setuptools"
+    ]
+    package_dirs = setuptools["package-dir"]
+    shipped = {
+        path
+        for package, patterns in setuptools["package-data"].items()
+        for pattern in patterns
+        for path in _package_dir(package, package_dirs).glob(pattern)
+    }
+    # Tracked files only: a checkout also holds caches and editor files.
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z", "--", *package_dirs.values()],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout.split("\0")
+    present = {ROOT / name for name in tracked if name and Path(name).suffix not in {".py", ".md"}}
+    assert present
+    missed = sorted(p.relative_to(ROOT).as_posix() for p in present - shipped)
+    assert not missed, f"data files no package-data entry names: {missed}"

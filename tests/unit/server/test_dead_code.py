@@ -431,3 +431,69 @@ async def test_a_triaged_status_lists_every_finding_with_it(client: AsyncClient,
     # A floor the caller names still holds.
     asked = {"status": "acknowledged", "min_confidence": 0.5}
     assert (await client.get(url, params=asked)).json() == []
+
+
+@pytest.mark.asyncio
+async def test_a_dead_file_is_one_row_in_the_list_and_every_count(client: AsyncClient, app) -> None:
+    from repowise.core.persistence.crud.analysis.dead_code import (
+        production_counts_by_repo,
+        shown_production_findings,
+    )
+    from repowise.core.persistence.models import GraphNode
+
+    def row(kind: str, path: str, symbol: str | None, safe: bool = False) -> dict:
+        return {
+            "kind": kind,
+            "file_path": path,
+            "symbol_name": symbol,
+            "symbol_kind": "function" if symbol else None,
+            "confidence": 1.0 if safe else 0.6,
+            "reason": "Nothing imports it",
+            "lines": 5,
+            "safe_to_delete": safe,
+        }
+
+    repo = (await create_test_repo(client))["id"]
+    url = f"/api/repos/{repo}/dead-code"
+    factory = app.state.session_factory
+    async with get_session(factory) as session:
+        session.add(GraphNode(repository_id=repo, node_id="src/gone.py", node_type="file"))
+        await crud.replace_dead_code_findings(
+            session,
+            repo,
+            [
+                row("unreachable_file", "src/gone.py", None),
+                row("unused_export", "src/gone.py", "helper"),
+                row("unused_method", "src/gone.py", "run"),
+                row("unused_export", "src/gone.py", "deletable", safe=True),
+                row("unused_export", "src/alive.py", "old"),
+            ],
+        )
+
+    listed = (await client.get(url)).json()
+    assert {(f["kind"], f["symbol_name"]) for f in listed} == {
+        ("unused_export", "deletable"),
+        ("unreachable_file", None),
+        ("unused_export", "old"),
+    }
+    (dead_file,) = [f for f in listed if f["kind"] == "unreachable_file"]
+    assert dead_file["reason"] == "Nothing imports it. Unused in it: helper, run"
+
+    summary = (await client.get(f"{url}/summary")).json()
+    assert summary["total_findings"] == len(listed)
+    # A kind counts what its own list, asked for below, holds.
+    assert summary["by_kind"] == {"unreachable_file": 1, "unused_export": 3, "unused_method": 1}
+    # The figure the overview and the dashboard quote, which reads one kind.
+    async with get_session(factory) as session:
+        shown, _outside = await shown_production_findings(session, repo, kinds=("unused_export",))
+        assert len(shown) == 3
+        assert await production_counts_by_repo(session, ("unused_export",)) == {repo: 3}
+
+    # Asked for by kind, each symbol is a row; and so is each answered one.
+    exports = (await client.get(url, params={"kind": "unused_export"})).json()
+    assert len(exports) == 3
+    (method,) = (await client.get(url, params={"kind": "unused_method"})).json()
+    for finding in (method, dead_file):
+        await client.patch(f"/api/dead-code/{finding['id']}", json={"status": "resolved"})
+    answered = (await client.get(url, params={"status": "resolved"})).json()
+    assert {f["kind"] for f in answered} == {"unused_method", "unreachable_file"}

@@ -163,7 +163,7 @@ read, a name only its own file writes again, in a comment or an export list
 (`export { X }`, `module.exports = { X }`, `__all__`; `PUBLISHED_BESIDE`), but not
 under another name (`export { X as Y }`), nor in braces on a line of a `.js`, `.jsx`
 or `.tsx` file whose comment may be JSX text (`<a>http://{X}</a>`).
-Deletion-ready only at `>= 0.7` with no risk factor.
+Safe to delete only at `>= 0.7` with no risk factor.
 
 ### Language rescues
 
@@ -350,18 +350,18 @@ These methods are never judged:
 A name a test writes is a use, so a method only tests call is not reported. The
 methods of a class file nothing live reaches are left to the class's finding. A
 callback name built at run time (`continuationMethod`) is not seen. No Apex
-finding is deletion-ready.
+finding is safe to delete.
 
 ## Unused internals and zombie packages
 
 `unused_internal`: private symbols with no `calls` edge and no cross-file
-importer, base `0.65`, never deletion-ready. Hidden on default surfaces by
+importer, base `0.65`, never safe to delete. Hidden on default surfaces by
 `finding_registry.py` (precision on held-out repositories is below the
 publishing bar). A COBOL paragraph is judged from the program's source text
 instead of edges (`cobol_paragraphs.py`), at `0.30`.
 
 `zombie_package`: a top-level directory with no inter-package import edges (`documents` edges do not count),
-base `0.50`, never deletion-ready. `_NEVER_PACKAGE_DIRS` skips non-package
+base `0.50`, never safe to delete. `_NEVER_PACKAGE_DIRS` skips non-package
 directories (`.github`, `.vscode`, `.devcontainer`, `docs`, `examples`,
 `scripts`, `assets`, `static`, `public`, `tests`, `benches`, `fuzz` and
 similar), and directories holding only Dockerfiles, Makefiles and shell
@@ -369,8 +369,12 @@ scripts are run, not imported. A package is used, and never reported, when a
 build unit outside it lists one of its units in `deps` (`build_units/`: Gradle
 `project(':x')` at any configuration, Maven dependencies at any scope, Maven
 plugins and what they load), when another Gradle build composes it in with
-`includeBuild` or `buildSrc` (`BuildRoots.compositions`), or when one of
-its modules builds an application or a war (`published_packages.jvm_deployed_modules`). A package the build publishes goes
+`includeBuild` or `buildSrc` (`BuildRoots.compositions`), when one of
+its modules builds an application or a war (`published_packages.jvm_deployed_modules`)
+or a .NET program (`dotnet_program_dirs`), or when a script, a CI file, a Dockerfile, a
+`package.json` script or an MSBuild project outside it works in its folder (`cd web`,
+`working-directory: web`, `--prefix web`, `COPY web ...`, `entered_folders.py`). Being a
+member of an npm workspace is no use. A package the build publishes goes
 through `published_api.py` like an unused export and is held at `0.30`.
 
 Symbols marked `is_synthesized` (every provider in
@@ -429,6 +433,17 @@ count goes through it after the cuts below, `summary_counts` and
 is stored. A `min_confidence` of `0.4` or less asks for everything stored: it
 also returns rows a cut lowered under `0.4` (`passes_floor`). A lookup by id is
 never filtered. `finding_order` is the one sort: confidence, lines, path.
+
+`fold_dead_files` makes one dead file one row. The unused exports, internals and
+methods of an unreachable file are not listed or counted again: the file's
+reason names up to five of them. It runs on the rows a read kept, so
+`--kind unused_export` or `--no-unreachable` still lists them. A row that is safe to
+delete is never folded, nor is one on the default list whose file is not. Every
+count is the length of the list it stands for: filtered first, then folded. So
+`by_kind` counts what each kind's own list holds, a dead file's symbols too, and
+can add up to more than `total_findings`. Component snapshots count the folded
+list as well, so the first one after an upgrade can be lower than the last. The
+store, `repowise export` and a list of answered findings keep every row.
 
 `serve_findings` is the one read every surface shares (MCP, REST, CLI, and
 the file, attention, actions, related-work, graph, chat, export and report
@@ -495,7 +510,7 @@ The code decides. Read the named modules when a list here disagrees.
   `ingestion/traverser.py`). Their identifiers count as names in an unindexed
   file, so an export one of them writes is capped at `0.40` with that file in
   the evidence. They are listed without a cap and read before the other
-  unindexed files. A deletion-ready export of a `.js` or `.mjs` file in or below a
+  unindexed files. A safe-to-delete export of a `.js` or `.mjs` file in or below a
   folder holding one (or a `.cshtml`) is capped at `0.40` even when no template
   names it, unless every importer leaves out the file extension, which only a
   bundler resolves (`template_scripts.py`). HTML, Razor, PHP and Vue files are
@@ -611,7 +626,7 @@ The code decides. Read the named modules when a list here disagrees.
   build file. A JVM type marked internal (`@Internal`, `@ApiStatus.Internal`,
   `@API(status = INTERNAL)`) is never held.
   A Spring Boot or `application` module that publishes its jar as well stays
-  listed at `0.60`, never deletion-ready (`PUBLISHED_APP`): its evidence asks to
+  listed at `0.60`, never safe to delete (`PUBLISHED_APP`): its evidence asks to
   check that no other project uses it.
 - **Name-occurrence cap.** The "is the name written elsewhere" search counts
   production writers by `code_origin`. A test or doc naming a file does not

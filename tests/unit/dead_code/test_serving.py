@@ -123,8 +123,8 @@ def test_the_stored_floor_asks_for_everything_stored() -> None:
 
 def test_need_a_look_text_counts_one_and_many() -> None:
     assert need_a_look_text(0, "x") is None
-    assert need_a_look_text(1, "x") == "1 more needs a look: x"
-    assert need_a_look_text(12, "x") == "12 more need a look: x"
+    assert need_a_look_text(1, "x") == "1 less certain, for review: x"
+    assert need_a_look_text(12, "x") == "12 less certain, for review: x"
 
 
 def test_the_order_is_confidence_then_lines_then_path() -> None:
@@ -182,7 +182,7 @@ def test_safe_only_note_explains_an_empty_safe_only_view() -> None:
     unproven = [_row("src/a/one.py", 0.6, safe_to_delete=False)]
     summary = build_summary(summary_counts(unproven), 0, _filters(safe_only=True), {})
     assert summary["safe_only_note"] == safe_only_note(1, 0)
-    assert "1 finding(s), none deletion-ready" in summary["safe_only_note"]
+    assert "1 finding(s), none safe to delete" in summary["safe_only_note"]
 
     # Safe rows exist, nothing to explain; nor when there are no findings.
     safe = build_summary(summary_counts(_ROWS), 3, _filters(safe_only=True), {})
@@ -413,8 +413,8 @@ def test_recommendation_never_points_at_an_empty_tier() -> None:
         return compute_impact(tiers)["recommendation"]
 
     assert advice(_ROWS).startswith("Start with the 'high' tier")
-    assert advice(_ROWS, "medium").startswith("Review the 'medium' tier")
-    assert advice([_row("src/x.py", 0.5)]).startswith("Review the 'medium' tier")
+    assert advice(_ROWS, "medium").startswith("Nothing in the 'medium' tier is safe")
+    assert advice([_row("src/x.py", 0.5)]).startswith("Nothing in the 'medium' tier is safe")
     assert advice([_row("src/x.py", 0.1)]).startswith("Only 'low' tier findings")
 
 
@@ -423,7 +423,7 @@ def test_an_empty_list_with_more_to_look_at_is_no_all_clear() -> None:
     assert compute_impact(empty)["recommendation"].startswith("No dead code found")
     assert compute_impact(empty, 3)["recommendation"] == (
         "Nothing sure enough to list matches your filters. "
-        "3 more need a look: min_confidence=0.4."
+        "3 less certain, for review: min_confidence=0.4."
     )
 
 

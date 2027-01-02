@@ -16,10 +16,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
-import structlog
 import yaml
-
-log = structlog.get_logger(__name__)
 
 #: Containers inside one another. Real files stay under 40, and readers that walk
 #: a value recursively run out of stack at a few hundred.
@@ -131,7 +128,9 @@ def _refused(source: str | Path, text: str | bytes, exc: Exception | None = None
         if len(_named) >= _MAX_NAMED:
             _named.pop(next(iter(_named)))
         _named[name, key] = None
-        log.warning("config_file_skipped", path=name, reason=reason)
+        import structlog  # here, as hooks that start a process per call read through this module
+
+        structlog.get_logger(__name__).warning("config_file_skipped", path=name, reason=reason)
     return reason
 
 

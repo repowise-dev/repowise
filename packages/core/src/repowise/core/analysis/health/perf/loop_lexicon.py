@@ -43,6 +43,14 @@ _CONFIG_LISTED = frozenset({"ids", "names", "paths", "dirs", "roots", "keys", "e
 # ``page_types`` spans two words.
 _CONFIG_PAIRS = frozenset({("page", "types")})
 
+# What a program calls in turn because each one is another implementation.
+_COLLABORATORS = frozenset(
+    {
+        "provider", "listener", "handler", "observer", "plugin", "module", "service",
+        "interceptor",
+    }
+)
+
 _CONFIG_MODELS = frozenset(
     {
         "Repository",
@@ -115,6 +123,13 @@ def is_config_name(name: str, *, callee: bool = False) -> bool:
         return True
     singulars = _CALLEE_SINGULARS if callee else _CONFIG_SINGULARS
     return len(ws) >= 2 and ws[-1] in _CONFIG_LISTED and ws[-2] in singulars
+
+
+def is_collaborator(name: str) -> bool:
+    """A variable or type named for one of several implementations
+    (``UserProvider``, ``listener``), not for a row of data."""
+    ws = words(name.split("<", 1)[0])
+    return bool(ws) and ws[-1] in _COLLABORATORS
 
 
 def is_config_table(name: str) -> bool:
@@ -195,6 +210,7 @@ def names_repo_root(name: str) -> bool:
 
 __all__ = [
     "has_sql_limit",
+    "is_collaborator",
     "is_config_name",
     "is_config_table",
     "is_key_lookup",

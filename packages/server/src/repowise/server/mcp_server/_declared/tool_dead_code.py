@@ -40,7 +40,7 @@ async def get_dead_code(
         kind: unreachable_file | unused_export | unused_internal | unused_method |
             zombie_package.
         min_confidence: default 0.5, or a tier name. High is not "safe".
-        tier: "high" | "medium" | "low" (needs a look, only counted by default).
+        tier: "high" | "medium" | "low" (for review, only counted by default).
         safe_only: only what is safe to delete.
         limit: max findings per tier (up to 25).
         directory, owner: path-prefix or primary-owner filter.

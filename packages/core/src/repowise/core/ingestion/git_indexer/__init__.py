@@ -28,6 +28,7 @@ from ...lazy_exports import lazy_exports
 if TYPE_CHECKING:
     from ._constants import (
         GIT_HISTORY_BACKFILL_REWALK,
+        GIT_HISTORY_FOLDER_REWALK,
         GIT_HISTORY_ISSUE_LINKS_REWALK,
         GIT_HISTORY_VERSION,
         GIT_HISTORY_VERSION_KEY,
@@ -80,6 +81,7 @@ _EXPORTS: dict[str, str] = {
     "GIT_HISTORY_BACKFILL_REWALK": "._constants",
     "GIT_HISTORY_ISSUE_LINKS_REWALK": "._constants",
     "request_history_rewalk": "._constants",
+    "GIT_HISTORY_FOLDER_REWALK": "._constants",
     "GIT_HISTORY_VERSION": "._constants",
     "GIT_HISTORY_VERSION_KEY": "._constants",
     "HOTSPOT_HALFLIFE_DAYS": "._constants",
@@ -127,6 +129,7 @@ __getattr__, __dir__ = lazy_exports(__name__, _EXPORTS, globals())
 __all__ = [
     "BACKFILL_PHASE",
     "GIT_HISTORY_BACKFILL_REWALK",
+    "GIT_HISTORY_FOLDER_REWALK",
     "GIT_HISTORY_ISSUE_LINKS_REWALK",
     "GIT_HISTORY_VERSION",
     "GIT_HISTORY_VERSION_KEY",
