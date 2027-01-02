@@ -205,6 +205,286 @@ class TestOrmProviders:
         # A migration defines the schema, which marks the owning repo.
         assert orders.meta["schema"] == "create"
 
+    def test_alembic_create_table_through_a_helper(self, tmp_path: Path) -> None:
+        # A helper passes its parameter to `op.create_table`, so the table
+        # is the literal at the helper's call site, positional or keyword.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name):\n"
+            "    op.create_table(name)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("runs")\n'
+            '    _make(name="jobs")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert {"data::runs", "data::jobs"} <= ids
+        (runs,) = [c for c in contracts if c.contract_id == "data::runs"]
+        assert runs.meta["schema"] == "create"
+
+    def test_alembic_helper_create_table_keeps_the_schema_keyword(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name):\n"
+            '    op.create_table(name, schema="core")\n'
+            "\n"
+            "def upgrade():\n"
+            '    _make("owners")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert "data::core.owners" in ids
+        assert "data::owners" not in ids
+
+    def test_alembic_untraceable_create_table_name_declares_nothing(self, tmp_path: Path) -> None:
+        # A name that never reaches a literal at a same-file call site
+        # stays skipped rather than guessed.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name):\n"
+            "    op.create_table(name)\n"
+            "\n"
+            "def upgrade(table):\n"
+            "    _make(table)\n"
+            "    op.create_table(TABLE)\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [c for c in contracts if c.contract_id.startswith("data::")] == []
+
+    def test_alembic_helper_with_a_multi_line_signature(self, tmp_path: Path) -> None:
+        # The closing ``):`` sits at the ``def`` indentation, as formatters
+        # leave it; that line is still signature, not the end of the body.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(\n"
+            "    name,\n"
+            "):\n"
+            "    op.create_table(name)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("runs")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert "data::runs" in ids
+
+    def test_alembic_helper_schema_parameter_is_traced(self, tmp_path: Path) -> None:
+        # ``schema=schema`` is not a literal, so the qualifier has to come
+        # from the same helper call site as the table name.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name, schema):\n"
+            "    op.create_table(name, schema=schema)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("owners", "core")\n'
+            '    _make(name="jobs", schema="audit")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert {"data::core.owners", "data::audit.jobs"} <= ids
+        assert "data::owners" not in ids
+        assert "data::jobs" not in ids
+
+    def test_alembic_untraceable_helper_schema_declares_nothing(self, tmp_path: Path) -> None:
+        # A schema that never reaches a literal at the call site must not
+        # leave the table recorded unqualified.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name, schema):\n"
+            "    op.create_table(name, schema=schema)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("owners", SCHEMA)\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [c for c in contracts if c.contract_id.startswith("data::")] == []
+
+    def test_alembic_create_table_with_schema_none(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def upgrade():\n"
+            '    op.create_table("owners", schema=None)\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert "data::owners" in {c.contract_id for c in contracts}
+
+    def test_alembic_helper_schema_default_when_omitted(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            'def _make(name, schema="core"):\n'
+            "    op.create_table(name, schema=schema)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("owners")\n'
+            '    _make("jobs", None)\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert {"data::core.owners", "data::jobs"} <= ids
+        assert "data::owners" not in ids
+
+    def test_alembic_helper_column_zero_lines_keep_the_body(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name):\n"
+            "# a column-zero comment\n"
+            '    text = """\n'
+            "column-zero string content\n"
+            '"""\n'
+            "    op.create_table(name)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("runs")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert "data::runs" in {c.contract_id for c in contracts}
+
+    def test_alembic_create_table_schema_from_a_module_constant(self, tmp_path: Path) -> None:
+        # `schema=SCHEMA` is a module constant, not a helper parameter:
+        # read the string it holds in the same file.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            'SCHEMA = "core"\n'
+            "\n"
+            "def _make(name):\n"
+            "    op.create_table(name, schema=SCHEMA)\n"
+            "\n"
+            "def upgrade():\n"
+            '    op.create_table("orders", schema=SCHEMA)\n'
+            '    _make("owners")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert {"data::core.orders", "data::core.owners"} <= ids
+        assert "data::orders" not in ids
+        assert "data::owners" not in ids
+
+    def test_alembic_unreadable_schema_name_keeps_the_table(self, tmp_path: Path) -> None:
+        # A schema name that cannot be read in the same file keeps the
+        # unqualified table main recorded, rather than dropping it.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def upgrade():\n"
+            '    op.create_table("orders", schema=SCHEMA)\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert "data::orders" in {c.contract_id for c in contracts}
+
+    def test_alembic_helper_schema_constant_at_the_call_site(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            'SCHEMA = "core"\n'
+            "\n"
+            "def _make(name, schema):\n"
+            "    op.create_table(name, schema=schema)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("owners", SCHEMA)\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert "data::core.owners" in ids
+        assert "data::owners" not in ids
+
+    def test_alembic_create_table_name_from_a_module_constant(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            'TABLE = "orders"\n'
+            "\n"
+            "def upgrade():\n"
+            "    op.create_table(TABLE)\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert "data::orders" in {c.contract_id for c in contracts}
+
+    def test_alembic_module_constants_reassigned_later_do_not_rewrite_the_table(
+        self, tmp_path: Path
+    ) -> None:
+        # The constants are read as they stood at the call: reassigning
+        # them further down the file must not rename the earlier table.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            'TABLE = "orders"\n'
+            'SCHEMA = "core"\n'
+            "\n"
+            "def upgrade():\n"
+            "    op.create_table(TABLE, schema=SCHEMA)\n"
+            "\n"
+            'TABLE = "retired"\n'
+            'SCHEMA = "archive"\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert "data::core.orders" in ids
+        assert "data::archive.retired" not in ids
+
+    def test_alembic_helper_calls_in_strings_and_comments_do_not_count(
+        self, tmp_path: Path
+    ) -> None:
+        # An example call in a docstring or comment creates nothing.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name):\n"
+            "    op.create_table(name)\n"
+            "\n"
+            "def upgrade():\n"
+            '    """Example: _make(\'retired\')"""\n'
+            '    # _make("archived")\n'
+            '    _make("orders")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert "data::orders" in ids
+        assert "data::retired" not in ids
+        assert "data::archived" not in ids
+
     def test_alembic_create_table_records_the_schema_keyword(self, tmp_path: Path) -> None:
         # `schema=` trails the column list, so the name has to come off the
         # call's argument list rather than the string right after the paren.
