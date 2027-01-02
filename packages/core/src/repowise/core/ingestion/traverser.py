@@ -2052,7 +2052,7 @@ _API_SPEC_NAME_WORDS: frozenset[str] = frozenset({"openapi", "swagger"})
 # The version key every OpenAPI/Swagger document carries (``openapi: 3.1.0``,
 # ``"swagger": "2.0"``); generator configs named after the format lack it.
 _API_SPEC_VERSION_KEY = re.compile(
-    rb"""^\s*\{?\s*["']?(?:openapi|swagger)["']?\s*:\s*["']?\d""", re.M
+    rb"""^[^\S\n]*(?:\{\s*)?["']?(?:openapi|swagger)["']?\s*:\s*["']?\d""", re.M
 )
 
 

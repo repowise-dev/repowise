@@ -381,7 +381,7 @@ def _installable(root: set[str], paths: list[str], pyproject: dict) -> bool:
 
 
 #: An exact pin in a requirements file: ``name==version`` (extras and markers allowed).
-_PIN = re.compile(r"(?m)^\s*([A-Za-z0-9][\w.-]*)\s*(?:\[[^\]]*\])?\s*===?\s*([^\s;#,]+)")
+_PIN = re.compile(r"(?m)^[^\S\n]*([A-Za-z0-9][\w.-]*)(?:\s*\[[^\]]*\])?\s*===?\s*([^\s;#,]+)")
 
 
 def _pins(text: str) -> dict[str, str]:
@@ -476,7 +476,7 @@ def _requires_pytest(root: set[str], files: dict[str, str]) -> bool:
     """Whether the unit's requirements files name pytest or a pytest plugin."""
     requirements = "\n".join(files.get(p, "") for p in root if _REQUIREMENTS.fullmatch(p))
     # Packaging spells ``pytest_mock`` and ``pytest-mock`` alike.
-    return re.search(r"(?im)^\s*pytest(?:[-_.]|\b)", requirements) is not None
+    return re.search(r"(?im)^[^\S\n]*pytest(?:[-_.]|\b)", requirements) is not None
 
 
 def _configures_pytest(files: dict[str, str]) -> bool:
@@ -1107,7 +1107,7 @@ def _edit_go(line: str, m: re.Match) -> CommandEdit:
 def _go(paths: list[str], files: dict[str, str]) -> Stack | None:
     """None for a ``go.mod`` with no ``module`` line or no Go file below it (a build helper, not a module)."""
     gomod = files.get("go.mod")  # None when the caller read no manifests: nothing to judge by
-    unnamed = gomod is not None and not re.search(r"^\s*module\s+\S", gomod, re.M)
+    unnamed = gomod is not None and not re.search(r"^[^\S\n]*module\s+\S", gomod, re.M)
     # ``./...`` stops at a nested module, so its Go files are not this module's.
     nested = [_dir(p) + "/" for p in paths if posixpath.basename(p) == "go.mod" and "/" in p]
     if unnamed or not any(p.endswith(".go") and not p.startswith(tuple(nested)) for p in paths):
@@ -1267,7 +1267,7 @@ def _gradle(root: set[str], files: dict[str, str]) -> Stack:
     build = files.get("build.gradle", "") + files.get("build.gradle.kts", "")
     settings = files.get("settings.gradle", "") + files.get("settings.gradle.kts", "")
     jacoco = "jacoco" in build
-    multi = re.search(r"^\s*include\b", settings, re.M)
+    multi = re.search(r"^[^\S\n]*include\b", settings, re.M)
     reports = ("**/" if multi else "") + "build/reports/jacoco/test/jacocoTestReport.xml"
     gradle = "./gradlew" if "gradlew" in root else "gradle"
     notes = []
@@ -1702,7 +1702,7 @@ def _aggregates(stack: str, root: str, files: Mapping[str, str]) -> bool:
     if stack == "jvm":
         settings = "".join(files.get(_join(root, name), "") for name in _GRADLE_SETTINGS)
         pom = files.get(_join(root, "pom.xml"), "")
-        return "<modules>" in pom or bool(re.search(r"^\s*include\b", settings, re.M))
+        return "<modules>" in pom or bool(re.search(r"^[^\S\n]*include\b", settings, re.M))
     if stack == "node":
         # A workspace root whose test script calls a known runner runs its packages' tests. Any
         # other script (turbo, ``yarn workspaces run``, an unknown tool) leaves the packages theirs.

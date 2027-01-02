@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from pathlib import PurePosixPath
 
-PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
+PACKAGE_RE = re.compile(r"^[^\S\n]*package\s+([\w.]+)", re.MULTILINE)
 
 # Chained Scala package clauses (``package org.example`` then ``package
 # tools`` → org.example.tools) are scanned line-wise from the top of the

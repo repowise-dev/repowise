@@ -43,7 +43,7 @@ _SEQ_ARG_RE = re.compile(r'(?:Seq|List|Vector)\s*\((.*)\)\s*$', re.DOTALL)
 _MILL_OBJECT_RE = re.compile(
     r'object\s+(\w+)\s+extends\s+([\w.]+(?:\s*with\s+[\w.]+)*)',
 )
-_PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
+_PACKAGE_RE = re.compile(r"^[^\S\n]*package\s+([\w.]+)", re.MULTILINE)
 
 
 @dataclass

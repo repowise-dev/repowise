@@ -253,7 +253,7 @@ def _is_jinja_env(node: ast.expr) -> bool:
 
 
 _ALL_UNKNOWN: dict[str, bool | None] = dict.fromkeys(WHITESPACE_OPTIONS)
-_FLASK_IMPORT = re.compile(r"^\s*(?:from|import)\s+(?:flask|quart)\b", re.MULTILINE)
+_FLASK_IMPORT = re.compile(r"^[^\S\n]*(?:from|import)\s+(?:flask|quart)\b", re.MULTILINE)
 _APPS = frozenset({"Flask", "Quart"})
 #: Statements whose body may not run: a Flask setting inside one may not hold.
 _BRANCHES = (ast.If, ast.IfExp, ast.Try, ast.For, ast.AsyncFor, ast.While, ast.Match, ast.TryStar)

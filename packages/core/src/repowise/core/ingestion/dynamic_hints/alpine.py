@@ -61,7 +61,7 @@ _ALPINE_REGISTER_RE = re.compile(
 
 # Declarations at any depth: what narrows the files worth a closer look.
 _DEF_RE = re.compile(
-    r"^\s*(?:export\s+)?(?:default\s+)?"
+    r"^[^\S\n]*(?:export\s+)?(?:default\s+)?"
     r"(?:(?:function|class)\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=)",
     re.MULTILINE,
 )

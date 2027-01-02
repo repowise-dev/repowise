@@ -116,7 +116,7 @@ class JvmDynamicHints(DynamicHintExtractor):
                 sources.append((src, text, lang))
 
                 # Extract package declaration to build FQNs.
-                pkg_match = re.search(r"^\s*package\s+([\w.]+)", text, re.MULTILINE)
+                pkg_match = re.search(r"^[^\S\n]*package\s+([\w.]+)", text, re.MULTILINE)
                 pkg = pkg_match.group(1) if pkg_match else ""
 
                 pattern = _KOTLIN_TYPE_DECL_RE if lang == "kotlin" else _TYPE_DECL_RE

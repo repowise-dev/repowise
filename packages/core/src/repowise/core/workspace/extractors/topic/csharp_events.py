@@ -106,8 +106,8 @@ SUBSCRIPTIONS: tuple[_Subscription, ...] = (
 # `record X(int A, List<B> C) : IntegrationEvent;`, `class X : Base, IFoo {`.
 _TYPE_DECL_RE = re.compile(
     r"\b(?:class|record(?:\s+class|\s+struct)?|struct)\s+(?P<name>[A-Za-z_]\w*)"
-    r"\s*(?:<[^<>]*>)?\s*(?:\((?:[^()]|\([^()]*\))*\))?"
-    r"\s*(?::\s*(?P<bases>[^{;]*?))?\s*(?=\{|;|\bwhere\b)"
+    r"(?:\s*<[^<>]*>)?(?:\s*\((?:[^()]|\([^()]*\))*\))?"
+    r"(?:\s*:\s*+(?P<bases>[^{;]*?))?\s*(?=\{|;|\bwhere\b)"
 )
 _BASE_NAME_RE = re.compile(r"(?:global::)?(?:\w+\.)*(\w+)")
 _TYPE_PARAM_RE = re.compile(r"\bwhere\s+(\w+)\s*:|<\s*(?:in|out)\s+(\w+)")

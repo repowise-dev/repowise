@@ -32,7 +32,7 @@ _MARKER_RE = re.compile(
     r"@(?:[\w.]+\.)?deprecated\b"
     r"|\[\s*(?:System\.)?Obsolete(?:Attribute)?\b"
     r"|#\[\s*deprecated\b"
-    r"|^\s*(?://+|/?\*+|#)?\s*Deprecated:",
+    r"|^[^\S\n]*(?:(?://+|/?\*+|#)\s*)?Deprecated:",
     re.IGNORECASE | re.MULTILINE,
 )
 _DEPRECATION_WORD_RE = re.compile(r"deprecat|Removed\w*Warning", re.IGNORECASE)
