@@ -300,7 +300,7 @@ def _render(projected: dict) -> None:
             for successor in card.get("successor_paths") or []:
                 console.print(f"  [cyan]{successor}[/cyan]")
             continue
-        table = Table(title=card.get("target", ""), show_header=False)
+        table = Table(title=escape(card.get("target", "")), show_header=False)
         table.add_column("Field", style="cyan")
         table.add_column("Value")
         for label, key in (
@@ -345,10 +345,10 @@ def _render(projected: dict) -> None:
         # Every remaining block, including each --include the caller asked
         # for by name. Rendering only the ones this function happens to know
         # about is how `--include ownership` ends up printing nothing at all.
-        for key, value in card.items():
-            if key in _RENDERED_KEYS:
-                continue
-            table.add_row(key.replace("_", " ").title(), escape(_flatten(value)))
+        # A symbol's whole card is under ``docs``, so each key there is a row too.
+        blocks = [(k, v) for k, v in card.items() if k not in _RENDERED_KEYS]
+        for key, value in [*(card.get("docs") or {}).items(), *blocks]:
+            table.add_row(key.replace("_", " ").strip().title(), escape(_cell(value)))
         console.print(table)
 
     for label, key in (
@@ -377,6 +377,7 @@ _RENDERED_KEYS = frozenset(
         "title",
         "summary",
         "layer",
+        "docs",
         "hotspot",
         "fix_history",
         "stale",
@@ -387,8 +388,44 @@ _RENDERED_KEYS = frozenset(
 )
 
 
+#: What a record starts with: these say what it is, so they need no label.
+_LEADING_KEYS = ("name", "title", "signature")
+
+
+def _cell(value: object) -> str:
+    """One cell for a block this module has no row of its own for.
+
+    A list of records, such as the symbols of a file, takes one line per record,
+    also when it is one key of a larger block.
+    """
+    if _has_records(value):
+        return "\n".join(
+            _record(item) if isinstance(item, dict) else _flatten(item) for item in value
+        )
+    if isinstance(value, dict):
+        lists = {k: v for k, v in value.items() if _has_records(v)}
+        rest = {k: v for k, v in value.items() if k not in lists}
+        lines = [_flatten(rest)] if rest else []
+        return "\n".join([*lines, *(f"{k}:\n{_cell(v)}" for k, v in lists.items())])
+    return _flatten(value)
+
+
+def _has_records(value: object) -> bool:
+    return isinstance(value, list) and any(isinstance(item, dict) for item in value)
+
+
+def _record(record: dict) -> str:
+    """``total  def total(cart)  line 10``: one record on one line."""
+    said = {k: v for k, v in record.items() if v not in (None, [], {}, "")}
+    parts = [_flatten(said.pop(key)) for key in _LEADING_KEYS if key in said]
+    if "line" in said:
+        parts.append(f"line {said.pop('line')}")
+    parts += [f"{key.replace('_', ' ')} {_flatten(value)}" for key, value in said.items()]
+    return "  ".join(" ".join(part.split()) for part in parts)
+
+
 def _flatten(value: object) -> str:
-    """One cell for an arbitrary block a caller opted into with ``--include``."""
+    """*value* as text, nested keys and items joined by commas."""
     if isinstance(value, dict):
         return ", ".join(f"{k}: {_flatten(v)}" for k, v in value.items())
     if isinstance(value, list):
