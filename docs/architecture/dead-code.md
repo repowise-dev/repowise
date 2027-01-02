@@ -332,8 +332,12 @@ scripts are run, not imported. A package is used, and never reported, when a
 build unit outside it lists one of its units in `deps` (`build_units/`: Gradle
 `project(':x')` at any configuration, Maven dependencies at any scope, Maven
 plugins and what they load), when another Gradle build composes it in with
-`includeBuild` or `buildSrc` (`BuildRoots.compositions`), or when one of
-its modules builds an application or a war (`published_packages.jvm_deployed_modules`). A package the build publishes goes
+`includeBuild` or `buildSrc` (`BuildRoots.compositions`), when one of
+its modules builds an application or a war (`published_packages.jvm_deployed_modules`)
+or a .NET program (`dotnet_program_dirs`), or when a script, a CI file, a Dockerfile, a
+`package.json` script or an MSBuild project outside it works in its folder (`cd web`,
+`working-directory: web`, `--prefix web`, `COPY web ...`, `entered_folders.py`). Being a
+member of an npm workspace is no use. A package the build publishes goes
 through `published_api.py` like an unused export and is held at `0.30`.
 
 Symbols marked `is_synthesized` (every provider in

@@ -271,6 +271,7 @@ _PACK_VALUE_OPTIONS = frozenset(
 )
 _SOLUTION_SUFFIXES = (".sln", ".slnx")
 _PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj")
+_PROGRAM_OUTPUTS = ("exe", "winexe")
 #: SDKs whose projects are apps, not libraries: a web app (also a classic
 #: ASP.NET one on ``MSBuild.SDK.SystemWeb``) or a worker service.
 _UNPACKED_SDKS = ("microsoft.net.sdk.web", "msbuild.sdk.systemweb", "microsoft.net.sdk.worker")
@@ -705,10 +706,7 @@ def _packable(project: Any, root: Path, cache: dict) -> bool:
     packable = project.is_packable
     if packable is None and shared is not None:
         packable = shared.is_packable
-    output = project.properties.get("outputtype") or (
-        shared.properties.get("outputtype", "") if shared is not None else ""
-    )
-    return packable is not False and output.lower() not in ("exe", "winexe")
+    return packable is not False and _output_type(project, root, cache) not in _PROGRAM_OUTPUTS
 
 
 _SLNX_PROJECT = re.compile(r"<Project\b[^>]*?\bPath\s*=\s*\"([^\"]+\.(?:cs|vb|fs)proj)\"")
@@ -737,6 +735,32 @@ def _packed_library(project: Any, rel: str, root: Path, cache: dict) -> bool:
         return False
     file = f"{rel}/{project.path.name}" if rel else project.path.name
     return unscored_origin(file, root) == "production"
+
+
+def dotnet_program_dirs(index: Any) -> frozenset[str]:
+    """Every .NET project dir that builds a program: an executable, a web app or a worker.
+
+    Its code may be top-level statements, which declare no ``Main`` to find.
+    """
+    root = Path(index.repo_path)
+    shared: dict[Path, Any] = {}
+    dirs = {
+        _relative(project.project_dir, root)
+        for project in index.projects.values()
+        if not project.is_test_project
+        and (
+            project.sdk.lower().startswith(_UNPACKED_SDKS)
+            or _output_type(project, root, shared) in _PROGRAM_OUTPUTS
+        )
+    }
+    return frozenset(d for d in dirs if d is not None)
+
+
+def _output_type(project: Any, root: Path, cache: dict) -> str:
+    """The lower-case ``OutputType`` of *project*, else of the ``Directory.Build.props`` it inherits."""
+    shared = _shared_build_file(project, root, cache, _BUILD_PROPS)
+    inherited = shared.properties.get("outputtype", "") if shared is not None else ""
+    return (project.properties.get("outputtype") or inherited).lower()
 
 
 def _tool_or_template(project: Any, shared: Any) -> bool:
