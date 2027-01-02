@@ -19,7 +19,7 @@ _AFTER_PARAMS_RE = re.compile(r"\s*(?::[^{;=]*)?(?:=>\s*)?")
 _TEXT_RE = re.compile(r"""`(?P<template>[^`]*)`|(?P<quote>['"])(?P<plain>[^'"\n]*)(?P=quote)""")
 _RETURN_RE = re.compile(r"\s*return\b[ \t]*")  # a line break ends the statement
 # What may follow an arrow's text on a later line and still belong to it.
-_GOES_ON_RE = re.compile(r"\s*[+?.\[(&|]")
+_GOES_ON_RE = re.compile(r"\s*[-+?.\[(&|=!<>*%]")
 _HOLE_RE = re.compile(r"\$\{([^{}]*)\}")
 # `API`, `import.meta.env.API_URL`
 _NAME_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\.[\w$]+)*")
@@ -36,6 +36,7 @@ _SETTING = (
 _HOST_VALUE_RE = re.compile(rf"{_SETTING}(?:\s*(?:\|\||\?\?)\s*{_SETTING})*")
 _TYPE = r"(?::(?:[^=;\n]|=>)*?)?"  # of a declared name, a function type too
 _LOCAL_NAME_RE = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
+_TEMPLATE_RE = re.compile(r"`[^`]*`")
 _STRING_RE = re.compile(r"""(['"])[^'"\n]*\1""")
 # `isDev ?`, `env === 'dev' ?`, `if (isDev)`
 _CONDITION_RE = re.compile(
@@ -71,7 +72,7 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
 def _heads(content: str, name: str) -> list[re.Match[str]]:
     """Where *content* declares *name*, each up to the parameters it opens, if it does."""
     declared = rf"function\s+{re.escape(name)}\s*(?:<[^<>()]*>\s*)?(?P<paren>\()"
-    held = rf"(?:const|let|var)\s+{re.escape(name)}\s*{_TYPE}=(?![=>])\s*(?P<arrow>\()?"
+    held = rf"(?:(?:const|let|var)\s+)?{re.escape(name)}\s*{_TYPE}=(?![=>])\s*(?P<arrow>\()?"
     head = rf"(?:^|(?<=[;{{}}]))(?P<inner>[ \t]*)(?P<words>(?:\w+[ \t]+)*?)(?:{declared}|{held})"
     return list(re.finditer(head, content, re.MULTILINE))
 
@@ -101,7 +102,9 @@ def _writes_a_path(content: str, head: re.Match[str]) -> bool:
     text = _CONDITION_RE.sub("", text)
     if _WRITES_A_PATH_RE.search(text):
         return True
-    if any(m.group() and not _HOST_VALUE_RE.fullmatch(m.group()) for m in _STRING_RE.finditer(text)):
+    written = [m.group() for m in _STRING_RE.finditer(text)]
+    written += [_HOLE_RE.sub("", m.group()) for m in _TEMPLATE_RE.finditer(text)]
+    if not all(map(_HOST_VALUE_RE.fullmatch, written)):
         return True  # `'./teams'`, or a word of its own
     names = set(_LOCAL_NAME_RE.findall(_STRING_RE.sub("", text)))
     return any(_names(params, name) or not _is_host(content, name) for name in names)
@@ -171,17 +174,18 @@ def _is_host(content: str, name: str) -> bool:
     name = name.strip()
     if not _NAME_RE.fullmatch(name):
         return False
-    name = name.split(".")[0]
-    return not _is_taken_apart(content, name) and all(
-        map(_HOST_VALUE_RE.fullmatch, _values(content, name))
-    )
+    root = name.split(".")[0]
+    given = [v for n in {name, root} for v in _values(content, n)]
+    return not _is_taken_apart(content, root) and all(map(_HOST_VALUE_RE.fullmatch, given))
 
 
 def _is_taken_apart(content: str, name: str) -> bool:
     """Whether *content* takes *name* out of an object or declares a function of that name."""
     name = re.escape(name)
     return bool(
-        re.search(rf"\b(?:const|let|var)\s*[{{\[][^=;]*(?<![\w$.]){name}(?![\w$])[^=;]*=", content)
+        re.search(
+            rf"[{{\[][^=;]*(?<![\w$.]){name}(?![\w$])[^=;]*[}}\]]\s*(?::[^=;]*)?=(?![=>])", content
+        )
         or re.search(rf"\bfunction\s+{name}(?![\w$])", content)
     )
 
