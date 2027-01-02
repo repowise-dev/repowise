@@ -8,6 +8,7 @@ settle is ``""``, never a GET.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 from ..strings import Arg, call_arguments, js_local_value, select_argument, split_top_level
 from .client_calls import TS_CAST_RE, method_from_argument
@@ -157,6 +158,12 @@ def argument_methods(
             return spelled if len(spelled) == 1 else [None]  # a choice is the body's
         if spelled != [None]:
             return spelled
+    found = next((m for m in _options_of(content, args, start) if m != [None]), [None])
+    return found if found == [None] or takes_options or found == [default] else [""]
+
+
+def _options_of(content: str, args: list[str], start: int) -> Iterator[list[str | None]]:
+    """What each of *args* names as its method, the last first; callbacks and bodies left out."""
     for arg in reversed(args):
         options, _ = _held(content, arg, start)
         if not options.startswith("{") and _FUNCTION_RE.search(options):
@@ -164,10 +171,7 @@ def argument_methods(
         value = option_value([options], "method")
         if value and _BODY_FIELD_RE.fullmatch(value) and _written_verbs(value) == [""]:
             continue
-        methods = options_methods(content, [arg], start)
-        if methods != [None]:
-            return methods if takes_options or methods == [default] else [""]
-    return [None]
+        yield options_methods(content, [arg], start)
 
 
 __all__ = [
