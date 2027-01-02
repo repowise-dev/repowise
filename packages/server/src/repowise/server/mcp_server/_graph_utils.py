@@ -84,6 +84,26 @@ def percentile_rank(value: float, all_values: list[float]) -> int:
     return round(100.0 * count_below / len(all_values))
 
 
+async def _fan_out(session: Any, repo_id: str, node_ids: Collection[str]) -> Counter[str]:
+    """How many calls a walk could follow out of each of *node_ids*."""
+    stmt = select(
+        GraphEdge.source_node_id,
+        GraphEdge.target_node_id,
+        GraphEdge.edge_type,
+        GraphEdge.resolution_origin,
+        GraphEdge.confidence,
+    ).where(
+        GraphEdge.repository_id == repo_id,
+        GraphEdge.source_node_id.in_(node_ids),
+        GraphEdge.edge_type.in_(sorted(EXECUTION_EDGE_TYPES)),
+    )
+    return Counter(
+        source
+        for source, target, *edge in await session.execute(stmt)
+        if source != target and is_walkable_execution_edge(*edge)
+    )
+
+
 async def bfs_trace(
     session: Any,
     repo_id: str,
@@ -99,8 +119,8 @@ async def bfs_trace(
     Returns an ordered list of symbol IDs forming a single linear chain — the
     same shape the core analysis (``analysis/execution_flows``) produces for
     docs, so the MCP/REST/dashboard traces match the wiki. At each hop it
-    follows the highest-confidence unvisited successor (confidence is the
-    DB-cheap proxy for the core scorer's fan-out ordering). Test/demo/fixture
+    follows the highest-confidence unvisited successor, and among equally
+    confident ones the one that calls most, as the core walk does. Test/demo/fixture
     nodes and low-confidence (< 0.5) edges are skipped; a visited set keeps it
     cycle-safe.
 
@@ -170,9 +190,8 @@ async def bfs_trace(
         low_confidence = Counter()
         excluded = 0
 
-        best_id: str | None = None
+        best: dict[str, str | None] = {}
         best_conf = -1.0
-        best_origin: str | None = None
         for e in edges:
             tid = e.target_node_id
             conf = e.confidence if e.confidence is not None else 0.0
@@ -186,14 +205,18 @@ async def bfs_trace(
                 revisited += 1
                 continue
             if conf > best_conf:
-                best_conf = conf
-                best_id = tid
-                best_origin = e.resolution_origin
+                best_conf, best = conf, {}
+            if conf == best_conf:
+                best.setdefault(tid, e.resolution_origin)
 
-        if best_id is None:
+        if not best:
             break
+        # Type-resolved calls all share one confidence, which would leave the
+        # choice to the order of the ids.
+        fan_out = await _fan_out(session, repo_id, best) if len(best) > 1 else Counter()
+        best_id = max(best, key=lambda nid: fan_out[nid])
 
-        if hop_origins is not None and best_origin:
+        if hop_origins is not None and (best_origin := best[best_id]):
             hop_origins[(current, best_id)] = best_origin
         visited.add(best_id)
         trace.append(best_id)
