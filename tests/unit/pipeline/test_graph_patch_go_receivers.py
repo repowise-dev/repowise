@@ -56,16 +56,20 @@ def test_a_second_type_of_the_name_moves_the_calls(name: str, tmp_path: Path) ->
         assert not wrong
 
 
-@pytest.mark.parametrize("declared", ["type A{}B\n", "type (\n\tA{}B\n)\n"], ids=["alone", "grouped"])
+@pytest.mark.parametrize(
+    ("declared", "base"),
+    [("type A{}B\n", "B"), ("type (\n\tA{}B\n)\n", "B"), ("type A{}error\n", "error")],
+    ids=["alone", "grouped", "built-in-name"],
+)
 @pytest.mark.parametrize("first", [" = ", " "], ids=["alias-first", "defined-first"])
 def test_an_alias_made_a_type_of_its_own_moves_the_calls(
-    first: str, declared: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    first: str, declared: str, base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only the alias has the methods of ``B``, and the edit spells no other name."""
+    """Only the alias has the methods of its base, and the edit spells no other name."""
     parse_in_process(monkeypatch)
     files = {
         "go.mod": "module example.com/x\n\ngo 1.22\n",
-        "types.go": _TYPES,
+        "types.go": _TYPES.replace("B", base),
         "use.go": "package x\n\n" + _CASES["alias"][1].format(),
     }
     versions = {
@@ -77,11 +81,11 @@ def test_an_alias_made_a_type_of_its_own_moves_the_calls(
         return {t for s, t in repo.full[1] if s == "use.go::use" and t.startswith("types.go")}
 
     repo = PatchedRepo(tmp_path, versions[first])
-    assert calls() == ({"types.go::B::Run"} if first == " = " else set())
+    assert calls() == ({f"types.go::{base}::Run"} if first == " = " else set())
     second = " " if first == " = " else " = "
     _, wrong, _ = repo.update(versions[second])
     assert not wrong
-    assert calls() == ({"types.go::B::Run"} if second == " = " else set())
+    assert calls() == ({f"types.go::{base}::Run"} if second == " = " else set())
 
     # An edit beside the declaration is patched.
     body = versions[second]["decl.go"].replace("return 0", "return 1")

@@ -268,11 +268,13 @@ def declared_shapes(text: str) -> tuple[dict[str, str], dict[tuple[str, str], st
     if "type" not in text:
         return {}, {}
     package = go_file_facts(text).declared or PackageTypes()
-    # A scalar has no methods, so what stands for one types no call.
+    # A scalar has no methods, so a type defined as one types no call. An alias is kept:
+    # another file of the package can declare a type under the built-in's name.
     shapes = {
         name: f"= {typ}" if name in package.aliases else typ
         for name, typ in package.underlying.items()
-        if typ.lstrip("[]") not in {"", *_GO.builtin_types}
+        if (bare := typ.lstrip("[]"))
+        and (name in package.aliases or bare not in _GO.builtin_types)
     }
     return shapes, {key: typ for key, typ in package.fields.items() if typ.startswith("[]")}
 
