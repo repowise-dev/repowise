@@ -41,8 +41,13 @@ LoopIterates = Literal[
 
 # Why splitting a loop's per-iteration calls into one batch would change the
 # program: ``first_match`` stops at the first call that answers;
-# ``turn_loop`` feeds each call's result into the next call.
-NotBatchable = Literal["first_match", "turn_loop"]
+# ``turn_loop`` feeds each call's result into the next call; ``other_receiver``
+# asks another provider, listener or the like on every pass, so no one object
+# could take the calls together.
+NotBatchable = Literal["first_match", "turn_loop", "other_receiver"]
+
+# Loops whose element is a row of data, whatever its variable is named.
+ROW_SOURCES: frozenset[LoopIterates] = frozenset({"query", "caller_key", "rare_subset"})
 
 # The boundary kind of a call node when it is an I/O sink, else ``None``.
 SinkProbe = Callable[["Node"], str | None]
@@ -125,6 +130,7 @@ def combined_magnitude(sources: list[LoopSource]) -> LoopMagnitude:
 
 
 __all__ = [
+    "ROW_SOURCES",
     "BatchForm",
     "LoopFacts",
     "LoopIterates",

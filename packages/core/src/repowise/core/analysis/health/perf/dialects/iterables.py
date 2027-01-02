@@ -22,7 +22,7 @@ from .base import BasePerfDialect
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-    from ..loop_facts import LoopIterates, LoopMagnitude, SinkProbe
+    from ..loop_facts import LoopIterates, LoopMagnitude, NotBatchable, SinkProbe
 
     Source = tuple[LoopIterates, LoopMagnitude | None]
 
@@ -145,6 +145,40 @@ class IterableSources(BasePerfDialect):
     # file-level bindings; the root is held so the node ids in the keys stay live.
     _facts_cache: tuple[Node, dict[tuple[int, int, int], ScopeFacts]] | None = None
     _file_cache: tuple[Node, dict[bytes, Node | None]] | None = None
+
+    # -- why a call stays one call per pass --------------------------------------
+
+    def not_batchable(
+        self, call: Node, loop: Node, loop_kinds: frozenset[str]
+    ) -> NotBatchable | None:
+        """The base reading where the dialect names its bindings. Without them,
+        ``first_match`` when the loop ends with the call (``return p.find(x)``)."""
+        if self.binding_fields:
+            return super().not_batchable(call, loop, loop_kinds)
+        if self._leaves_with(call, loop_kinds) or self.runs_once_in_loop(call, loop_kinds):
+            return "first_match"
+        return None
+
+    def _leaves_with(self, call: Node, loop_kinds: frozenset[str]) -> bool:
+        """*call* is part of the statement that leaves the loop."""
+        cur: Node | None = call
+        while cur is not None and cur.type not in self.scope_kinds | loop_kinds:
+            if cur.type in self.exit_kinds:
+                return self._ends_loop(cur, loop_kinds)
+            cur = cur.parent
+        return False
+
+    def asks_collaborator(self, call: Node, loop: Node) -> bool:
+        """Read off the element's declared type, else its name. Ceiling: only a
+        header with a ``name`` or ``left`` field (Java, C#) says which it is."""
+        parts = self.call_parts(call)
+        element = loop.child_by_field_name("name") or loop.child_by_field_name("left")
+        if parts is None or parts[1] is None or element is None:
+            return False
+        if element.type != "identifier" or parts[1].text != element.text:
+            return False
+        declared = text_of(loop.child_by_field_name("type"))
+        return lex.is_collaborator(text_of(element) if declared in ("", "var") else declared)
 
     # -- hooks -----------------------------------------------------------------
 
