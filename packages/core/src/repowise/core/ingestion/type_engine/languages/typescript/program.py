@@ -260,9 +260,17 @@ class Program:
     ) -> T | None:
         """What *told* says of the first declaration *expr* names that it knows, and
         *foreign* of an import that leads to no module."""
-        at = self._leads_to(path, expr) if hops <= _MAX_HOPS else None
-        if at is None:
-            return None
+        at = self._leads_to(path, expr, hops) if hops <= _MAX_HOPS else None
+        return self._told(path, at, told, foreign, hops) if at is not None else None
+
+    def _told(
+        self,
+        path: str,
+        at: tuple[str | None, str, str],
+        told: Callable[[MemberInfo], T | None],
+        foreign: Callable[[str, str, str], T | None],
+        hops: int,
+    ) -> T | None:
         place, module, name = at
         if place is None:
             return foreign(path, module, name)
@@ -276,19 +284,45 @@ class Program:
             return None
         stars = self._stars(place)
         # A star that leads to no module names nothing, so there is nothing to ask of it.
-        ways = (stars.shown[at] for at in self._starred(stars, name) if self._held(at, name, exported=True))
-        shown = (
-            self._named(around, ("import", written, name), told, foreign, hops + 1) for around, written in ways
-        )
-        return next((found for found in shown if found is not None), None)
+        # The nearest that has the name hides the others, whatever *told* says of it.
+        nearest = next((at for at in self._starred(stars, name) if self._held(at, name, exported=True)), None)
+        if nearest is None:
+            return None
+        around, written = stars.shown[nearest]
+        return self._named(around, ("import", written, name), told, foreign, hops + 1)
 
-    def _leads_to(self, path: str, expr: Any) -> tuple[str | None, str, str] | None:
+    def _namespace(self, path: str, expr: Any, hops: int) -> str | None:
+        """The module *expr* names, such as a namespace a barrel exports. Its value and the
+        names that lead there have to agree: a variable typed as one module may hold another."""
+        at = self._leads_to(path, expr, hops) if hops <= _MAX_HOPS else None
+        if at is None or at[0] is None:
+            return None
+        place, module, name = at
+        value: Any = self.exported_value(place, name) if module else self.own_value(place, name)
+        if value is None or value[0] != "m":
+            return None
+        shown = self._told(path, at, self._module_shown, lambda *_: None, hops)
+        return shown if shown == value[1] else None
+
+    def _module_shown(self, member: MemberInfo) -> str | None:
+        """The module that ``export * as a from`` exports, or ``export { a }`` of an ``import * as a``."""
+        shown = _shown(member)
+        if shown is None or shown[0] != "import" or shown[2] is not None:
+            return None
+        self.index.log.ask(("import", member.place.path, shown[1]))
+        source: Any = self.modules.target(member.place.path, shown[1])
+        return source[1] if source is not None and source[0] == "m" else None
+
+    def _leads_to(self, path: str, expr: Any, hops: int) -> tuple[str | None, str, str] | None:
         """``(file, module, name)`` that *expr* reads: without a module for a name of the
         file *path* itself, without a file where the import leads to none."""
         if expr is None:
             return None
         if expr[0] == "attr" and expr[1] is not None and expr[1][0] == "import" and expr[1][2] is None:
             expr = ("import", expr[1][1], expr[2])
+        if expr[0] == "attr":
+            module = self._namespace(path, expr[1], hops + 1)
+            return (module, module, expr[2]) if module is not None else None
         if expr[0] == "global":
             return path, "", expr[1]
         if expr[0] != "import" or expr[2] is None:
