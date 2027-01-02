@@ -245,22 +245,45 @@ async def test_period_builds_missing_checklists_once_and_keeps_them(ctx, builds)
 # -- one change ---------------------------------------------------------------
 
 
-def _entry(change_id: str, policy=None, policy_error=None, attribution=True) -> dict:
+def _entry(
+    change_id: str,
+    policy=None,
+    policy_error=None,
+    attribution=True,
+    *,
+    paths=("pay/a.py",),
+    files_changed=None,
+    reach=None,
+    stored_origins=None,
+) -> dict:
+    from repowise.core.changes.collect import with_item
     from repowise.core.ownership.directory import DeclaredOwnership
     from repowise.core.report.change_answers import EntryContext, entry
 
     record = {
-        "id": change_id, "forge_ref": "#1", "title": "t", "merged_at": "2026-03-01T00:00:00+00:00",
-        "category": "fix", "head_sha": HEAD1, "commits": [HEAD1], "files_changed": 1,
-        "lines_added": 3, "lines_deleted": 1,
+        "id": change_id,
+        "forge_ref": "#1",
+        "title": "t",
+        "merged_at": "2026-03-01T00:00:00+00:00",
+        "category": "fix",
+        "head_sha": HEAD1,
+        "commits": [HEAD1],
+        "files": [{"path": p} for p in paths],
+        "files_changed": len(paths) if files_changed is None else files_changed,
+        "lines_added": 3,
+        "lines_deleted": 1,
         "metadata": {"source": "git", "reviewers": None, "approvals": None},
     }
     context = EntryContext(
         policy=policy, policy_error=policy_error,
         declared=DeclaredOwnership(codeowners_file=".github/CODEOWNERS"),
         agents={HEAD1: ("claude", "anthropic/claude-x")}, attribution=attribution,
+        stored_origins=stored_origins or {},
     )
-    return entry(record, _evidence(change_id).to_dict(), context)
+    evidence = _evidence(change_id)
+    if reach is not None:
+        evidence = with_item(evidence, reach)
+    return entry(record, evidence.to_dict(), context)
 
 
 def test_a_change_names_teams_and_counts_people():
@@ -273,6 +296,150 @@ def test_a_change_names_teams_and_counts_people():
     text = json.dumps(e)
     for person in ("alice", "Alice", "Bob Person"):
         assert person not in text
+
+
+NO_SOURCE = EvidenceItem(
+    "reaching_tests",
+    "Tests reaching the change",
+    "ok",
+    "inferred",
+    {"measured": 0, "inferred": 0, "files_without_tests": 0, "files_unknown": 0},
+)
+
+
+@pytest.mark.parametrize(
+    ("paths", "description"),
+    [
+        (["tests/test_pay.py", "tests/conftest.py", "tests/data/pay.json"], "test files"),
+        (["README.md", "docs/guide.rst"], "documentation"),
+        (["README", "docs/getting-started"], "documentation"),
+        (["pyproject.toml", ".github/workflows/ci.yml", ".env"], "config files"),
+        (["README.md", "pay/a.test.ts"], "test files and documentation"),
+        (["a.yml", "README.md", "pay/a_test.go"], "test files, documentation and config files"),
+    ],
+    ids=["tests", "docs", "extensionless-docs", "config", "tests-docs", "mixed"],
+)
+def test_no_source_names_the_changed_file_kinds(paths, description):
+    change = _entry("pr-1", paths=paths, reach=NO_SOURCE)
+    assert change["tests"] == {
+        "status": "not_applicable",
+        "basis": "measured",
+        "text": f"no source file changed (only {description})",
+    }
+
+
+@pytest.mark.parametrize(
+    ("paths", "total"),
+    [
+        ([], 0),
+        ([], 1),
+        (["logo.png"], 1),
+        (["tests/test_pay.py", "logo.png"], 2),
+        (["a_test.go"], 2),
+    ],
+    ids=["empty", "missing", "unknown", "partly-unknown", "truncated"],
+)
+def test_no_source_does_not_guess_from_an_incomplete_file_list(paths, total):
+    change = _entry("pr-1", paths=paths, files_changed=total, reach=NO_SOURCE)
+    assert change["tests"]["text"] == "no source file changed"
+    assert change["tests"]["status"] == "not_applicable"
+
+
+@pytest.mark.parametrize(
+    ("path", "stored_origin"),
+    [
+        ("CMakeLists.txt", None),
+        ("__generated__/client.json", None),
+        ("vendor/README.md", None),
+        ("client.json", "generated"),
+        ("config.yml", "vendored"),
+        ("tasks.json", "tooling"),
+        ("messages.json", "data"),
+        ("settings.json", "production"),
+    ],
+)
+def test_no_source_respects_file_origins_before_extensions(path, stored_origin):
+    change = _entry(
+        "pr-1",
+        paths=["tests/test_pay.py", path],
+        reach=NO_SOURCE,
+        stored_origins={path: stored_origin},
+    )
+    assert change["tests"]["text"] == "no source file changed"
+
+
+def test_not_applicable_is_separate_from_known_and_unknown():
+    from repowise.core.report.sections.changes import _change_check, _checklists_check
+
+    paths = ["tests/test_pay.py"]
+    change = _entry("pr-1", paths=paths, reach=NO_SOURCE)
+    checklist = change["checklist"]
+    assert (checklist["ok"], checklist["attention"], checklist["unknown"]) == (4, 1, 0)
+    assert checklist["not_applicable"] == 1
+    assert change["complete"] is True
+    check = _change_check(change)
+    assert (check["basis"], check["score"]) == ("measured", None)
+
+    missing = _entry("pr-2", paths=paths)
+    assert missing["tests"]["status"] == "unknown"
+    incomplete = _entry("pr-2", paths=paths, reach=NO_SOURCE)
+    assert _change_check(incomplete)["basis"] == "unresolved"
+    summary = _checklists_check([change, missing, _entry("pr-1")])
+    assert summary["data"]["known"]["tests"] == 1
+    assert summary["data"]["tests_not_applicable"] == 1
+    assert summary["data"]["complete"] == 2
+    assert "tests known: 1 of 2 applicable (1 not applicable)" in summary["details"]
+
+
+@pytest.mark.parametrize(
+    ("other", "expected"),
+    [
+        ({"status": "unknown", "basis": "unresolved"}, "unresolved"),
+        ({"status": "known", "basis": "measured", "measured": 0}, "measured"),
+        ({"status": "known", "basis": "inferred", "measured": 0}, "inferred"),
+        ({"status": "known", "basis": "inferred", "measured": 1}, "inferred"),
+    ],
+    ids=["unknown", "measured-zero", "inferred", "inferred-with-measured-tests"],
+)
+def test_tests_method_uses_only_known_answer_bases(other, expected):
+    from repowise.core.report.sections.changes import _tests_method
+
+    skipped = _entry("pr-1", paths=["tests/test_pay.py"], reach=NO_SOURCE)
+    _, _, basis = _tests_method([skipped, {"tests": other}])
+    assert basis == expected
+
+
+def test_source_and_test_changes_keep_measured_absence_and_inferred_reach():
+    from repowise.core.report.sections.changes import _change_check
+
+    paths = ["tests/test_pay.py", "pay/a.py"]
+    measured = _entry("pr-1", paths=paths)
+    assert measured["tests"] == {
+        "status": "known",
+        "basis": "measured",
+        "measured": 0,
+        "inferred": 0,
+        "files_without_tests": 1,
+        "files_unknown": 0,
+        "text": "0 measured and 0 inferred test(s) reach the change; "
+        "1 changed file(s) with no reaching test",
+    }
+    assert measured["checklist"]["attention"] == 2
+    assert _change_check(measured)["basis"] == "measured"
+
+    reach = EvidenceItem(
+        "reaching_tests",
+        "Tests reaching the change",
+        "ok",
+        "inferred",
+        {"measured": 0, "inferred": 1, "files_without_tests": 0, "files_unknown": 0},
+        [{"path": "pay/a.py", "tests": ["tests/test_pay.py"]}],
+    )
+    inferred = _entry("pr-1", paths=paths, reach=reach)
+    assert inferred["tests"]["status"] == "known"
+    assert inferred["tests"]["text"] == "0 measured and 1 inferred test(s) reach the change"
+    assert inferred["checklist"]["ok"] == 5
+    assert _change_check(inferred)["basis"] == "inferred"
 
 
 def test_review_is_not_recorded_in_git_never_missing():
@@ -326,6 +493,7 @@ async def test_summary_counts_the_period_by_change_and_component(ctx, builds):
     summary = _section(doc, "change-summary")
     assert summary["changes-in-period"]["data"]["changes"] == 2
     assert summary["checklists"]["data"]["complete"] == 1
+    assert "1 of 2 change(s) answer every question" in summary["checklists"]["reason"]
     assert summary["review-records"]["basis"] == "unresolved"
     assert summary["policy"]["data"] == {
         "configured": True, "source": ".repowise/policies.yaml",
@@ -379,6 +547,56 @@ async def test_renderers_present_the_same_pack(ctx, builds):
     assert by_check["#1"]["title"].startswith("'=HYPERLINK")
     assert by_check["#1"]["reason"].startswith("2026-03-01")
     assert by_check["changes-in-period"]["review"] == ""
+
+
+async def test_test_only_report_uses_the_indexed_origin_in_every_renderer(ctx):
+    from dataclasses import replace
+
+    from repowise.core.changes.collect import cached_evidence, with_item
+    from repowise.core.components.catalog import catalog_digest
+    from repowise.core.persistence.crud import get_change
+    from repowise.core.persistence.crud.changes import dump_evidence
+    from repowise.core.persistence.models import HealthFileMetric
+    from repowise.core.report.render import report_renderers
+
+    ctx.period = replace(ctx.period, until=datetime(2026, 3, 2, tzinfo=UTC), build=False)
+    row = await get_change(ctx.session, ctx.repository_id, "pr-1")
+    assert row is not None
+    path = "suites/checkout.case"
+    row.files_json = json.dumps([{"path": path, "added": 3, "deleted": 1}])
+    ctx.session.add(
+        HealthFileMetric(repository_id=ctx.repository_id, file_path=path, code_origin="test")
+    )
+    kept = with_item(_evidence("pr-1"), NO_SOURCE)
+    row.evidence_json = dump_evidence(
+        replace(kept, catalog_digest=catalog_digest(ctx.repo_root)).to_dict()
+    )
+    await ctx.session.commit()
+
+    doc = await _document(ctx)
+    text = "no source file changed (only test files)"
+    checklist = (
+        f"4 ok, 1 attention (outcomes), 0 unknown, 1 not applicable; built {kept.generated_at}"
+    )
+    for fmt in ("markdown", "html"):
+        rendered = report_renderers.get(fmt)(doc)
+        assert f"tests: {text}" in rendered
+        assert f"checklist: {checklist}" in rendered
+    rows = csv.DictReader(io.StringIO(report_renderers.get("csv")(doc)))
+    (csv_change,) = [r for r in rows if r["section"] == "changes"]
+    assert (csv_change["tests"], csv_change["basis"]) == (text, "measured")
+    assert csv_change["checklist"] == checklist
+
+    structured = json.loads(report_renderers.get("json")(doc))
+    change = _section(structured, "changes")["#1"]["data"]["change"]
+    assert change["tests"]["status"] == "not_applicable"
+    assert change["tests"]["text"] == text
+    reach = {"kind": "reaching_tests", "status": "not_applicable", "basis": "measured"}
+    assert reach in change["checklist"]["items"]
+    assert _section(structured, "change-method")["tests"]["basis"] == "measured"
+    stored = cached_evidence(await get_change(ctx.session, ctx.repository_id, "pr-1"))
+    assert stored is not None
+    assert stored.item("reaching_tests") == NO_SOURCE
 
 
 def test_spreadsheet_cells_quote_every_formula_lead():
