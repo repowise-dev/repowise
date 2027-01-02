@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from repowise.core.ingestion.external_calls import CALL_KINDS
 from repowise.core.symbol_spans import symbol_at
 
 if TYPE_CHECKING:
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
     from repowise.core.build_units.model import BuildUnit
     from repowise.core.build_units.services import RepoServices
     from repowise.core.entries.by_service import ServiceStarts
+    from repowise.core.ingestion.external_calls import ExternalCallSite
     from repowise.core.workspace.contracts import Contract
 
 _log = logging.getLogger("repowise.workspace.repo_index")
@@ -135,6 +137,9 @@ class RepoIndex:
         self._origins: Mapping[str, str] | None = None
         self._graph: Any = None
         self._symbols_stamp: tuple[Any, ...] | None = None
+        self._calls: list[ExternalCallSite] = []
+        #: Whether :meth:`java_calls` holds every call of the repo that ingestion records.
+        self.calls_complete = False
 
     @classmethod
     def from_symbols(
@@ -277,6 +282,19 @@ class RepoIndex:
                 )
             )
 
+    async def load_java_calls(self) -> None:
+        """Read a Java repo's stored calls into packages, where the index holds every one."""
+        from repowise.core.persistence import crud
+
+        # Rows without the current stamp can be those of an older build.
+        if any(
+            f.endswith(".java") for f in self._by_file
+        ) and await crud.external_call_sites_complete(self._session, self.repo_id):
+            self._calls = await crud.list_external_call_sites(
+                self._session, self.repo_id, kinds=CALL_KINDS
+            )
+            self.calls_complete = True
+
     # -- Public API --------------------------------------------------------
 
     def stored_symbols(self) -> StoredSymbols | None:
@@ -391,6 +409,10 @@ class RepoIndex:
         """Every ``imports`` edge leaving the repo, with the names it consumes."""
         return self._externals
 
+    def java_calls(self) -> list[ExternalCallSite]:
+        """The calls :meth:`load_java_calls` read."""
+        return self._calls
+
     def public_symbols(self) -> list[IndexedSymbol]:
         """Symbols ingestion marked public, across the whole repo."""
         return [s for syms in self._by_file.values() for s in syms if s.visibility == "public"]
@@ -435,6 +457,19 @@ class WorkspaceIndex:
                 _log.warning("Could not open the index for '%s'", alias, exc_info=index)
             elif index is not None:
                 self._repos[alias] = index
+
+    async def load_java_calls(self, aliases: Collection[str]) -> None:
+        """:meth:`RepoIndex.load_java_calls` for each open repo of *aliases*.
+
+        A repo that fails keeps its calls unknown.
+        """
+        todo = [a for a in sorted(aliases) if a in self._repos]
+        loaded = await asyncio.gather(
+            *(self._repos[a].load_java_calls() for a in todo), return_exceptions=True
+        )
+        for alias, result in zip(todo, loaded, strict=True):
+            if isinstance(result, BaseException):
+                _log.warning("Could not read the Java calls for '%s'", alias, exc_info=result)
 
     async def close(self) -> None:
         repos = list(self._repos.values())

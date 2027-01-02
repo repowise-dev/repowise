@@ -166,9 +166,9 @@ The prefixes and clients read for each framework, and calls whose wrapper hides 
 
 ## Code contracts of Maven modules
 
-A Maven module that deploys publishes its public Java types and their public members, and an import in another repo consumes them. Removing one that another repo imports is reported. A changed parameter is not, nor is the removal of one of several overloads. Gradle builds are not read.
+A Maven module that deploys publishes its public Java types and their public members, and an import or a Java call in another repo consumes them. Removing one that another repo imports or calls is reported. A changed parameter is not, nor is the removal of one of several overloads. Gradle builds are not read.
 
-Which modules count, and what is not published, is in [Maven code contracts](../architecture/workspace.md#maven-code-contracts).
+Which modules count, what is not published, and what an import or a call consumes, are in [Maven code contracts](../architecture/workspace.md#maven-code-contracts).
 
 ## Service names
 
