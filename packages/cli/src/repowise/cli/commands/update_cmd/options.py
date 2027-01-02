@@ -117,6 +117,10 @@ class UpdateRun:
     coverage_unread: bool = False
     # Extensions whose document extractor moved since the last index.
     claim_changes: ClaimChanges = field(default_factory=ClaimChanges)
+    # Source-code extensions newly supported since the last index.
+    language_changes: frozenset[str] = field(default_factory=frozenset)
+    # True when inferring newly supported extensions failed; keeps the stamp absent.
+    language_check_failed: bool = False
     scanner_changed: bool = False
     stale_db_paths: list[str] = field(default_factory=list)
     stale_deterministic_ids: set[str] = field(default_factory=set)

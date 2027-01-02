@@ -294,6 +294,7 @@ def stamps_moved(repo_path: Path) -> bool:
     from ...analysis.security.patterns import security_scanner_changed
     from ...ingestion.extractor_claims import extractor_claims_moved
     from ...ingestion.git_indexer import git_history_stale
+    from ...ingestion.language_set import language_set_moved
     from ...persistence.database import has_db_store
 
     state = read_repo_state(repo_path)
@@ -304,6 +305,7 @@ def stamps_moved(repo_path: Path) -> bool:
         or security_scanner_changed(state)
         or git_history_stale(state)
         or extractor_claims_moved(state)
+        or language_set_moved(state)
     )
 
 

@@ -16,6 +16,7 @@ from repowise.cli.main import cli
 from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 from repowise.core.analysis.security.patterns import SECURITY_SCANNER_VERSION
 from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
+from repowise.core.ingestion.language_set import stamp_supported_extensions
 from repowise.core.pipeline.full_index import index_repo_full
 from repowise.core.repo_config import config_fingerprint
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
@@ -52,6 +53,7 @@ def _workspace(root: Path, docs_state: dict | None = None) -> tuple[Path, Path]:
             **CURRENT_STORE_FORMAT,
         }
         stamp_extractor_claims(state)
+        stamp_supported_extensions(state)
         save_state(repo, state)
         repos.append(repo)
     WorkspaceConfig(
