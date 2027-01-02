@@ -13,35 +13,35 @@ const SUMMARY: DeadCodeSummary = {
   analyzed_at: new Date(Date.now() - 2 * 86_400_000).toISOString(),
 };
 
-const prose = () => screen.getByText(/deletion-ready/, { selector: "span" }).closest("p")!;
+const prose = () => screen.getByText(/safe to delete/, { selector: "span" }).closest("p")!;
 
 describe("DeadCodeLede", () => {
-  it("leads with the deletion-ready line count, not the flagged total", () => {
+  it("leads with the safe to delete line count, not the flagged total", () => {
     render(<DeadCodeLede summary={SUMMARY} />);
     expect(screen.getByText("4,321")).toBeInTheDocument();
     expect(screen.queryByText("91,234")).not.toBeInTheDocument();
     expect(screen.getByText("lines")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "What Deletion-ready means" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "What Safe to delete means" })).toBeInTheDocument();
   });
 
-  it("names the deletion-ready findings, then the flagged rest as a quieter fact", () => {
+  it("names the safe to delete findings, then the flagged rest as a quieter fact", () => {
     render(<DeadCodeLede summary={SUMMARY} />);
     expect(prose().textContent).toBe(
-      "12 findings are deletion-ready. 130 more are flagged for review. Analysed 2d ago.",
+      "12 findings are safe to delete. 130 more are for review. Analysed 2d ago.",
     );
-    expect(screen.getByText("130 more are flagged for review.").className).toMatch(/text-tertiary/);
+    expect(screen.getByText("130 more are for review.").className).toMatch(/text-tertiary/);
   });
 
-  it("drops the flagged sentence when every finding is deletion-ready", () => {
+  it("drops the flagged sentence when every finding is safe to delete", () => {
     render(
       <DeadCodeLede
         summary={{ ...SUMMARY, total_findings: 1, safe_to_delete_count: 1, analyzed_at: null }}
       />,
     );
-    expect(prose().textContent).toBe("1 finding is deletion-ready.");
+    expect(prose().textContent).toBe("1 finding is safe to delete.");
   });
 
-  it("says plainly when nothing is deletion-ready, with the flagged total", () => {
+  it("says plainly when nothing is safe to delete, with the flagged total", () => {
     render(
       <DeadCodeLede
         summary={{ ...SUMMARY, total_findings: 17, total_lines: 2029, deletable_lines: 0, safe_to_delete_count: 0 }}
@@ -49,13 +49,13 @@ describe("DeadCodeLede", () => {
     );
     expect(screen.getByText("0")).toBeInTheDocument();
     expect(prose().textContent).toBe(
-      "Nothing is deletion-ready right now. 17 findings across 2,029 lines are flagged for review. Analysed 2d ago.",
+      "Nothing is safe to delete right now. 17 findings across 2,029 lines are for review. Analysed 2d ago.",
     );
   });
 
-  it("counts findings when the deletion-ready ones have no known size", () => {
+  it("counts findings when the safe to delete ones have no known size", () => {
     render(<DeadCodeLede summary={{ ...SUMMARY, deletable_lines: 0, safe_to_delete_count: 2 }} />);
-    expect(prose().textContent).toMatch(/^2 findings are deletion-ready\. 140 more/);
+    expect(prose().textContent).toMatch(/^2 findings are safe to delete\. 140 more/);
     expect(screen.getByText("2")).toBeInTheDocument();
     expect(screen.getByText("findings")).toBeInTheDocument();
     expect(screen.queryByText("lines")).not.toBeInTheDocument();
@@ -63,22 +63,22 @@ describe("DeadCodeLede", () => {
 
   it("joins the sentences with the host's separator", () => {
     render(<DeadCodeLede summary={{ ...SUMMARY, analyzed_at: null }} labels={{ separator: "" }} />);
-    expect(prose().textContent).toBe("12 findings are deletion-ready.130 more are flagged for review.");
+    expect(prose().textContent).toBe("12 findings are safe to delete.130 more are for review.");
   });
 
   it("falls back to the lines for a host that sends no count", () => {
     const { safe_to_delete_count: _omit, ...older } = SUMMARY;
     render(<DeadCodeLede summary={{ ...older, analyzed_at: null }} />);
     expect(prose().textContent).toBe(
-      "These lines are deletion-ready. 142 findings across 91,234 lines are flagged in all.",
+      "These lines are safe to delete. 142 findings across 91,234 lines are flagged in all.",
     );
   });
 
-  it("treats a host with no count and no lines as nothing deletion-ready", () => {
+  it("treats a host with no count and no lines as nothing safe to delete", () => {
     const { safe_to_delete_count: _omit, ...older } = SUMMARY;
     render(<DeadCodeLede summary={{ ...older, deletable_lines: 0, analyzed_at: null }} />);
     expect(prose().textContent).toBe(
-      "Nothing is deletion-ready right now. 142 findings across 91,234 lines are flagged for review.",
+      "Nothing is safe to delete right now. 142 findings across 91,234 lines are for review.",
     );
   });
 

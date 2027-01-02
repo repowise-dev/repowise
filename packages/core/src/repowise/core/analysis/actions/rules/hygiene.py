@@ -302,7 +302,7 @@ def dead_code_batch(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
         details_total=len(found),
         commands=(
             ActionCommand.call(
-                "The deletion-ready list with the evidence for each",
+                "The safe-to-delete list with the evidence for each",
                 "get_dead_code",
                 {"safe_only": True},
                 cli="repowise dead-code --safe-only",

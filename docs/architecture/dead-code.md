@@ -161,7 +161,7 @@ read, a name only its own file writes again, in a comment or an export list
 (`export { X }`, `module.exports = { X }`, `__all__`; `PUBLISHED_BESIDE`), but not
 under another name (`export { X as Y }`), nor in braces on a line of a `.js`, `.jsx`
 or `.tsx` file whose comment may be JSX text (`<a>http://{X}</a>`).
-Deletion-ready only at `>= 0.7` with no risk factor.
+Safe to delete only at `>= 0.7` with no risk factor.
 
 ### Language rescues
 
@@ -313,18 +313,18 @@ These methods are never judged:
 A name a test writes is a use, so a method only tests call is not reported. The
 methods of a class file nothing live reaches are left to the class's finding. A
 callback name built at run time (`continuationMethod`) is not seen. No Apex
-finding is deletion-ready.
+finding is safe to delete.
 
 ## Unused internals and zombie packages
 
 `unused_internal`: private symbols with no `calls` edge and no cross-file
-importer, base `0.65`, never deletion-ready. Hidden on default surfaces by
+importer, base `0.65`, never safe to delete. Hidden on default surfaces by
 `finding_registry.py` (precision on held-out repositories is below the
 publishing bar). A COBOL paragraph is judged from the program's source text
 instead of edges (`cobol_paragraphs.py`), at `0.30`.
 
 `zombie_package`: a top-level directory with no inter-package import edges (`documents` edges do not count),
-base `0.50`, never deletion-ready. `_NEVER_PACKAGE_DIRS` skips non-package
+base `0.50`, never safe to delete. `_NEVER_PACKAGE_DIRS` skips non-package
 directories (`.github`, `.vscode`, `.devcontainer`, `docs`, `examples`,
 `scripts`, `assets`, `static`, `public`, `tests`, `benches`, `fuzz` and
 similar), and directories holding only Dockerfiles, Makefiles and shell
@@ -469,7 +469,7 @@ The code decides. Read the named modules when a list here disagrees.
   `ingestion/traverser.py`). Their identifiers count as names in an unindexed
   file, so an export one of them writes is capped at `0.40` with that file in
   the evidence. They are listed without a cap and read before the other
-  unindexed files. A deletion-ready export of a `.js` or `.mjs` file in or below a
+  unindexed files. A safe-to-delete export of a `.js` or `.mjs` file in or below a
   folder holding one (or a `.cshtml`) is capped at `0.40` even when no template
   names it, unless every importer leaves out the file extension, which only a
   bundler resolves (`template_scripts.py`). HTML, Razor, PHP and Vue files are
@@ -585,7 +585,7 @@ The code decides. Read the named modules when a list here disagrees.
   build file. A JVM type marked internal (`@Internal`, `@ApiStatus.Internal`,
   `@API(status = INTERNAL)`) is never held.
   A Spring Boot or `application` module that publishes its jar as well stays
-  listed at `0.60`, never deletion-ready (`PUBLISHED_APP`): its evidence asks to
+  listed at `0.60`, never safe to delete (`PUBLISHED_APP`): its evidence asks to
   check that no other project uses it.
 - **Name-occurrence cap.** The "is the name written elsewhere" search counts
   production writers by `code_origin`. A test or doc naming a file does not

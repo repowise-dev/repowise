@@ -1,8 +1,8 @@
 /**
- * The Dead Code tab's opening read: one figure (deletion-ready lines) and one
+ * The Dead Code tab's opening read: one figure (safe to delete lines) and one
  * sentence saying how much more is flagged and when it was measured.
  *
- * The figure is the deletion-ready share, never the flagged total: flagged
+ * The figure is the safe to delete share, never the flagged total: flagged
  * includes low-confidence findings with known false-positive classes, so it
  * overstates what can go. Flagged stays as the quieter second sentence.
  * The confidence methodology lives on the label's info tip.
@@ -27,21 +27,21 @@ export interface DeadCodeLedeLabels {
   label: string;
   labelHint: string;
   unit: string;
-  /** The unit when the figure is a finding count (deletion-ready findings of unknown size). */
+  /** The unit when the figure is a finding count (safe to delete findings of unknown size). */
   findingsUnit: (count: number) => string;
   /** Between the two sentences: a space in English, nothing in Chinese. */
   separator: string;
   /** No open findings. */
   clean: string;
-  /** "12 findings are deletion-ready." */
+  /** "12 findings are safe to delete." */
   ready: (count: number) => string;
-  /** Deletion-ready lines from a host that does not report the finding count. */
+  /** Safe-to-delete lines from a host that does not report the finding count. */
   readyUncounted: string;
-  /** "130 more are flagged for review." */
+  /** "130 more are for review." */
   moreFlagged: (count: number) => string;
   /** The flagged total, after `readyUncounted`. */
   flaggedInAll: (c: DeadCodeFlaggedCounts) => string;
-  /** Nothing deletion-ready, said as a plain fact. */
+  /** Nothing safe to delete, said as a plain fact. */
   noneReady: string;
   /** The flagged total, after `noneReady`. */
   flaggedForReview: (c: DeadCodeFlaggedCounts) => string;
@@ -51,13 +51,13 @@ export interface DeadCodeLedeLabels {
   notJudgedTitle: string;
   /** Empty-state body when no production language is judged. */
   notJudgedEmpty: (languages: string) => string;
-  /** "12 more need a look.", the findings the list leaves out. */
+  /** "12 more, less certain, are for review.", the findings the list leaves out. */
   needALook: (count: number) => string;
   /** What `needALook` means, beside it once they are listed. */
   needALookHint: string;
   showNeedALook: string;
   hideNeedALook: string;
-  /** Title of an empty list while findings need a look. */
+  /** Title of an empty list while less certain findings wait. */
   noneListed: string;
 }
 
@@ -70,24 +70,24 @@ const flagged = (c: DeadCodeFlaggedCounts) =>
 const isAre = (n: number) => (n === 1 ? "is" : "are");
 
 export const DEFAULT_DEAD_CODE_LEDE_LABELS: DeadCodeLedeLabels = {
-  label: "Deletion-ready",
+  label: "Safe to delete",
   labelHint:
-    "Deletion-ready means high confidence and outside the config, bootstrap and environment paths we never delete from unreviewed. Confidence is a statement about the language, not a hedge: a Python entry point registered by name or a TypeScript symbol re-exported through a barrel file is invisible to a call-graph walk.",
+    "An unused export is safe to delete when we are at least 70% sure, we can follow imports well in its language, and we found no use of it and nothing that could use it unseen: a runtime load, a registration, a call as its file loads, a published package. Everything else is for review, with the reason.",
   unit: "lines",
   findingsUnit: (count) => (count === 1 ? "finding" : "findings"),
   separator: " ",
   clean: "No open findings remain.",
-  ready: (count) => `${plural(count, "finding")} ${isAre(count)} deletion-ready.`,
-  readyUncounted: "These lines are deletion-ready.",
-  moreFlagged: (count) => `${formatNumber(count)} more ${isAre(count)} flagged for review.`,
+  ready: (count) => `${plural(count, "finding")} ${isAre(count)} safe to delete.`,
+  readyUncounted: "These lines are safe to delete.",
+  moreFlagged: (count) => `${formatNumber(count)} more ${isAre(count)} for review.`,
   flaggedInAll: (c) => `${flagged(c)} ${isAre(c.findings)} flagged in all.`,
-  noneReady: "Nothing is deletion-ready right now.",
-  flaggedForReview: (c) => `${flagged(c)} ${isAre(c.findings)} flagged for review.`,
+  noneReady: "Nothing is safe to delete right now.",
+  flaggedForReview: (c) => `${flagged(c)} ${isAre(c.findings)} for review.`,
   notJudged: (languages) => `Not judged for ${languages}.`,
   notJudgedTitle: "Not judged",
   notJudgedEmpty: (languages) =>
     `Dead-code analysis does not judge ${languages}, so there is no finding count for this repository.`,
-  needALook: (count) => `${formatNumber(count)} more ${count === 1 ? "needs" : "need"} a look.`,
+  needALook: (count) => `${formatNumber(count)} more, less certain, ${isAre(count)} for review.`,
   needALookHint: "They may still be used, so check them first.",
   showNeedALook: "Show them",
   hideNeedALook: "Hide them",
@@ -118,7 +118,7 @@ export function nothingJudged(summary: DeadCodeSummary): boolean {
 
 /**
  * The count a tab shows beside "Dead code". None when no pass judged the code or
- * nothing is listed while findings need a look: a 0 would read as an all-clear.
+ * nothing is listed while less certain findings wait: a 0 would read as an all-clear.
  */
 export function deadCodeBadge(summary: DeadCodeSummary): number | undefined {
   if (nothingJudged(summary)) return undefined;
@@ -145,7 +145,7 @@ export function AnalysedAt({ at }: { at: string | null | undefined }) {
   );
 }
 
-/** The posture: the deletion-ready read, then the flagged total (or null). */
+/** The posture: the safe to delete read, then the flagged total (or null). */
 function posture(summary: DeadCodeSummary, l: DeadCodeLedeLabels): [string, string | null] {
   const findings = summary.total_findings;
   const total = { findings, lines: summary.total_lines };
@@ -169,8 +169,8 @@ export function DeadCodeLede({ summary, action, children, labels }: DeadCodeLede
   const [lead, rest] = posture(summary, l);
   const unjudged = notJudgedLanguages(summary);
   const ready = summary.safe_to_delete_count ?? 0;
-  // Deletion-ready findings whose size is unknown add no lines: count them
-  // instead of showing "0 lines" beside "2 findings are deletion-ready".
+  // Safe-to-delete findings whose size is unknown add no lines: count them
+  // instead of showing "0 lines" beside "2 findings are safe to delete".
   const byCount = ready > 0 && summary.deletable_lines <= 0;
 
   return (

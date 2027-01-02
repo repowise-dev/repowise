@@ -166,7 +166,7 @@ describe("DeadCodeView", () => {
 
     // The lede's figure, then the safe pile's own sentence.
     expect(await screen.findByText("Propose cleanup")).toBeInTheDocument();
-    expect(screen.getByText(/with no runtime-load risk/)).toBeInTheDocument();
+    expect(screen.getByText(/We found no use of them/)).toBeInTheDocument();
     // The safe slice (not the unsafe bootstrap file) drives the pile preview.
     expect(screen.getAllByText(/legacy\.ts/).length).toBeGreaterThan(0);
   });
@@ -322,7 +322,7 @@ describe("DeadCodeView", () => {
       ),
     });
     renderView(<DeadCodeView adapter={adapter} />);
-    await screen.findByText(/with no runtime-load risk/);
+    await screen.findByText(/We found no use of them/);
 
     const listCallsBefore = (adapter.listFindings as ReturnType<typeof vi.fn>).mock.calls.length;
     fireEvent.click(await screen.findByRole("button", { name: "Re-analyze" }));
@@ -443,7 +443,7 @@ describe("DeadCodeView", () => {
     expect(clean.closest("[data-tone]")).toHaveAttribute("data-tone", "positive");
     expect(screen.getByText("0")).toBeInTheDocument();
     expect(screen.queryByText("All findings")).not.toBeInTheDocument();
-    expect(screen.queryByText("Safe to delete")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Safe to delete" })).not.toBeInTheDocument();
   });
 
   it("reviews past findings from the clean state", async () => {
@@ -518,7 +518,7 @@ describe("DeadCodeView", () => {
   });
 });
 
-describe("DeadCodeView findings that need a look", () => {
+describe("DeadCodeView less certain findings", () => {
   const DOUBT: DeadCodeFinding = {
     ...FINDINGS[0]!,
     id: "f4",
@@ -538,7 +538,7 @@ describe("DeadCodeView findings that need a look", () => {
     });
     renderView(<DeadCodeView adapter={adapter} />);
 
-    expect(await screen.findByText("1 more needs a look.")).toBeVisible();
+    expect(await screen.findByText("1 more, less certain, is for review.")).toBeVisible();
     await screen.findByRole("table", FINDINGS_TABLE);
     expect(screen.queryByText("calledByName")).not.toBeInTheDocument();
 
@@ -549,7 +549,7 @@ describe("DeadCodeView findings that need a look", () => {
     await waitFor(() => expect(screen.queryByText("calledByName")).not.toBeInTheDocument());
   });
 
-  it("never reads as clean while findings need a look", async () => {
+  it("never reads as clean while less certain findings wait", async () => {
     const adapter = makeAdapter({
       getSummary: vi.fn(async () => ({ ...CLEAN, need_a_look: 1 })),
       listFindings: fetches([]),
@@ -578,7 +578,7 @@ describe("DeadCodeView findings that need a look", () => {
     expect(
       await screen.findByText("Every listed finding is resolved or set aside"),
     ).toBeInTheDocument();
-    expect(screen.getByText(/^1 more needs a look\. /)).toBeVisible();
+    expect(screen.getByText(/^1 more, less certain, is for review\. /)).toBeVisible();
     fireEvent.click(await screen.findByRole("button", { name: "Show them" }));
     expect((await screen.findAllByText("calledByName")).length).toBeGreaterThan(0);
   });
@@ -607,7 +607,7 @@ describe("DeadCodeView findings that need a look", () => {
     renderView(<DeadCodeView adapter={makeAdapter()} />);
 
     await screen.findByRole("table", FINDINGS_TABLE);
-    expect(screen.queryByText(/need.* a look/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/less certain/)).not.toBeInTheDocument();
   });
 
   it("keeps a triaged finding of any stored confidence reviewable", async () => {

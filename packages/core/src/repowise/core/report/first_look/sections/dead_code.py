@@ -4,7 +4,7 @@
 re-derived safe by ``is_safe``, served, outside tests, review-only kinds out),
 one item per file. Unreachable files are those every dead-code surface lists
 (``serving.split_listed``), labelled check-then-delete. Everything else is a count. The
-section's count (``safe``) is the deletion-ready count every dead-code
+section's count (``safe``) is the safe to delete count every dead-code
 surface quotes; check-first files are not in it.
 Production code only: scripts, docs examples, data and tests stay out.
 """
@@ -175,8 +175,8 @@ async def collect(ctx: FirstLookContext) -> Collected:
     return Collected(
         tuple(items),
         {
-            # "Safe to remove": the Dead code page's, get_dead_code's and
-            # `repowise dead-code`'s deletion-ready count. Unreachable files
+            # "Safe to delete": the Dead code page's, get_dead_code's and
+            # `repowise dead-code`'s safe to delete count. Unreachable files
             # listed below are check-first and never counted as safe.
             "safe": summary["safe_to_delete_count"],
             "safe_exports": sum(i.locations_total for i in items if i.rule == "safe_to_delete"),

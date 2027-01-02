@@ -17,17 +17,17 @@ export type DeadCodeStatus = "open" | "acknowledged" | "resolved" | "false_posit
  *
  * `HIGH` is `SAFE_CONFIDENCE_THRESHOLD` in
  * `core/analysis/dead_code/risk_factors.py`: below it nothing is ever
- * deletion-ready, and the summary endpoint counts the same way
+ * safe to delete, and the summary endpoint counts the same way
  * (`persistence/crud/analysis/dead_code.py`). `MEDIUM` is `LIST_FLOOR`, the
- * list endpoint's default `min_confidence`: a stored finding under it needs a
- * look and is only counted (`need_a_look`) until `STORED` is asked for.
+ * list endpoint's default `min_confidence`: a stored finding under it is less
+ * certain and is only counted (`need_a_look`) until `STORED` is asked for.
  *
  * Three surfaces used to disagree about these numbers, which put one 0.72
  * finding in "high" on the summary card, "Medium" in the breakdown grid, and
  * an unremarkable colour in the table while wearing a green Candidate badge.
  */
 export const DEAD_CODE_CONFIDENCE = {
-  /** Deletion-ready floor; matches SAFE_CONFIDENCE_THRESHOLD. */
+  /** The least for safe to delete; matches SAFE_CONFIDENCE_THRESHOLD. */
   HIGH: 0.7,
   /** Floor of the default list; matches LIST_FLOOR. */
   MEDIUM: 0.5,
@@ -90,7 +90,7 @@ export interface DeadCodeFinding {
   /**
    * Runtime-load risk factors (config / bootstrap / database / environment /
    * script / asset). Non-empty means a review candidate, never
-   * deletion-ready.
+   * safe to delete.
    */
   risk_factors?: string[];
   primary_owner: string | null;
@@ -125,7 +125,7 @@ export interface DeadCodeSummary {
   need_a_look?: number;
   confidence_summary: Record<string, number>;
   deletable_lines: number;
-  /** Deletion-ready findings, the ones `deletable_lines` sums. Absent from older hosts. */
+  /** Findings safe to delete, the ones `deletable_lines` sums. Absent from older hosts. */
   safe_to_delete_count?: number | null;
   total_lines: number;
   /** What the list of each kind holds. A dead file's symbols count here, not in `total_findings`. */

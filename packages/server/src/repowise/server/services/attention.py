@@ -374,7 +374,7 @@ async def _dead_code_items(
             "id": f"dead-{row.id}",
             "type": "dead_code",
             "title": row.symbol_name or row.file_path,
-            "description": f"Unreachable {row.symbol_kind or 'symbol'}"
+            "description": f"Unused {row.symbol_kind or 'symbol'}, safe to delete"
             + (f" ({row.lines} lines)" if row.lines is not None else ""),
             "severity": "low",
             "target_id": row.file_path,

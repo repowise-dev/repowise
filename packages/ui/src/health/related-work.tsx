@@ -141,7 +141,7 @@ function describe(item: RelatedWorkItem): { label: string; facts: string[] } {
       break;
     case "dead_code":
       label = item.symbol ? `${humanizeToken(kind)}: ${item.symbol}` : humanizeToken(kind);
-      facts = [item.tier === "safe_to_delete" ? "Safe to delete" : "Needs review"];
+      facts = [item.tier === "safe_to_delete" ? "Safe to delete" : "For review"];
       break;
   }
   if (item.line != null) facts.push(`line ${item.line}`);

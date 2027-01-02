@@ -7,7 +7,7 @@ are *confident* are framework/config/generated (``alembic/versions/*``,
 layer: a file that *escaped* that allowlist but still looks like a config /
 bootstrap / database / environment / script / runtime-asset file. Such a file
 is not removed from the report, since surfacing likely-unused code is the
-whole point. It is capped below the deletion-ready threshold and tagged with
+whole point. It is capped below the safe-to-delete threshold and tagged with
 the risk factors that explain why, so the UI can present it as a *candidate to
 review* rather than as *safe to delete*.
 
@@ -34,22 +34,22 @@ from pathlib import PurePosixPath
 from repowise.core.ingestion.languages.specs.aura import aura_bundle
 
 # Findings at or above this confidence, with no risk factors, are presented as
-# deletion-ready ("safe to delete"). Anything below — or anything carrying a
+# "safe to delete". Anything below — or anything carrying a
 # risk factor — is a review candidate. Kept here as the single source of truth
 # so the analyzer and every read-time consumer agree.
 SAFE_CONFIDENCE_THRESHOLD: float = 0.7
 
 # Confidence of a finding with a weak doubt, and of a whole file with none: still
-# listed, never deletion-ready.
+# listed, never safe to delete.
 WEAK_DOUBT_CONFIDENCE: float = 0.6
 
 # Confidence ceiling of a finding with a real doubt, such as its name written in
-# another file. It is stored and counted as "needs a look", under ``LIST_FLOOR``, so
-# the default list leaves it out and it never reads as deletion-ready.
+# another file. It is stored and counted as less certain, under ``LIST_FLOOR``, so
+# the default list leaves it out and it never reads as safe to delete.
 RISK_CAP_CONFIDENCE: float = 0.4
 
 # The floor of the default list on every surface, above the stored floor: a
-# stored finding under it is counted as "needs a look" and listed on request
+# stored finding under it is counted as less certain and listed on request
 # (``serving.split_listed``).
 LIST_FLOOR: float = 0.5
 
@@ -96,7 +96,7 @@ class Doubt(Enum):
 
 
 # The one place that says how far a doubt lowers a finding. From ``LIST_FLOOR`` it
-# is still listed, at ``RISK_CAP_CONFIDENCE`` it "needs a look", and 0.3 is under
+# is still listed, at ``RISK_CAP_CONFIDENCE`` it is less certain, and 0.3 is under
 # what an analysis keeps by default.
 DOUBT_CONFIDENCE: dict[Doubt, float] = {
     Doubt.UNPROVEN_ABSENCE: WEAK_DOUBT_CONFIDENCE,

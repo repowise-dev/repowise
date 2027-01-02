@@ -27,7 +27,7 @@ from ...ingestion.symbol_identity import file_of_symbol
 from ..health.rows import field as read
 from .constants import _WEAK_RESOLVER_LANGUAGES
 from .models import _LINES_UNKNOWN
-from .ran_veto import RAN_LINE_PREFIX
+from .ran_veto import RAN_LINE_PREFIX, current_words
 from .risk_factors import (
     DELETABLE_KINDS,
     REVIEW_ONLY_REASONS,
@@ -137,7 +137,7 @@ def _docs_example_reason(view: FindingView, facts: GateFacts) -> str | None:
         return None
     return (
         "Documentation or example code: a docs build can include it by path or "
-        "line range, so it is not deletion-ready"
+        "line range, so it is not safe to delete"
     )
 
 
@@ -301,7 +301,9 @@ def _evidence(finding: Any) -> list[str]:
             lines = json.loads(read(finding, "evidence_json") or "[]")
         except (TypeError, ValueError):
             return []
-    return [line for line in lines if isinstance(line, str)] if isinstance(lines, list) else []
+    if not isinstance(lines, list):
+        return []
+    return [current_words(line) for line in lines if isinstance(line, str)]
 
 
 def weak_resolution_languages(graph: Any, languages: Iterable[str]) -> dict[str, str]:

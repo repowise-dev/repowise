@@ -308,7 +308,7 @@ def _dead_code_line(dead_code_report: Any, changed_paths: list[str] | None = Non
     unreachable, unused, rest = _dead_code_counts(dead_code_report, changed_paths)
     line = f"{unreachable} unreachable · {unused} unused exports"
     if rest:
-        line += f" · {rest} more {'needs' if rest == 1 else 'need'} a look"
+        line += f" · {rest} less certain, for review"
     return line if changed_paths is None else f"{line}, in changed files"
 
 

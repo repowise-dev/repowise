@@ -493,7 +493,7 @@ samples and the figure for each kind of evidence are in
 | Dashboard | The Production page, with the measured rows beside the static findings, and production error groups once an error run is stored |
 | Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function, and production errors at `get_context(targets=["<file>"], include=["errors"])` once an error run is stored |
 | REST | The measured view, `GET /api/repos/{repo_id}/evidence/tests` and `GET /api/repos/{repo_id}/evidence/errors` |
-| Dead code | A finding whose code a production, entry-point or load-test profile, or a production error's stack, saw run is never deletion-ready and drops to the low tier ([details](DEAD_CODE.md#code-a-run-saw)) |
+| Dead code | A finding whose code a production, entry-point or load-test profile, or a production error's stack, saw run is never safe to delete and drops to the low tier ([details](DEAD_CODE.md#code-a-run-saw)) |
 
 Fields of each MCP row:
 [MCP_RESPONSE_FIELDS.md](../reference/MCP_RESPONSE_FIELDS.md#performance).

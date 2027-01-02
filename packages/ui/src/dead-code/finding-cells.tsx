@@ -73,15 +73,13 @@ export interface FindingIdentityProps {
   href?: string | undefined;
   /** Client-side navigation, so a plain click does not trigger a full page load. */
   onNavigate?: ((href: string) => void) | undefined;
-  /** Which safety group is the exception in the current list. */
-  mark?: "safe" | "review" | undefined;
 }
 
 /**
  * File path (linked when the host can route), symbol name, the detector's
- * reason, and the safety marker for whichever group is the exception.
+ * reason, and whether it is safe to delete or for review.
  */
-export function FindingIdentity({ finding, href, onNavigate, mark }: FindingIdentityProps) {
+export function FindingIdentity({ finding, href, onNavigate }: FindingIdentityProps) {
   const onLinkClick = (e: MouseEvent<HTMLAnchorElement>) => {
     e.stopPropagation();
     if (!href || !onNavigate) return;
@@ -128,7 +126,7 @@ export function FindingIdentity({ finding, href, onNavigate, mark }: FindingIden
           <PreviewBadge note={finding.preview} />
         </span>
       ) : null}
-      <FindingSafety finding={finding} mark={mark ?? "review"} />
+      <FindingSafety finding={finding} />
     </div>
   );
 }
@@ -136,7 +134,7 @@ export function FindingIdentity({ finding, href, onNavigate, mark }: FindingIden
 /**
  * Confidence as a neutral mono percent. Dead code is not an alarm, so the
  * figure carries no red or amber; the tier is what the filter and the
- * "Review first" marker act on.
+ * verdict act on.
  */
 export function FindingConfidence({ finding }: { finding: DeadCodeFinding }) {
   return (
@@ -146,34 +144,16 @@ export function FindingConfidence({ finding }: { finding: DeadCodeFinding }) {
   );
 }
 
-/**
- * Marks the exception, not the default. When deletion-ready rows are the
- * minority they carry the dot; otherwise the rows needing review do, with
- * their risk factors when the engine named any.
- */
-export function FindingSafety({
-  finding,
-  mark = "review",
-}: {
-  finding: DeadCodeFinding;
-  /** Which group is the exception in the current list. */
-  mark?: "safe" | "review";
-}) {
+/** The verdict, in the same words on every surface, and why a row is for review. */
+export function FindingSafety({ finding }: { finding: DeadCodeFinding }) {
+  if (finding.safe_to_delete) return <SafetyMark label="Safe to delete" />;
   const factors = finding.risk_factors ?? [];
+  // A host that sends no reason still sends the risk factors.
   const risk =
     factors.length > 0
       ? `may load at runtime (${factors.map(deadCodeRiskFactorLabel).join(", ")})`
       : null;
-  if (mark === "safe") {
-    if (!finding.safe_to_delete) {
-      return risk ? (
-        <span className="mt-0.5 block text-xs text-[var(--color-text-tertiary)]">{risk}</span>
-      ) : null;
-    }
-    return <SafetyMark label="Deletion-ready" />;
-  }
-  if (finding.safe_to_delete) return null;
-  return <SafetyMark label="Review first" detail={risk} />;
+  return <SafetyMark label="For review" detail={finding.review_reason ?? risk} />;
 }
 
 function SafetyMark({ label, detail }: { label: string; detail?: string | null }) {
