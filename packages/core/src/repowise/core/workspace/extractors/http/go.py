@@ -75,7 +75,7 @@ def _handler(ctx: ScanContext, route: RouteMatch) -> tuple[str | None, tuple[str
     arguments = call_arguments(code, route.paren_offset)
     if arguments is None:
         return None, ()  # the call's end is not found, so neither is its last argument
-    handlers = [a for a in arguments[1:] if a]
+    handlers = [a for a in arguments[route.path_arg_index + 1 :] if a]
     if len(handlers) > 1:
         serving = {at for router, at in _SERVING_ARGUMENT.items() if router in ctx.content}
         if len(serving) != 1:
@@ -103,7 +103,9 @@ def _method(verb: str) -> str | None:
 def _expression_path(route: RouteMatch, strings: FileStrings) -> str | None:
     """The path a ``base + "/x"`` argument denotes, or ``None`` when it is not settled."""
     args = call_arguments(strings.content, route.paren_offset)
-    text = strings.text(args[0]) if args else None
+    if args is None or len(args) <= route.path_arg_index:
+        return None
+    text = strings.text(args[route.path_arg_index])
     if text is None:
         return None
     path, _base = strip_leading_base_expr(text)
@@ -118,7 +120,8 @@ class GoDialect:
     # only in a file importing the router.
     requires = (
         "GET(", "POST(", "PUT(", "DELETE(", "PATCH(", "OPTIONS(", "HEAD(", "Any(", "Handle(",
-        "HandleFunc(", "github.com/go-chi/chi", "github.com/gofiber/fiber",
+        "HandleFunc(", "Add(", "Method(", "MethodFunc(",
+        "github.com/labstack/echo", "github.com/go-chi/chi", "github.com/gofiber/fiber",
         "github.com/gorilla/mux",
     )  # fmt: skip
     # A file handing a router to a register function may hold no route of its own.
