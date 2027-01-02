@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit._graph_parity import PatchedRepo
+from tests.unit._graph_parity import PatchedRepo, parse_in_process
 
 _TYPES = (
     "package x\n\ntype B struct{}\n\nfunc (b *B) Run() {}\n\ntype C struct{}\n\nfunc (c *C) Run() {}\n"
@@ -54,3 +54,36 @@ def test_a_second_type_of_the_name_moves_the_calls(name: str, tmp_path: Path) ->
     for update in ({**files, **other}, files):
         _, wrong, _ = repo.update(update)
         assert not wrong
+
+
+@pytest.mark.parametrize("declared", ["type A{}B\n", "type (\n\tA{}B\n)\n"], ids=["alone", "grouped"])
+@pytest.mark.parametrize("first", [" = ", " "], ids=["alias-first", "defined-first"])
+def test_an_alias_made_a_type_of_its_own_moves_the_calls(
+    first: str, declared: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the alias has the methods of ``B``, and the edit spells no other name."""
+    parse_in_process(monkeypatch)
+    files = {
+        "go.mod": "module example.com/x\n\ngo 1.22\n",
+        "types.go": _TYPES,
+        "use.go": "package x\n\n" + _CASES["alias"][1].format(),
+    }
+    versions = {
+        sign: {**files, "decl.go": f"package x\n\n{declared.format(sign)}\nfunc zero() int {{ return 0 }}\n"}
+        for sign in (" = ", " ")
+    }
+
+    def calls() -> set[str]:
+        return {t for s, t in repo.full[1] if s == "use.go::use" and t.startswith("types.go")}
+
+    repo = PatchedRepo(tmp_path, versions[first])
+    assert calls() == ({"types.go::B::Run"} if first == " = " else set())
+    second = " " if first == " = " else " = "
+    _, wrong, _ = repo.update(versions[second])
+    assert not wrong
+    assert calls() == ({"types.go::B::Run"} if second == " = " else set())
+
+    # An edit beside the declaration is patched.
+    body = versions[second]["decl.go"].replace("return 0", "return 1")
+    plan, wrong, _ = repo.update({**versions[second], "decl.go": body})
+    assert plan.eligible and not wrong
