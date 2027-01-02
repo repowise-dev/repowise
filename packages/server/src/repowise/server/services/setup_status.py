@@ -623,7 +623,7 @@ def _model(repo_id: str, repo_path: Path) -> tuple[bool, dict[str, Any]]:
 
     try:
         state = json.loads((repo_path / ".repowise" / "state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         state = {}
     model: dict[str, Any] = {
         "docs_mode": resolve_docs_mode(state if isinstance(state, dict) else {}),
