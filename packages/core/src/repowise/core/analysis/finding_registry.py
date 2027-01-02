@@ -1,7 +1,7 @@
 """Which finding types a surface may show, and on what evidence.
 
-One switch per finding type — a dead-code ``kind`` or a health
-``biomarker_type``; the two families share no names — so a type that has not
+One switch per finding type — a dead-code ``kind``, a health ``biomarker_type``
+or a ``refactoring_type``; the families share no names — so a type that has not
 earned its place can be taken off every surface at once, without deleting the
 analyzer that produces it. Visibility only: analyzers still run, rows are still
 persisted and scored, and the raw CLI analysis still reports them.
@@ -87,6 +87,10 @@ REGISTRY: dict[str, FindingTypeStatus] = {
     "dry_violation": FindingTypeStatus(
         "hidden",
         reason="Flags duplicated import blocks and data literals as design duplication.",
+    ),
+    "extract_helper": FindingTypeStatus(
+        "hidden",
+        reason="Plans name raw clone lines, which often cut a statement or leave no helper to extract.",
     ),
 }
 
@@ -545,6 +549,12 @@ def is_shown(
     )
 
 
+def plan_withheld(plan: Any, excluded: frozenset[str]) -> bool:
+    """Whether *excluded* (an :func:`excluded_types` result) holds a refactoring
+    plan back, by its own kind or by the marker it answers."""
+    return plan.refactoring_type in excluded or plan.source_biomarker in excluded
+
+
 def verification_label(finding_type: str) -> str | None:
     """:data:`UNVERIFIED_LABEL` for a provisional type, else ``None``."""
     return UNVERIFIED_LABEL if status_of(finding_type).status == "provisional" else None
@@ -586,6 +596,7 @@ __all__ = [
     "label_previews",
     "language_of",
     "map_held",
+    "plan_withheld",
     "preview_for",
     "preview_label",
     "preview_lines",

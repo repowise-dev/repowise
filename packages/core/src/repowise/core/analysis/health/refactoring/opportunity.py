@@ -56,7 +56,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from ...finding_registry import excluded_types
+from ...finding_registry import excluded_types, plan_withheld
 from ..effort import EFFORT_ORDER
 from ..gain import FileGains, removal_gain
 from ..refactoring_summary import ADVISORY_TYPES, needs_design
@@ -546,7 +546,7 @@ def _compose_one(
 def _shown_by_file(
     suggestions: Sequence[RefactoringSuggestion],
 ) -> dict[str, list[tuple[RefactoringSuggestion, str]]]:
-    """Plans and their ids per file, less those whose cause the registry withholds.
+    """Plans and their ids per file, less those the registry withholds.
 
     Ids are assigned over the whole set, so a withheld plan cannot shift a
     shown plan's id.
@@ -554,7 +554,7 @@ def _shown_by_file(
     withheld = excluded_types()
     by_file: dict[str, list[tuple[RefactoringSuggestion, str]]] = {}
     for suggestion, plan_id in zip(suggestions, assign_public_ids(suggestions), strict=True):
-        if suggestion.source_biomarker not in withheld:
+        if not plan_withheld(suggestion, withheld):
             by_file.setdefault(suggestion.file_path, []).append((suggestion, plan_id))
     return by_file
 
@@ -587,7 +587,7 @@ def compose_opportunities(
     finalize; each of those steps is a judgment call (:func:`.preconditions.classify_step`).
     Omitting it leaves governance unknown on every step, never "not governed".
 
-    A plan whose ``source_biomarker`` the finding registry withholds is left
+    A plan whose kind or ``source_biomarker`` the finding registry withholds is left
     out, as a step and as evidence; the plan row itself stays stored.
     Ranking puts test files after production (:func:`.opportunity_rank.rank_sort_key`).
     """

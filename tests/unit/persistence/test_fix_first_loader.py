@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from repowise.core.analysis.health.fix_first import build_fix_first
 from repowise.core.analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
 from repowise.core.persistence.crud.analysis.fix_first import load_fix_first
@@ -199,6 +201,7 @@ async def test_loader_reads_the_stored_code_origin(async_session) -> None:
     assert (loaded.items, loaded.totals) == (built.items, built.totals)
 
 
+@pytest.mark.usefixtures("dry_violation_shown")
 async def test_loader_reads_verified_duplicates_as_a_fact(async_session) -> None:
     """A dispatch-heavy function stays a candidate when a verified duplicate
     sits in it: an Extract Helper plan stored at another file names it."""

@@ -391,7 +391,7 @@ Code-health scores and findings from stored analysis, across defect risk, mainta
 | `opportunity_id` | string | none | `perf...` or `refop...` |
 | `refactoring_view` | string | `"diversified"` | `diversified`, `canonical`, `file_spread` |
 | `refactoring_scope` | string | `fix_first` without targets, `all` with | Which opportunities, and their plans, to list |
-| `refactoring_type` | string | none | `break_cycle`, `extract_class`, `extract_helper`, `extract_method`, `move_method`, `split_file` |
+| `refactoring_type` | string | none | `break_cycle`, `extract_class`, `extract_method`, `move_method`, `split_file` |
 | `refactoring_confidence` | string | none | `high`, `medium`, `low` |
 | `refactoring_effort` | string | none | `S`, `M`, `L`, `XL` |
 | `performance_view` | string | `detail` | `detail` or `summary` |

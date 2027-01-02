@@ -600,15 +600,20 @@ def decided_plan() -> Any:
     )
 
 
-def _registry_shown_plan() -> Any:
-    return or_(
-        RefactoringSuggestion.source_biomarker.is_(None),
-        RefactoringSuggestion.source_biomarker.not_in(excluded_types()),
+def registry_shown_plan() -> Any:
+    """``finding_registry.plan_withheld`` as SQL, negated."""
+    excluded = excluded_types()
+    return and_(
+        RefactoringSuggestion.refactoring_type.not_in(excluded),
+        or_(
+            RefactoringSuggestion.source_biomarker.is_(None),
+            RefactoringSuggestion.source_biomarker.not_in(excluded),
+        ),
     )
 
 
 def shown_plan_predicate(*, include_unverified: bool = False, file_holds: bool = True) -> Any:
-    """Plans whose source biomarker the finding registry does not withhold, on
+    """Plans whose kind and source biomarker the finding registry does not withhold, on
     files of a language no gate holds refactoring back on.
 
     Plans are persisted whatever the registry says; every surface that lists
@@ -617,7 +622,7 @@ def shown_plan_predicate(*, include_unverified: bool = False, file_holds: bool =
     files; ``file_holds=False`` keeps the test-file plans without that opt-in.
     """
     return and_(
-        _registry_shown_plan(),
+        registry_shown_plan(),
         ungated(
             "refactoring",
             RefactoringSuggestion.file_path,
@@ -642,7 +647,7 @@ async def gated_plan_counts(
         RefactoringSuggestion,
         RefactoringSuggestion.repository_id == repository_id,
         RefactoringSuggestion.status == status,
-        _registry_shown_plan(),
+        registry_shown_plan(),
         kind_col=RefactoringSuggestion.refactoring_type,
         include_unverified=include_unverified,
     )
@@ -688,7 +693,7 @@ async def get_refactoring_suggestions(
 ) -> list[RefactoringSuggestion]:
     """Return refactoring suggestions, highest recovered impact first.
 
-    Plans from a registry-withheld biomarker or a gated language are left out
+    Plans of a registry-withheld kind or biomarker, or a gated language, are left out
     (:func:`shown_plan_predicate`). *limit* / *offset* page in SQL. Both default to ``None``, which returns the
     whole filtered set exactly as before, because the callers that still rank
     and page in memory have not been rewired yet (R4).

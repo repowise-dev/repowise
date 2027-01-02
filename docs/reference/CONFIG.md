@@ -941,8 +941,7 @@ with `gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN` (s
 
 ## The `refactoring:` block
 
-Tunes the Extract Class / Extract Method / Extract Helper / Move Method / Break
-Cycle / Split File plans behind `repowise health --refactoring-targets`,
+Tunes the Extract Class / Extract Method / Move Method / Break Cycle / Split File plans behind `repowise health --refactoring-targets`,
 `get_health(include=["refactoring"])` and the web Refactoring tab.
 
 <!-- BEGIN GENERATED settings:refactoring (python scripts/gen_config_docs.py) -->

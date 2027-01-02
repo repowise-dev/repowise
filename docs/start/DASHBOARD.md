@@ -192,8 +192,7 @@ dependents, score trend and **bug history** (see
 
 **Answers:** given that this file is in trouble, what exactly do I change?
 
-A board of structured plans (Extract Class, Extract Method, Extract Helper,
-Move Method, Break Cycle, Split File, Performance Fix), each card with its
+A board of structured plans (Extract Class, Extract Method, Move Method, Break Cycle, Split File, Performance Fix), each card with its
 evidence, impact, effort and blast radius. Filter by type with `?type=`.
 **copy-to-agent** gives a prompt for a coding agent, and **Generate code** is
 an opt-in LLM expansion into code plus a diff. Everything else is

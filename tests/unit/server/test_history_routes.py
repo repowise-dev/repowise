@@ -407,6 +407,20 @@ async def test_wins_name_what_got_better(client: AsyncClient, app) -> None:
 
 
 @pytest.mark.asyncio
+async def test_wins_leave_out_a_held_back_plan_kind(client: AsyncClient, app) -> None:
+    repo = await create_test_repo(client)
+    await _seed(app, repo["id"])
+    await _seed_wins(app, repo["id"])
+    async with get_session(app.state.session_factory) as session:
+        plan = (await session.execute(select(RefactoringSuggestion))).scalar_one()
+        plan.refactoring_type = "extract_helper"
+    wins = (
+        await client.get(f"/api/repos/{repo['id']}/wins", params={"since": "2026-10-01T00:00:00Z"})
+    ).json()
+    assert wins["refactorings_landed"] == {"count": 0, "top": []}
+
+
+@pytest.mark.asyncio
 async def test_wins_for_an_author_credit_only_their_work(client: AsyncClient, app) -> None:
     repo = await create_test_repo(client)
     await _seed(app, repo["id"])

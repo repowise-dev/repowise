@@ -44,7 +44,7 @@
 - 先修什么：按影响和代价排序。命令是 `repowise next`。[优先修复](docs/layers/CODE_HEALTH.md#fix-first)
 - 技术债在哪：59 个确定性检测器给每个文件打 1 到 10 分，分成缺陷风险、可维护性和性能。[代码健康](docs/layers/CODE_HEALTH.md)
 - 可以删什么：不可达的文件、未使用的导出和未使用的包，按置信度分档，并附上依据。[死代码](docs/layers/DEAD_CODE.md)
-- 怎么拆才安全：给出具体的重构计划，共七类（Extract Method、Extract Class、Extract Helper、Move Method、Split File、Break Cycle 和 Performance Fix），标明要移动的符号，可以直接交给编程智能体。[重构](docs/layers/REFACTORING.md)
+- 怎么拆才安全：给出具体的重构计划，共六类（Extract Method、Extract Class、Move Method、Split File、Break Cycle 和 Performance Fix），标明要移动的符号，可以直接交给编程智能体。[重构](docs/layers/REFACTORING.md)
 
 ## 快速开始
 

@@ -72,6 +72,9 @@ TypeScript splits usually need a re-export shim, flagged as `shim_required`.
 - A plan led by Move Method or Extract Class stays in the full list but is kept
   out of Fix first and the default scope until that kind passes a per-language
   review.
+- Extract Helper plans are on no list, count or Fix first item until the detector
+  is rebuilt (`extract_helper` in `finding_registry.py`). They are still stored, and
+  one asked for by id says to confirm it first. Duplication still counts in the scores.
 - A suggested helper or file name is `null` when nothing in the code anchors one,
   and a Split File or Extract Class plan with an unnamed group is held as
   `needs_design`. Code only moves within a language family.

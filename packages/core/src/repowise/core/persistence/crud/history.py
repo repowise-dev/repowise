@@ -424,9 +424,10 @@ async def get_applied_refactorings(
     since: datetime | None,
     until: datetime | None = None,
 ) -> list[tuple[RefactoringSuggestion, RefactoringPayoff]]:
-    """Plans resolved as ``applied`` in the window, newest first."""
+    """Plans resolved as ``applied`` in the window, newest first, of a kind the registry shows."""
     # Deferred: the refactoring package imports crud.git, which imports this module.
     from ...analysis.health.refactoring.payoff import APPLIED
+    from .analysis.refactoring import registry_shown_plan
 
     stmt = (
         select(RefactoringSuggestion, RefactoringPayoff)
@@ -434,6 +435,7 @@ async def get_applied_refactorings(
         .where(
             RefactoringPayoff.repository_id == repository_id,
             RefactoringPayoff.outcome == APPLIED,
+            registry_shown_plan(),
         )
         .order_by(RefactoringPayoff.resolved_at.desc(), RefactoringSuggestion.file_path)
     )

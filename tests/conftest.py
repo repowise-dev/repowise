@@ -445,10 +445,11 @@ def fixtures_dir(repo_root: Path) -> Path:
 
 @pytest.fixture
 def dry_violation_shown(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Show ``dry_violation`` for tests of the clone mechanics the registry hides."""
+    """Show ``dry_violation`` and its plans for tests of the clone mechanics the registry hides."""
     from repowise.core.analysis import finding_registry
 
-    monkeypatch.delitem(finding_registry.REGISTRY, "dry_violation")
+    for name in ("dry_violation", "extract_helper"):
+        monkeypatch.delitem(finding_registry.REGISTRY, name)
 
 
 @pytest.fixture

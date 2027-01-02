@@ -64,7 +64,7 @@ _KEEP_BEHAVIOUR = {
 #: Types whose steps are one way to do it, not the edit to make.
 _ADVISORY = frozenset({"break_cycle"})
 #: Types whose plans have not been through an accuracy audit yet.
-_UNAUDITED = frozenset({"move_method", "extract_class"})
+_UNAUDITED = frozenset({"move_method", "extract_class", "extract_helper"})
 
 _STRATEGY_SUMMARY: dict[str, str] = {
     "batch_or_prefetch_io": "Batch the repeated per-item calls",

@@ -28,7 +28,12 @@ from repowise.cli.helpers import (
     run_async,
     silence_logs_for_machine_output_until_close,
 )
-from repowise.core.analysis.finding_registry import excluded_types, is_served, preview_lines
+from repowise.core.analysis.finding_registry import (
+    excluded_types,
+    is_served,
+    plan_withheld,
+    preview_lines,
+)
 from repowise.core.analysis.health.counts import (
     COUNTS,
     DEFAULT_COUNTS,
@@ -543,7 +548,8 @@ def _scope_findings(
 
 def _scoped_suggestions(report: Any, opts: _Options) -> list[Any]:
     suggestions = getattr(report, "refactoring_suggestions", None) or []
-    return [s for s in suggestions if opts.keeps(s.file_path)]
+    excluded = excluded_types()
+    return [s for s in suggestions if opts.keeps(s.file_path) and not plan_withheld(s, excluded)]
 
 
 def _render_json(

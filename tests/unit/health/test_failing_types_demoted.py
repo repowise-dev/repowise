@@ -1,7 +1,7 @@
 """Finding types taken off default surfaces, and how the rest is worded.
 
-- ``unused_internal``, ``duplicated_assertion_block`` and ``dry_violation`` are
-  hidden in the finding-type registry.
+- ``unused_internal``, ``duplicated_assertion_block``, ``dry_violation`` and
+  ``extract_helper`` are hidden in the finding-type registry.
 - "N+1" is said only on a database boundary.
 - ``serial_await_in_loop`` stays silent on a line ``io_in_loop`` reports.
 - The long-parameter-list marker skips test cases.
@@ -45,11 +45,11 @@ def _ctx(*, perf_hits=(), fns=()) -> FileContext:
 
 
 def test_failing_types_are_hidden():
-    for name in ("unused_internal", "duplicated_assertion_block", "dry_violation"):
+    for name in ("unused_internal", "duplicated_assertion_block", "dry_violation", "extract_helper"):
         assert status_of(name).status == "hidden"
         assert name in excluded_types(requested=[name], include_provisional=True)
     # The rest of each family stays on.
-    for name in ("unused_export", "unreachable_file", "io_in_loop", "complex_method"):
+    for name in ("unused_export", "unreachable_file", "io_in_loop", "complex_method", "extract_method"):
         assert name not in excluded_types()
 
 

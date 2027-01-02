@@ -80,7 +80,7 @@ async def get_refactoring_targets(
     repo_id: str,
     refactoring_type: str | None = Query(
         None,
-        description="Filter to one type: extract_class | extract_helper | move_method | break_cycle",
+        description="Filter to one type: extract_class | extract_method | move_method | break_cycle",
     ),
     min_confidence: str | None = Query(None, description="low | medium | high"),
     file_path: str | None = Query(None, description="Filter plans to one repo-relative file path"),

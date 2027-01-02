@@ -595,8 +595,7 @@ def _render_opportunities_md(opportunities: list[dict], plan_by_id: dict) -> Non
 def _render_unattached_console(plans: list[dict]) -> None:
     """Plans no opportunity claims.
 
-    A file whose only plans are demoted clones, advisory cycles or splits
-    with an unnamed group publishes no opportunity, so without this the CLI
+    A file whose only plans are advisory cycles or splits with an unnamed group publishes no opportunity, so without this the CLI
     would print a smaller number than the analyzer found and call it the
     total. They are listed as observations, under their own heading, rather
     than folded back in as work.
@@ -605,7 +604,7 @@ def _render_unattached_console(plans: list[dict]) -> None:
         return
     console.print(f"\n[bold]Unattached observations ({len(plans)})[/bold]")
     console.print(
-        "[dim]Duplication, import cycles and splits with unnamed groups, not "
+        "[dim]Import cycles and splits with unnamed groups, not "
         f"ranked work: no file's opportunity is built on them.{_design_note(plans)}[/dim]"
     )
     for p in plans:
@@ -634,7 +633,7 @@ def _render_unattached_md(plans: list[dict]) -> None:
         return
     click.echo("\n## Unattached observations\n")
     click.echo(
-        "Duplication, import cycles and splits with unnamed groups, not ranked "
+        "Import cycles and splits with unnamed groups, not ranked "
         f"work: no file's opportunity is built on them.{_design_note(plans)}\n"
     )
     for p in plans:
