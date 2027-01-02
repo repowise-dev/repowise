@@ -400,3 +400,80 @@ def test_a_clause_renamed_on_the_way_does_not_call_a_namesake(
     base["real.ts"] += "export function y() {}\n"
     edges = _build_calls(tmp_path, {**base, **files, "use.ts": use})
     assert ("use.ts::run", wrong) not in edges, edges
+
+
+_CURRIED = 'import { curry } from "lodash/fp";\nexport const map = curry((x: number) => x);\n'
+
+
+def test_a_constant_runs_by_its_name_through_a_reexported_namespace(tmp_path: Path) -> None:
+    """Nobody can look into what ``curry`` made, so the constant itself is what is called."""
+    calls = {
+        "named": ('import { util } from "./star";', "util.map(1)"),
+        "renamed": ('import { util as u } from "./clause";', "u.map(1)"),
+        "chained": ('import { util } from "./outer";', "util.map(1)"),
+        "deep": ('import * as outer from "./outer";', "outer.util.map(1)"),
+    }
+    files = {
+        "util.ts": _CURRIED,
+        "other.ts": _CURRIED,
+        "star.ts": 'export * as util from "./util";\n',
+        "clause.ts": 'import * as core from "./util";\nexport { core as util };\n',
+        "outer.ts": 'export * from "./star";\n',
+    }
+    for name, (binding, call) in calls.items():
+        files[f"{name}.ts"] = (
+            f"{binding}\nexport function run_{name}() {{ return {call}; }}\n"
+        )
+    assert _build_calls(tmp_path, files) == {
+        (f"{name}.ts::run_{name}", "util.ts::map") for name in calls
+    }
+
+
+@pytest.mark.parametrize(
+    ("barrel", "use"),
+    [
+        ('export * as util from "./util";', "export function run(util: any) { util.map(1); }"),
+        ('export * as util from "./util";', "export function run() { util.absent(1); }"),
+        (
+            'import * as a from "./util";\nimport * as b from "./other";\n'
+            "export const util: typeof a = b;",
+            "export function run() { util.map(1); }",
+        ),
+        (
+            'import * as a from "./util";\nimport * as b from "./other";\n'
+            "exports.util = a;\nexports.util = b;",
+            "export function run() { util.map(1); }",
+        ),
+        ('export * from "./hides";', "export function run() { util.map(1); }"),
+        ('export * from "./retyped";', "export function run() { util.map(1); }"),
+        ('export { util } from "./barrel";', "export function run() { util.map(1); }"),
+    ],
+    ids=["parameter", "not-exported", "typed-as-another-module", "assigned-twice", "hidden", "hidden-and-typed", "cycle"],
+)
+def test_a_constant_is_not_guessed_through_a_namespace(
+    tmp_path: Path, barrel: str, use: str
+) -> None:
+    files = {
+        "util.ts": _CURRIED,
+        "other.ts": _CURRIED,
+        "star.ts": 'export * as util from "./util";\n',
+        "hides.ts": 'import { make } from "x";\nexport * from "./star";\nexport const util = make();\n',
+        "retyped.ts": (
+            'import * as a from "./util";\nimport * as b from "./other";\n'
+            'export * from "./star";\nexport const util: typeof a = b;\n'
+        ),
+        "barrel.ts": barrel,
+        "caller.ts": f'import {{ util }} from "./barrel";\n{use}\n',
+    }
+    assert not _build_calls(tmp_path, files)
+
+
+def test_a_declaration_hides_the_star_behind_it(tmp_path: Path) -> None:
+    """What the nearer module calls ``obj`` is unknown, which does not bring back the other."""
+    files = {
+        "far.ts": "export const obj = { go() {} };\n",
+        "near.ts": 'import { make } from "x";\nexport * from "./far";\nexport const obj = make();\n',
+        "index.ts": 'export * from "./near";\n',
+        "caller.ts": 'import { obj } from "./index";\nexport function run() { obj.go(); }\n',
+    }
+    assert not _build_calls(tmp_path, files)
