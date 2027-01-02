@@ -504,7 +504,8 @@ The code decides. Read the named modules when a list here disagrees.
   `'./kinds/' + name + '.js'`, `path.join(__dirname, 'handlers', name)`) uses
   each file that path can mean, whole. Each computed part is read as one name.
   The path must be relative and start with written text, so one that is a
-  variable, or starts with an alias (`@/views/`), uses nothing.
+  variable, or starts with an alias (`@/views/`), uses nothing. Nor does a
+  `require` the script declares itself (`const require = (key) => registry[key]`).
   A classpath resource a Java or Kotlin file reads by a literal name
   (`getResourceAsStream`, `ClassPathResource`, a Wicket `ResourceReference`,
   `classpath:`) gets a

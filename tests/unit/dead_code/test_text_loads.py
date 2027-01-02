@@ -285,6 +285,13 @@ def test_a_faces_tag_is_read_in_linear_time() -> None:
         ("// require(`./handlers/${name}`)", set()),
         ("log(`./handlers/${name}`)", set()),
         ("require.main === module; x('./handlers/' + name)", set()),
+        # The file's own ``require`` loads nothing, in the scope that declares it.
+        ("/* é */ const require = (key) => key; require('./handlers/' + name)", set()),
+        ("function require(key) {}\nrequire(`./handlers/${name}`)", set()),
+        ("const require = (key) => key; import('./handlers/' + name)", {"alpha"}),
+        ("const require = createRequire(__filename); require('./handlers/' + name)", {"alpha"}),
+        ("function f() { const require = g; }\nrequire('./handlers/' + name)", {"alpha"}),
+        ("function f(require = g) {}\nrequire('./handlers/' + name)", {"alpha"}),
     ],
 )
 def test_a_file_a_computed_require_can_mean_is_used(

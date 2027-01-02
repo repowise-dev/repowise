@@ -1,7 +1,8 @@
 """JavaScript files a script loads by a path it computes: ``require(`./handlers/${name}`)``.
 
 The import graph has no edge for such a load, and the name may come from outside the
-repository (the command line, a request), so each file the path can mean is used.
+repository (the command line, a request), so each file the path can mean is used. A
+``require`` the script declares itself loads nothing, as for a path written out.
 """
 
 from __future__ import annotations
@@ -9,10 +10,16 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Collection, Iterator, Mapping
+from typing import TYPE_CHECKING
 
+from ...ingestion.extractors.imports.own_require import is_own_require
 from ...ingestion.framework_routes_js import call_arg_spans
 from ...ingestion.source_mask import mask_source
+from .load_time_calls import _parse
 from .mentions import _is_js_ts
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
 
 _LOAD = r"(?<![\w$.])(?:require(?:\.resolve)?|import)\s*(?=\()"
 _LOAD_RE = re.compile(_LOAD)
@@ -57,13 +64,25 @@ def _computed_paths(source: str, path: str) -> Iterator[str]:
     if _NOT_LITERAL_RE.search(source) is None:
         return
     suffix = posixpath.splitext(path)[1]
-    source = mask_source(source, suffix)
+    text, source = source, mask_source(source, suffix)
     code = mask_source(source, suffix, strings=True)
+    root: Node | None = None
     for load in _LOAD_RE.finditer(code):
         arguments = _arguments(source, load.end())
         written = _path_text(arguments[0]) if arguments else ""
         if _COMPUTED in written and written.startswith(("./", "../")):
-            yield written
+            # Parsed only now: few scripts get here.
+            if root is None:
+                root = _parse(path, {path: text.encode()}, None)
+            if root is None or not _is_own(root, text, load):
+                yield written
+
+
+def _is_own(root: Node, text: str, load: re.Match[str]) -> bool:
+    """Whether *load* in *text*, parsed as *root*, calls a ``require`` of the file's own."""
+    at = len(text[: load.start()].encode())
+    name = root.descendant_for_byte_range(at, at)
+    return load[0].startswith("require") and name is not None and is_own_require(name)
 
 
 def _arguments(source: str, paren: int) -> list[str]:

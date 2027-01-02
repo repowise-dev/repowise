@@ -344,6 +344,22 @@ def test_a_require_of_the_file_itself_loads_nothing(parser: ASTParser, declared:
 
 
 @pytest.mark.parametrize(
+    "inner",
+    [
+        "function f() { const require = custom; require('./own'); }",
+        "function f(require = custom) { require('./own'); }",
+        "const f = function require(key) { require('./own'); };",
+        "{ function require(key) {} require('./own'); }",
+    ],
+)
+def test_a_require_of_an_inner_scope_is_not_the_rest_of_the_files(
+    parser: ASTParser, inner: str
+) -> None:
+    source = f"{inner}\nrequire('./svc')(app);\n"
+    assert [i.module_path for i in _parse(parser, source).imports] == ["./svc"]
+
+
+@pytest.mark.parametrize(
     "source",
     [
         "loader.require('./svc')(app);\n",
