@@ -9,6 +9,7 @@ from tree_sitter import Node
 from ..extractors import node_text
 from ..lang_helpers.type_heads import (
     TYPE_MENTION_EXTRACTORS,
+    go_type_qualifier,
     ruby_constant_origin,
     rust_type_qualifier,
 )
@@ -199,6 +200,10 @@ class _ReferenceScope:
         )
 
 
+#: The path or package written before a type's name, where the resolver needs it.
+_TYPE_QUALIFIERS = {"go": go_type_qualifier, "rust": rust_type_qualifier}
+
+
 def _extract_type_refs(
     matches: list[dict],
     src: str,
@@ -243,7 +248,8 @@ def _extract_type_refs(
                 if lang == "ruby"
                 else _classify_param_origin(type_node)
             )
-            qualifier = rust_type_qualifier(type_node, src) if lang == "rust" else None
+            qualifier_of = _TYPE_QUALIFIERS.get(lang)
+            qualifier = qualifier_of(type_node, src) if qualifier_of is not None else None
             # A Ruby origin decides whether the edge widens call scope, so
             # ``Foo.setup; include Foo`` on one line keeps both references.
             key = (head, line, origin) if lang == "ruby" else (head, line, qualifier)

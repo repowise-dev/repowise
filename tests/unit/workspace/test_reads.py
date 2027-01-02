@@ -108,6 +108,28 @@ def test_contract_list_pages_contracts_and_can_omit_links():
     assert page["by_type"] == {"http": 2}
 
 
+def test_co_changes_lead_with_shared_sessions_and_end_with_tests_and_docs():
+    def pair(source_file: str, frequency: int, strength: float) -> dict:
+        ends = {"source_repo": "a", "target_repo": "b", "target_file": "y.py"}
+        return {**ends, "source_file": source_file, "frequency": frequency, "strength": strength}
+
+    pairs = [
+        pair("docs/api.md", 9, 0.9),
+        pair("two.py", 2, 0.8),
+        pair("tests/test_x.py", 7, 0.9),
+        pair("six.py", 6, 0.4),
+        pair("two_strong.py", 2, 0.9),
+    ]
+    view = list_co_changes(pairs)
+    assert [p["source_file"] for p in view["co_changes"]] == [
+        "six.py",
+        "two_strong.py",
+        "two.py",
+        "docs/api.md",
+        "tests/test_x.py",
+    ]
+
+
 def test_co_changes_report_which_cap_trimmed_the_overlay():
     pairs = [
         {"source_repo": "a", "source_file": "x", "target_repo": "b", "target_file": "y", "strength": 0.3},

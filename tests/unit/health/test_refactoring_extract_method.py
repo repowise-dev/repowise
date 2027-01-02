@@ -17,6 +17,7 @@ from repowise.core.analysis.health.refactoring import detect_refactorings
 from repowise.core.analysis.health.refactoring.extract_method import (
     ExtractMethodDetector,
     _worth_extracting,
+    _writable_spans,
     jsx_plumbing_dominates,
     recovered_share,
 )
@@ -2085,6 +2086,94 @@ class Selector {
   }
 }
 """
+
+
+@pytest.mark.parametrize(
+    ("param", "before", "after", "slot"),
+    [
+        (", URI... uri", "", "", "URI[] uri"),
+        (", final @Ann java.net.URI... /* in */ uri", "", "", "java.net.URI[] uri"),
+        ("", "try { run(); } catch (UriException uri) {", "}", "UriException uri"),
+        # No one type names both.
+        ("", "try { run(); } catch (A | B uri) {", "}", "<type> uri"),
+        ("", "try { run(); } catch (C uri) { run(); } catch (A | B uri) {", "}", "<type> uri"),
+        # A static field: the helper reads it by name.
+        ("", "uri = load();", "", None),
+        ("", "URI uri = load();", "", "URI uri"),
+    ],
+)
+def test_java_helper_parameters_are_typed_and_leave_out_fields(
+    param: str, before: str, after: str, slot: str | None
+):
+    src = (
+        _URI_PARTS_JAVA.replace("URI uri, Writer log", "Writer log" + param)
+        .replace("    var out =", f"    {before}\n    var out =")
+        .replace("    return out;\n", f"    return out;\n    {after}\n")
+        .replace("  static Map", ("" if slot else "  static URI uri;\n") + "  static Map")
+        .replace('log.write("port', 'log.write(uri + "port')
+    )
+    symbol = _detect_in("java", "java", src).plan["new_symbol"]
+    header = symbol["signature_text"]
+    inside = header[header.index("(") + 1 : header.index(")")]
+
+    assert [p for p in inside.split(", ") if p.endswith(" uri")] == ([slot] if slot else [])
+    assert ("uri" in {p["name"] for p in symbol["params"]}) == (slot is not None)
+
+
+@pytest.mark.parametrize(
+    ("member", "test", "offered"),
+    [
+        ("static int uri;", "log instanceof Parts uri", False),
+        ("static int uri;", "log instanceof Pair(Parts uri, var b)", False),
+        # An inherited field is not in the file.
+        ("", "log instanceof Parts uri", False),
+        ("static int uri;", "log instanceof Parts other", True),
+    ],
+)
+def test_a_java_helper_does_not_take_a_name_a_pattern_declares(
+    member: str, test: str, offered: bool
+):
+    src = (
+        _URI_PARTS_JAVA.replace("URI uri, ", "")
+        .replace("    var out =", f"    if ({test}) {{ run(); }}\n    var out =")
+        .replace("  static Map", f"  {member}\n  static Map")
+        .replace('log.write("port', 'log.write(uri + "port')
+    )
+    fn = analyze_file("m.java", "java", src.encode(), flagged_only=False).functions[0]
+    spans = find_extractions(fn, get_language_map("java"))
+    refused: set[str] = set()
+    kept = _writable_spans(fn, spans, "java", refused)
+
+    assert ("pattern_variable" in refused) == (not offered)
+    assert kept or not offered
+    assert not any("uri" in x.params for x in kept)
+
+
+@pytest.mark.parametrize("caught", ["UriException", "A | B"])
+def test_a_java_field_takes_no_type_from_a_handler_that_ended(caught: str):
+    src = (
+        _URI_PARTS_JAVA.replace("URI uri, ", "")
+        .replace(
+            "    var out =",
+            f"    try {{ run(); }} catch ({caught} uri) {{ report(uri); }}\n    var out =",
+        )
+        .replace("  static Map", "  static URI uri;\n  static Map")
+        .replace('log.write("port', 'log.write(uri + "port')
+    )
+    symbol = _detect_in("java", "java", src).plan["new_symbol"]
+    assert "Exception uri" not in symbol["signature_text"]
+    assert all(p.get("type") is None for p in symbol["params"] if p["name"] == "uri")
+
+
+def test_a_java_case_pattern_inside_the_lifted_lines_is_no_parameter():
+    src = _URI_PARTS_JAVA.replace(
+        '      log.write("port',
+        """      switch (path) { case String s -> log.write(s); default -> log.write(""); }
+      log.write("port""",
+    )
+    params = _detect_in("java", "java", src).plan["new_symbol"]["params"]
+    assert "log" in {p["name"] for p in params}
+    assert "s" not in {p["name"] for p in params}
 
 
 def test_a_helper_lifted_from_a_generic_java_method_declares_its_type_parameters():

@@ -18,6 +18,7 @@ from typing import Any
 
 from repowise.core.workspace.contract_places import rows_by_function
 from repowise.core.workspace.contracts import normalize_contract_id
+from repowise.core.workspace.cross_repo import co_change_order
 from repowise.core.workspace.package_reach import package_link_reaches
 
 _log = logging.getLogger("repowise.mcp.enrichment")
@@ -79,8 +80,14 @@ def _package_dep_evidence(pd: dict) -> dict:
     }
 
 
-def _strongest_first(partner: dict) -> Any:
-    return -partner["strength"]
+def _sort_partners(index: dict[tuple[str, str], list[dict]]) -> None:
+    """Put each file's partners in the order of the pairs they come from."""
+    for (_, file), partners in index.items():
+        partners.sort(
+            key=lambda p, file=file: co_change_order(
+                (file, p["file"]), p["frequency"], p["strength"]
+            )
+        )
 
 
 def _matched_id(contract_id: Any) -> Any:
@@ -360,10 +367,8 @@ class CrossRepoEnricher:
             self._consumer_index[src_key].append(partner_for_src)
             self._consumer_index[tgt_key].append(partner_for_tgt)
 
-        for partners in self._co_change_index.values():
-            partners.sort(key=_strongest_first)
-        for partners in self._consumer_index.values():
-            partners.sort(key=_strongest_first)
+        _sort_partners(self._co_change_index)
+        _sort_partners(self._consumer_index)
         return malformed
 
     def _index_package_deps(self) -> int:

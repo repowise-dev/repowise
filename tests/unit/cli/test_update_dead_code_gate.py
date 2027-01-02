@@ -20,6 +20,14 @@ def _last_index(monkeypatch) -> dict[str, bytes]:
     return stored
 
 
+@pytest.fixture(autouse=True)
+def _judged(monkeypatch) -> set[bytes]:
+    """The names the stored findings are about."""
+    names: set[bytes] = set()
+    monkeypatch.setattr(command, "_names_judged_dead", lambda _run: names)
+    return names
+
+
 def _run(tmp_path, *paths: str, **overrides) -> SimpleNamespace:
     fields = {
         "repo_path": tmp_path,
@@ -37,6 +45,7 @@ def _run(tmp_path, *paths: str, **overrides) -> SimpleNamespace:
         "affected": SimpleNamespace(regenerate=[]),
         "stale_deterministic_ids": set(),
         "docs_base_lost": False,
+        "graph_builder": None,
         "index_only": False,
         "source_map": {"src/a.py": b""},
         "state": {"docs_mode": "deterministic"},
@@ -51,12 +60,13 @@ def test_prose_only_change_keeps_stored_findings(tmp_path) -> None:
 @pytest.mark.parametrize(
     ("before", "after", "stands"),
     [
-        (b"See src/a.py.", b"Read src/a.py first.", True),
+        (b"See src/a.py now.", b"Read src/a.py first.", True),
         (b"See src/a.py.", b"See src/b.py.", False),
         (b"Plain words", b"See a.py", False),
         (b"See a.py", None, False),
         (b"Plain words", None, True),
         (None, b"See a.py", False),
+        (b"See ./a.py", b"See ./a.py.", False),
     ],
 )
 def test_prose_that_names_other_files_reruns(tmp_path, _last_index, before, after, stands) -> None:
@@ -72,6 +82,43 @@ def test_prose_that_moved_reruns_when_it_names_a_file(tmp_path, _last_index) -> 
         _last_index["guide.md"] = text
         run = _run(tmp_path, file_diffs=moved, source_map={"docs/guide.md": text})
         assert command._dead_code_unchanged(run) is stands
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "stands"),
+    [
+        (b"Plain words", b"Call `old_total` first", False),
+        (b"Call `old_total` first", b"Plain words", False),
+        (b"Call `old_total` first", b"First call old_total", True),
+        (b"Plain words", b"Call `other_total` first", True),
+        (b"Plain words", b"Call `old_total_2` first", True),
+        (b"Call `old_total` first", None, False),
+    ],
+)
+def test_prose_that_names_a_judged_symbol_reruns(
+    tmp_path, _last_index, _judged, before, after, stands
+) -> None:
+    _judged.add(b"old_total")
+    _last_index["README.md"] = before
+    texts = {"src/a.py": b""} | ({} if after is None else {"README.md": after})
+    assert command._dead_code_unchanged(_run(tmp_path, "README.md", source_map=texts)) is stands
+
+
+def test_prose_that_moved_reruns_when_it_names_a_judged_symbol(
+    tmp_path, _last_index, _judged
+) -> None:
+    _judged.add(b"old_total")
+    _last_index["guide.md"] = text = b"Call `old_total` first"
+    moved = [SimpleNamespace(path="docs/guide.md", old_path="guide.md")]
+    run = _run(tmp_path, file_diffs=moved, source_map={"docs/guide.md": text})
+    assert not command._dead_code_unchanged(run)
+
+
+def test_prose_reruns_when_the_findings_cannot_be_read(tmp_path, _last_index, monkeypatch) -> None:
+    monkeypatch.setattr(command, "_names_judged_dead", lambda _run: None)
+    assert not command._dead_code_unchanged(
+        _run(tmp_path, "README.md", source_map={"README.md": b"Plain words"})
+    )
 
 
 def test_prose_reruns_when_the_last_index_cannot_be_read(tmp_path) -> None:
@@ -131,3 +178,19 @@ def test_index_only_model_wiki_renders_nothing(tmp_path) -> None:
     assert command._dead_code_unchanged(run)
     run.file_diffs = [SimpleNamespace(path="src/a.py", old_path=None)]
     assert not command._dead_code_unchanged(run)
+
+
+@pytest.mark.parametrize(("path", "stands"), [("docs/guide.adoc", False), ("README.md", True)])
+def test_an_include_loads_a_file_only_at_the_start_of_an_asciidoc_line(
+    tmp_path, _last_index, path, stands
+) -> None:
+    texts = [b"include::../src/a.py[]", b"Example include::../src/a.py[]"]
+    for before, after in (texts, texts[::-1]):
+        _last_index[path] = before
+        run = _run(tmp_path, path, source_map={"src/a.py": b"", path: after})
+        assert command._dead_code_unchanged(run) is stands
+
+
+def test_a_salesforce_metadata_record_is_no_document(tmp_path) -> None:
+    record = "force-app/main/default/customMetadata/Settings.Default.md"
+    assert not command._dead_code_unchanged(_run(tmp_path, record))

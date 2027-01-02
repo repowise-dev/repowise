@@ -123,7 +123,7 @@ describe("buildCoChangePairAiPrompt", () => {
 });
 
 describe("buildCoChangeRepoPairAiPrompt", () => {
-  it("ranks the evidence, caps the list and names recurring files", () => {
+  it("keeps the order of the evidence, caps the list and names recurring files", () => {
     const pairs = Array.from({ length: MAX_PROMPT_PAIRS + 3 }, (_, i) =>
       pair({ target_file: `src/f${i}.ts`, strength: 0.3 + i / 100 }),
     );
@@ -133,10 +133,12 @@ describe("buildCoChangeRepoPairAiPrompt", () => {
       pairs,
       caps: { truncatedBy: "per_repo_pair", perRepoPairCap: 18, totalCap: 200 },
     });
-    expect(p).toContain("File pairs: **18** (only the strongest 18 are kept for each repository pair");
+    expect(p).toContain("File pairs: **18** (only the 18 with the most shared sessions are kept for each repository pair, tests and docs last");
     expect(p).toContain("...and 3 more file pairs not listed.");
-    // Strongest first.
-    expect(p.indexOf("src/f17.ts")).toBeLessThan(p.indexOf("src/f16.ts"));
+    // In the order given, whatever the strength.
+    expect(p).toContain("src/f0.ts");
+    expect(p.indexOf("src/f0.ts")).toBeLessThan(p.indexOf("src/f1.ts"));
+    expect(p).toContain("Strongest pair: 47%");
     expect(p).toContain("`backend` `app/models/schemas/repos.py` appears in 18 pairs");
   });
 
@@ -178,10 +180,10 @@ describe("capRule", () => {
   it("names the cap the server says applied", () => {
     expect(capRule({ truncatedBy: null, perRepoPairCap: 50, totalCap: 200 })).toBeNull();
     expect(capRule({ truncatedBy: "per_repo_pair", perRepoPairCap: 50, totalCap: 200 })).toBe(
-      "only the strongest 50 are kept for each repository pair",
+      "only the 50 with the most shared sessions are kept for each repository pair, tests and docs last",
     );
     expect(capRule({ truncatedBy: "total", perRepoPairCap: 50, totalCap: 200 })).toBe(
-      "only the strongest 200 are kept across the workspace, and at most 50 for any one repository pair",
+      "only the 200 with the most shared sessions are kept across the workspace, tests and docs last, and at most 50 for any one repository pair",
     );
   });
 
@@ -192,6 +194,6 @@ describe("capRule", () => {
       pairs: [pair()],
       caps: { truncatedBy: "total", perRepoPairCap: 50, totalCap: 200 },
     });
-    expect(p).toContain("File pairs: **1** (only the strongest 200 are kept across the workspace");
+    expect(p).toContain("File pairs: **1** (only the 200 with the most shared sessions are kept across the workspace");
   });
 });
