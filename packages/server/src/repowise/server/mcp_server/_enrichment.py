@@ -16,8 +16,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from repowise.core.workspace.contract_ids import normalize_contract_id
 from repowise.core.workspace.contract_places import rows_by_function
-from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.cross_repo import co_change_order
 from repowise.core.workspace.package_reach import package_link_reaches
 
