@@ -13,6 +13,10 @@ Expanded in Phase 4 of the JVM parity plan. The handler now covers:
   on a stereotype class, which synthesize a constructor over the
   ``final`` (RAC) or all (AAC) declared fields.
 - **``@Bean`` factories** — Java and Kotlin signatures.
+- **Bean methods**: an edge from the constructor (from the class, for a field) to the ``@Bean``
+  method that :func:`repowise.core.ingestion.spring_beans.bindings` chooses for a qualified
+  injection point. Of two declarations of one name that start on one line, the edge may name the
+  wrong one, as a symbol holds lines and no column.
 - **Spring Data repositories** — any interface extending
   ``CrudRepository`` / ``JpaRepository`` / ``MongoRepository`` /
   friends becomes an entry point (the impl is generated at runtime).
@@ -29,12 +33,15 @@ Expanded in Phase 4 of the JVM parity plan. The handler now covers:
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable, Iterable
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ...symbol_spans import symbol_at
 from ...test_paths import is_test_path
+from .. import spring_beans
 from ..framework_routes import spring_routes
 from ..resolvers import ResolverContext
 from ..symbol_identity import module_symbol_id
@@ -49,6 +56,7 @@ from .base import (
     read_text,
     source_text,
 )
+from .scan_cache import scans_of
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -510,6 +518,53 @@ def _add_spring_edges(
     return count
 
 
+def _declared_by(end: spring_beans.Point | spring_beans.Declaration) -> tuple[str, str]:
+    # The kind and name of the symbol of a point or of a bean method. A constructor's parameter
+    # binds from the constructor, so a call of it reaches the bean method.
+    if isinstance(end, spring_beans.Declaration):
+        return "method", end.method
+    return "method" if end.constructor else "class", end.cls
+
+
+def _add_bean_method_edges(
+    graph: nx.DiGraph, parsed_files: dict[str, Any], ctx: ResolverContext
+) -> int:
+    # None where no edge is to be drawn, as in a patch that keeps those of its snapshot. The files
+    # are still read: the scan cache drops what a run does not use.
+    call_resolver = getattr(ctx, "_call_resolver", None)
+
+    @cache
+    def symbols(path: str) -> dict[tuple[str, str], list[Any]]:
+        by_name: dict[tuple[str, str], list[Any]] = defaultdict(list)
+        for symbol in parsed_files[path].symbols:
+            by_name[symbol.kind, symbol.name].append(symbol)
+        return by_name
+
+    def symbol_of(path: str, end: spring_beans.Point | spring_beans.Declaration) -> Any:
+        return symbol_at(symbols(path).get(_declared_by(end), ()), end.line)
+
+    def type_of(path: str, end: spring_beans.Point | spring_beans.Declaration) -> str | None:
+        symbol = symbol_of(path, end) if call_resolver else None
+        return symbol and call_resolver().java_type_named(path, symbol.id, end.type)
+
+    texts = {
+        path: source_text(path, parsed, ctx.source_map or {})
+        for path, parsed in parsed_files.items()
+        if parsed.file_info.language == "java"
+    }
+    tests = {path for path in texts if parsed_files[path].file_info.is_test}
+    scans = scans_of(ctx)
+
+    def cached(path: str, text: str) -> Any:
+        return scans.lookup("spring_beans", parsed_files[path], lambda: spring_beans.read(text))
+
+    count = 0
+    for path, point, bean_path, bean in spring_beans.bindings(texts, type_of, tests, cached):
+        source, target = symbol_of(path, point), symbol_of(bean_path, bean)
+        count += add_symbol_edge(graph, source.id, target.id, hint_source="spring_bean")
+    return count
+
+
 class _SpringHandler:
     def detect(self, dctx: DetectionContext) -> bool:
         return _has_spring_imports(dctx.parsed_files)
@@ -521,9 +576,9 @@ class _SpringHandler:
         ctx: ResolverContext,
         path_set: set[str],
     ) -> int:
-        return _add_spring_edges(graph, parsed_files, path_set, ctx) + _add_route_handler_edges(
-            graph, parsed_files, ctx
-        )
+        count = _add_spring_edges(graph, parsed_files, path_set, ctx)
+        count += _add_route_handler_edges(graph, parsed_files, ctx)
+        return count + _add_bean_method_edges(graph, parsed_files, ctx)
 
 
 class _JvmAutoconfigHandler:

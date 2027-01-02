@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
+from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.framework_edges import add_framework_edges
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.resolvers.context import ResolverContext
+from tests.unit._timing import assert_linear_growth
 
 
 def _file_info(rel: str, abs_path: str, language: str) -> FileInfo:
@@ -21,7 +25,7 @@ def _file_info(rel: str, abs_path: str, language: str) -> FileInfo:
         size_bytes=100,
         git_hash="",
         last_modified=datetime.now(),
-        is_test=False,
+        is_test="/src/test/" in "/" + rel,
         is_config=False,
         is_api_contract=False,
         is_entry_point=False,
@@ -236,7 +240,7 @@ def _build_graph(repo: Path):
     for pf in parsed.values():
         builder.add_file(pf)
     graph = builder.build()
-    add_framework_edges(graph, parsed, _ctx(repo, parsed), tech_stack=["spring"])
+    builder.add_framework_edges(["spring"])
     return graph
 
 
@@ -337,6 +341,232 @@ class TestSpringSymbolEdges:
         bound = _bound(_build_graph(tmp_path))
         assert ("UserResource.java::UserResource", "MailService.java::MailService") in bound
         assert ("UserResource.java::UserResource", "User.java::User") not in bound
+
+
+_HEAD = "import org.springframework.context.annotation.*;\n"
+_CONFIG = (
+    _HEAD + "@Configuration\nclass Config {\n"
+    '  @Bean @Qualifier("ledger")\n  Client ledgerClient() { return null; }\n'
+    "  @Bean Client offersClient() { return null; }\n%s}\n"
+)
+_BEANS = _CONFIG % ""
+_USE = _HEAD + '@Component\nclass Use {\n  Use(@Qualifier("ledger") Client client) {}\n}\n'
+_FIELD = _HEAD + '@Service\nclass Use {\n  @Autowired @Qualifier("ledger") Client client;\n}\n'
+_CTOR, _LEDGER = "Use.java::Use::Use", "Config.java::Config::ledgerClient"
+_T = "src/test/java/"
+_APP = {
+    "com/app/Client.java": "package com.app;\npublic class Client {}\n",
+    "Config.java": _BEANS.replace(_HEAD, _HEAD + "import com.app.Client;\n"),
+    "Use.java": _USE.replace(_HEAD, _HEAD + "import com.app.Client;\n"),
+}
+_GENERIC = _HEAD + "import com.app.Box;\nimport com.app.Client;\nimport java.util.List;\n"
+
+
+def _generic(bean: str, point: str) -> dict[str, str]:
+    return {
+        "com/app/Client.java": _APP["com/app/Client.java"],
+        "com/app/Box.java": "package com.app;\npublic class Box<T> {}\n",
+        "Config.java": _BEANS.replace(_HEAD, _GENERIC).replace("Client ledger", f"{bean} ledger"),
+        "Use.java": _USE.replace(_HEAD, _GENERIC).replace("Client client", f"{point} client"),
+    }
+
+
+def _bean_edges(repo: Path, files: dict[str, str | None]) -> set[tuple[str, str]]:
+    for rel, text in {"Config.java": _BEANS, "Use.java": _USE, **files}.items():
+        if text is not None:
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(text)
+    graph = _build_graph(repo)
+    return {(s, t) for s, t, d in graph.edges(data=True) if d.get("hint_source") == "spring_bean"}
+
+
+class TestSpringBeanMethodEdges:
+    @pytest.mark.parametrize(
+        ("files", "edge"),
+        [
+            pytest.param({}, (_CTOR, _LEDGER), id="a constructor parameter, from the constructor"),
+            pytest.param(
+                {"Use.java": _FIELD}, ("Use.java::Use", _LEDGER), id="a field, from the class"
+            ),
+            pytest.param(
+                {
+                    "Config.java": _BEANS.replace("@Qualifier", "@Named"),
+                    "Use.java": _FIELD.replace("@Autowired @Qualifier", "@Inject @Named"),
+                },
+                ("Use.java::Use", _LEDGER),
+                id="jakarta's @Named",
+            ),
+            pytest.param(
+                {"Use.java": _USE.replace("ledger", "offersClient")},
+                (_CTOR, "Config.java::Config::offersClient"),
+                id="a bean named by its method",
+            ),
+            pytest.param(
+                {"Config.java": _BEANS.replace("@Bean @Q", '@Bean(name = {"a", "ledger"}) @Q')},
+                (_CTOR, _LEDGER),
+                id="a name that the bean method gives, also as its qualifier",
+            ),
+            pytest.param(
+                {
+                    "Config.java": _CONFIG
+                    % "  @Bean(Names.X) @Qualifier(ledger) Client ledger() { return null; }\n"
+                },
+                (_CTOR, _LEDGER),
+                id="a bean method whose name is no literal is not named by its method",
+            ),
+            pytest.param(
+                {
+                    "Config.java": None,
+                    _T + "Config.java": _BEANS,
+                    _T + "UseTest.java": _USE.replace("Use", "UseTest"),
+                },
+                (_T + "UseTest.java::UseTest::UseTest", _T + "Config.java::Config::ledgerClient"),
+                id="a bean of a test file is no bean of main code",
+            ),
+            pytest.param(
+                {"Use.java": None, _T + "UseTest.java": _USE.replace("Use", "UseTest")},
+                (_T + "UseTest.java::UseTest::UseTest", _LEDGER),
+                id="a bean of main code is a bean of test code",
+            ),
+            pytest.param(
+                {"Config.java": _CONFIG % '  @Bean("other") Client ledger() { return null; }\n'},
+                (_CTOR, _LEDGER),
+                id="a bean method that gives a name is not named by its method",
+            ),
+            pytest.param(
+                {
+                    "Use.java": _USE.replace(
+                        "@Component\nclass Use {", "@Component class Use { @Component class In {}"
+                    ).replace("{}\n}", "{} void f() {}\n}"),
+                    "Config.java": _BEANS.replace("\n  Client", " Client").replace(
+                        "}\n  @Bean Client", "} @Bean Client"
+                    ),
+                },
+                (_CTOR, _LEDGER),
+                id="other declarations on the line of the class, constructor and bean method",
+            ),
+            pytest.param(
+                {
+                    "Config.java": _BEANS.replace("@Configuration\n", ""),
+                    "App.java": _HEAD + "@Configuration\n@Import(Config.class)\nclass App {}\n",
+                },
+                (_CTOR, _LEDGER),
+                id="a bean method of a class with no stereotype",
+            ),
+            pytest.param(
+                {
+                    "Config.java": _HEAD
+                    + "class Config {\n  @Configuration static class In {\n"
+                    + '    @Bean @Qualifier("ledger") Client ledgerClient() { return null; }\n'
+                    + "  }\n}\n"
+                },
+                (_CTOR, "Config.java::In::ledgerClient"),
+                id="a bean method of a member class",
+            ),
+            pytest.param(_APP, (_CTOR, _LEDGER), id="a type of the repository, imported at both"),
+            pytest.param(
+                {
+                    "Config.java": _BEANS.replace(_HEAD, _HEAD + "import com.lib.Client;\n"),
+                    "Use.java": _USE.replace("Client client", "com.lib.Client client"),
+                },
+                (_CTOR, _LEDGER),
+                id="the type written in full at the point and imported by the bean",
+            ),
+            pytest.param(
+                {
+                    "Config.java": _CONFIG
+                    % '  @Bean @Qualifier("ledger") Jdbc jdbc() { return 1; }\n'
+                },
+                (_CTOR, _LEDGER),
+                id="a bean of another type carries the qualifier too",
+            ),
+            pytest.param(
+                _generic("Box<Box<Client>>", "Box< Box<com.app.Client> >"),
+                (_CTOR, _LEDGER),
+                id="type arguments compared as types",
+            ),
+            pytest.param(
+                _generic("List<? extends Client>", "List<? extends com.app.Client>"),
+                (_CTOR, _LEDGER),
+                id="a wildcard type argument",
+            ),
+        ],
+    )
+    def test_the_one_carrier_of_the_qualifier_is_bound(
+        self, tmp_path: Path, files: dict[str, str | None], edge: tuple[str, str]
+    ) -> None:
+        assert _bean_edges(tmp_path, files) == {edge}
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            pytest.param(
+                {"Config.java": _CONFIG % '  @Bean("ledger") Client other() { return null; }\n'},
+                id="a bean name and a qualifier",
+            ),
+            pytest.param(
+                {"Use.java": _USE.replace(_HEAD, _HEAD + "import com.app.Client;\n")},
+                id="another type of the same simple name, imported",
+            ),
+            pytest.param(
+                {"Use.java": _FIELD.replace("@Autowired ", "")}, id="a field with no @Autowired"
+            ),
+            pytest.param(
+                {"Use.java": _FIELD.replace("Client client", "static Client client")},
+                id="a static field",
+            ),
+            pytest.param(
+                {
+                    "Config.java": _CONFIG
+                    % '  @Bean @Qualifier("ledger") int size() { return 1; }\n'
+                },
+                id="a bean of an unknown type carries the qualifier too",
+            ),
+            pytest.param(_generic("Box<Integer>", "Box<String>"), id="another type argument"),
+        ],
+    )
+    def test_a_bean_the_code_does_not_settle_is_not_bound(
+        self, tmp_path: Path, files: dict[str, str | None]
+    ) -> None:
+        assert _bean_edges(tmp_path, files) == set()
+
+
+def _bean_repo(repo: Path, count: int):
+    # *count* points with a label of their own and *count* with one label of *count* beans.
+    from repowise.core.ingestion import GraphBuilder
+
+    head = _HEAD + "import com.lib.Client;\n"
+    beans = "".join(
+        f'  @Bean @Qualifier("q{i}") Client a{i}() {{ return null; }}\n'
+        f'  @Bean @Qualifier("all") Client b{i}() {{ return null; }}\n'
+        for i in range(count)
+    )
+    points = "".join(
+        f'  @Autowired @Qualifier("q{i}") Client a{i};\n'
+        f'  @Autowired @Qualifier("all") Client b{i};\n'
+        for i in range(count)
+    )
+    repo.mkdir()
+    (repo / "Config.java").write_text(f"{head}@Configuration\nclass Config {{\n{beans}}}\n")
+    (repo / "Use.java").write_text(f"{head}@Service\nclass Use {{\n{points}}}\n")
+    parsed = _build_parsed(repo)
+    builder = GraphBuilder(repo_path=repo)
+    for pf in parsed.values():
+        builder.add_file(pf)
+    # The build resolves the imports, which the types of the points are read through.
+    return builder.build(), parsed, _ctx(repo, parsed)
+
+
+def _draw_bean_edges(built) -> int:
+    graph, parsed, ctx = built
+    ctx._call_resolver = cache(lambda: CallResolver(parsed, {}, repo_path=str(ctx.repo_path)))
+    return add_framework_edges(graph, parsed, ctx, tech_stack=["spring"])
+
+
+def test_bean_edges_are_drawn_in_linear_time(tmp_path: Path) -> None:
+    small, large = _bean_repo(tmp_path / "small", 250), _bean_repo(tmp_path / "large", 1000)
+    assert _draw_bean_edges(small) == 250
+    assert_linear_growth(_draw_bean_edges, small, large)
 
 
 class TestSpringRouteHandlers:
