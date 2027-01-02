@@ -1,0 +1,127 @@
+"""The JavaScript and TypeScript modules an importer uses whole, so it may read any export.
+
+``require('./acts')[name]()``, ``run(require('./acts'))`` and ``import * as acts``
+followed by ``acts[name]`` use an export they never write. ``acts.used``,
+``require('./acts').init()`` and ``require('./acts')(app)`` show what they use.
+:mod:`.module_reads` applies it.
+
+Names are not told apart by scope: a local that shares a module's name and is handed
+on holds that module too, which only keeps a finding for review.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from typing import TYPE_CHECKING, Any
+
+from .load_time_calls import _parse
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+#: Around an expression, these leave its value as it is.
+_WRAPPERS = frozenset(
+    {"parenthesized_expression", "non_null_expression", "as_expression", "satisfies_expression"}
+)
+
+#: The parents that write the name they take, run the module itself, drop it, or
+#: give the name rather than read it.
+_SHOWN_BY = frozenset(
+    {
+        "member_expression",
+        "nested_identifier",
+        "nested_type_identifier",
+        "expression_statement",
+        "namespace_import",
+        "import_require_clause",
+        "formal_parameters",
+    }
+)
+
+#: The same, for the child in this field only.
+_SHOWN_IN = {
+    "call_expression": "function",
+    "new_expression": "constructor",
+    "assignment_expression": "left",
+    "required_parameter": "pattern",
+    "optional_parameter": "pattern",
+    "arrow_function": "parameter",
+}
+
+
+def js_handed_on(importer: Any, source: bytes | None) -> set[str]:
+    """The files *importer* uses other than by a written name, all it binds as a
+    module when it cannot be read."""
+    loads: dict[str, str] = {}
+    modules: dict[str, set[str]] = defaultdict(set)
+    for imported in importer.imports:
+        if imported.resolved_file:
+            loads[imported.module_path] = imported.resolved_file
+        for binding in imported.bindings:
+            if binding.source_file and binding.is_module_alias:
+                modules[binding.local_name].add(binding.source_file)
+    if not modules and b"require" not in (source or b""):
+        return set()
+    path = importer.file_info.path
+    root = _parse(path, {path: source}, None) if source is not None else None
+    if root is None:
+        return set().union(*modules.values())
+
+    found: set[str] = set()
+    names = b"|".join(re.escape(name.encode()) for name in ("require", *modules))
+    for match in re.finditer(rb"(?<![\w$])(?:%s)(?![\w$])" % names, root.text or b""):
+        start, end = (root.start_byte + at for at in match.span())
+        node = root.descendant_for_byte_range(start, end)
+        if node is None or node.type not in ("identifier", "shorthand_property_identifier"):
+            continue
+        name = match[0].decode()
+        loaded = loads.get(_required(node)) if name == "require" else None
+        if loaded and _is_handed_on(node.parent, modules):
+            found.add(loaded)
+        elif name in modules and _is_handed_on(node, modules):
+            found |= modules[name]
+    return found
+
+
+def _required(name: Node) -> str:
+    """The path the ``require`` call of *name* writes, ``""`` for anything else."""
+    call = name.parent
+    if call is None or call.type != "call_expression" or call.child_by_field_name("function") != name:
+        return ""
+    args = call.child_by_field_name("arguments")
+    first = args.named_children[0] if args is not None and args.named_children else None
+    return first.text[1:-1].decode() if first is not None and first.type == "string" else ""
+
+
+def _is_handed_on(module: Node, modules: dict[str, set[str]]) -> bool:
+    """Whether the expression *module* is used other than by a written name of it."""
+    node, user = module, module.parent
+    while user is not None and user.type in _WRAPPERS:
+        node, user = user, user.parent
+    if user is None or user.type in _SHOWN_BY:
+        return False
+    if user.type in _SHOWN_IN:
+        return user.child_by_field_name(_SHOWN_IN[user.type]) != node
+    if user.type == "subscript_expression":
+        index = user.child_by_field_name("index")
+        return index is None or index.type != "string"
+    if user.type == "variable_declarator":
+        given = user.child_by_field_name("name")
+        return given != node and not _takes_written_names(given, modules)
+    return True
+
+
+def _takes_written_names(given: Node | None, modules: dict[str, set[str]]) -> bool:
+    """Whether a declaration of *given* takes written names, or a name followed here."""
+    if given is None or given.type != "object_pattern":
+        return given is not None and given.type == "identifier" and given.text.decode() in modules
+    return not any(
+        part.type == "rest_pattern"
+        or ((key := part.child_by_field_name("key")) is not None
+        and key.type == "computed_property_name")
+        for part in given.named_children
+    )
+
+
+__all__ = ["js_handed_on"]
