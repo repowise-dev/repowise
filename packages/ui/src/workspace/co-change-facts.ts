@@ -146,15 +146,18 @@ export interface CoChangeCaps {
   totalCap: number | null;
 }
 
-/** The rule that trimmed the list, as a clause; null when nothing was dropped. */
+/**
+ * The rule that trimmed the list, as a clause; null when nothing was dropped. The server keeps
+ * pairs by shared sessions, then strength, those with a test or a doc after the rest.
+ */
 export function capRule(c: CoChangeCaps): string | null {
   if (c.truncatedBy === "per_repo_pair" && c.perRepoPairCap) {
-    return `only the strongest ${c.perRepoPairCap} are kept for each repository pair`;
+    return `only the ${c.perRepoPairCap} with the most shared sessions are kept for each repository pair, tests and docs last`;
   }
   if (c.truncatedBy === "total" && c.totalCap) {
-    return `only the strongest ${c.totalCap} are kept across the workspace${
+    return `only the ${c.totalCap} with the most shared sessions are kept across the workspace, tests and docs last${
       c.perRepoPairCap ? `, and at most ${c.perRepoPairCap} for any one repository pair` : ""
     }`;
   }
-  return c.truncatedBy ? "only the strongest are kept" : null;
+  return c.truncatedBy ? "only those with the most shared sessions are kept, tests and docs last" : null;
 }

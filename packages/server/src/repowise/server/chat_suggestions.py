@@ -408,7 +408,7 @@ _FOLLOW_UPS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("What architectural decisions have been made?", "What architectural decisions have been made?", "get_why"),
     ),
     "get_dead_code": (
-        ("Is the highest-confidence result safe to remove?", "Is the highest-confidence result safe to remove?", "get_risk"),
+        ("Is the highest-confidence result safe to delete?", "Is the highest-confidence result safe to delete?", "get_risk"),
         ("What should I check before deleting it?", "What should I check before deleting it?", "get_context"),
     ),
 }
@@ -419,7 +419,7 @@ _FIX_FIRST = {
     "files": ("Which of these files should we fix first?", "get_health"),
     "findings": ("Which of these findings should we fix first?", "get_health"),
     "coverage": ("Where should we add tests first?", "get_health"),
-    "dead_code": ("Which of these dead-code findings are safe to remove?", "get_dead_code"),
+    "dead_code": ("Which of these dead-code findings are safe to delete?", "get_dead_code"),
 }
 
 

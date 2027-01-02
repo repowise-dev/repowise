@@ -23,7 +23,7 @@ def _parse_all(tmp_path: Path, files: dict[str, tuple[str, str]]) -> dict[str, P
     for rel, (lang, content) in files.items():
         abs_ = tmp_path / rel
         abs_.parent.mkdir(parents=True, exist_ok=True)
-        abs_.write_text(content)
+        abs_.write_text(content, encoding="utf-8", newline="\n")
         info = FileInfo(
             path=rel,
             abs_path=str(abs_),

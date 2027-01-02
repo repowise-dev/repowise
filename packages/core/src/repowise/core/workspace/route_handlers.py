@@ -72,7 +72,7 @@ _MADE_FROM_REQUIRE_RE = re.compile(
 _GO_REQUEST = r"(?:(?<![^*\w]context\.)\b\w*Context|\b(?:\w*Ctx|ResponseWriter|Request))\b"
 _GO_REQUEST_RE = re.compile(_GO_REQUEST)
 #: ``import gocontext "context"``, beside a router's own ``context`` package.
-_GO_CONTEXT_ALIAS_RE = re.compile(r'^\s*(?:import\s+)?([A-Za-z]\w*)\s+"context"', re.M)
+_GO_CONTEXT_ALIAS_RE = re.compile(r'^[^\S\n]*(?:import\s+)?([A-Za-z]\w*)\s+"context"', re.M)
 _GO_ANSWER_RE = re.compile(r"$|.*[Ee]rror\b")
 #: What a Go function making a handler returns.
 _GO_HANDLER_RE = re.compile(

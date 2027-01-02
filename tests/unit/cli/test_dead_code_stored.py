@@ -207,13 +207,13 @@ def _md(root: Path, *args: str) -> str:
 
 def test_safe_only_says_why_it_is_empty(indexed_repo, monkeypatch):
     monkeypatch.setattr(dead_code_cmd, "_analyze_live", None)
-    assert "none deletion-ready" not in _md(indexed_repo, "--safe-only")
+    assert "none safe to delete" not in _md(indexed_repo, "--safe-only")
 
     unproven = {**_STORED_ONLY, "confidence": 0.6, "safe_to_delete": False}
     run_async(_store(indexed_repo, [unproven]))
     out = _md(indexed_repo, "--safe-only")
-    assert "1 finding(s), none deletion-ready" in out
-    assert "none deletion-ready" not in _md(indexed_repo)
+    assert "1 finding(s), none safe to delete" in out
+    assert "none safe to delete" not in _md(indexed_repo)
 
 
 def test_untracked_text_scratch_file_is_not_noted_as_unindexed_changes(indexed_repo, monkeypatch):
@@ -234,7 +234,7 @@ def test_safe_only_rereads_a_stored_safe_flag_through_the_gate(indexed_repo, mon
 
     out = _md(indexed_repo, "--safe-only")
     assert "gone/settings.py" not in out
-    assert "1 finding(s), none deletion-ready" in out
+    assert "1 finding(s), none safe to delete" in out
 
 
 def test_footer_names_the_tier_counts_as_findings(indexed_repo, monkeypatch):
@@ -243,7 +243,7 @@ def test_footer_names_the_tier_counts_as_findings(indexed_repo, monkeypatch):
     result = CliRunner().invoke(dead_code_command, [str(indexed_repo), "--no-workspace"])
 
     assert result.exit_code == 0, result.output
-    assert "Cleanup-candidate lines:" in result.output
+    assert "Lines safe to delete:" in result.output
     assert "findings by confidence: high 1" in result.output
     assert "confidence)" not in result.output
 
@@ -273,7 +273,7 @@ def test_a_workspace_consumer_lowers_the_stored_finding(indexed_repo, monkeypatc
     # 0.9 * 0.3 = 0.27, off the default list the other surfaces show too, and
     # listed by the command the count names although it is under 0.4 now.
     assert _json(indexed_repo) == []
-    assert "1 more needs a look: repowise dead-code --min-confidence 0.4" in _md(indexed_repo)
+    assert "1 less certain, for review: repowise dead-code --min-confidence 0.4" in _md(indexed_repo)
     [cut] = _json(indexed_repo, "--min-confidence", "0.4")
     assert cut["confidence"] == pytest.approx(0.27)
     # The live path takes the same cut.
@@ -338,12 +338,12 @@ def test_code_no_pass_judges_reads_not_judged_not_zero(indexed_repo, monkeypatch
     md = _md(indexed_repo)
     assert "**Total findings:** not judged" in md
     assert "> Not judged for COBOL (3 files" in md
-    assert "Cleanup-candidate lines" not in md
+    assert "Lines safe to delete" not in md
     table = CliRunner().invoke(dead_code_command, [str(indexed_repo), "--no-workspace"])
     assert table.exit_code == 0, table.output
     assert "Dead Code (not judged)" in table.output
     assert "0 findings" not in table.output
-    assert "Cleanup-candidate lines" not in table.output
+    assert "Lines safe to delete" not in table.output
     # One pass switched off: the line still names what no pass judges.
     one = _md(indexed_repo, "--kind", "unused_export")
     assert "> Not judged for COBOL (3 files" in one

@@ -29,7 +29,7 @@ _CONTAINER_GET_RE = re.compile(
 # new $varname(...)  — pure variable instantiation, no static target
 _NEW_DOLLAR_RE = re.compile(r"new\s+\$\w+\s*\(")
 
-_CLASS_DECL_RE = re.compile(r"^\s*(?:abstract\s+|final\s+)?(?:class|interface|trait|enum)\s+([A-Z]\w*)", re.MULTILINE)
+_CLASS_DECL_RE = re.compile(r"^[^\S\n]*(?:abstract\s+|final\s+)?(?:class|interface|trait|enum)\s+([A-Z]\w*)", re.MULTILINE)
 
 # A path the code builds from its own directory: `__DIR__.'/views'`,
 # `dirname(__DIR__, 2)."/config/$name.php"`. Group `up` is dirname's level

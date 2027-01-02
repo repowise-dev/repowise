@@ -169,6 +169,7 @@ from .wiki_refresh import give_up_wiki_refresh, plan_wiki_refresh, record_wiki_r
 from .workspace import _print_member_error, _workspace_update
 
 if TYPE_CHECKING:
+    from repowise.core.analysis.dead_code.mentions import Words
     from repowise.core.persistence.vector_store import EmbedOutcome
     from repowise.core.workspace.repo_contracts import WalkedTree
     from repowise.core.workspace.repo_index import StoredSymbols
@@ -2461,30 +2462,96 @@ def _left_out_health(
     )
 
 
-def _prose_paths_moved(run: UpdateRun) -> bool:
-    """Whether the changed prose names other files by path than it did at the last index."""
-    from repowise.core.analysis.change_health.sources import read_blobs
+def _prose_names_moved(run: UpdateRun) -> bool:
+    """Whether the changed prose names a file, or a symbol with a finding, it did not before."""
     from repowise.core.analysis.dead_code.mentions import split_words
+    from repowise.core.ingestion.languages.text_loads import ASCIIDOC_SUFFIXES, asciidoc_loads
 
     if not run.file_diffs:
         return False
-    was = {fd.path: fd.old_path or fd.path for fd in run.file_diffs}
+    texts = _prose_before_and_now(run)
+    if texts is None:
+        return True
+    names: set[bytes] = set()
+    for path, moved, before, after in texts:
+        then, now = split_words(before, is_js=False), split_words(after, is_js=False)
+        # A relative path means another file once its writer has moved.
+        if _paths_written(then) != (paths := _paths_written(now)) or (paths and moved):
+            return True
+        # The same path can turn from an include into plain text, and back.
+        if path.endswith(ASCIIDOC_SUFFIXES) and asciidoc_loads(before) != asciidoc_loads(after):
+            return True
+        # A finding also says which document writes its name.
+        names |= then.names | now.names if moved else then.names ^ now.names
+    if not names:
+        return False
+    judged = _names_judged_dead(run)
+    return judged is None or not names.isdisjoint(judged) or _names_a_computed_script(run, names)
+
+
+def _prose_before_and_now(run: UpdateRun) -> list[tuple[str, bool, bytes, bytes]] | None:
+    """``(path, moved, text at the last index, text now)`` of each changed document;
+    ``None`` when the last index's text cannot be read."""
+    from repowise.core.analysis.change_health.sources import read_blobs
+
+    # ``./``: git names a file from the top of its tree, which can lie above the indexed folder.
+    was = {fd.path: f"./{fd.old_path or fd.path}" for fd in run.file_diffs}
     base = run.base_ref or ""
     before = read_blobs(str(run.repo_path), [(base, old) for old in was.values()]) if base else None
     if before is None:
-        return True
+        return None
+    return [
+        (path, old != f"./{path}", before.get((base, old)) or b"", run.source_map.get(path) or b"")
+        for path, old in was.items()
+    ]
 
-    def paths(blob: bytes | None) -> set[bytes]:
-        # Without the full stop of a sentence, which would make its last word a path.
-        written = {token.rstrip(b".") for token in split_words(blob or b"", is_js=False).paths}
-        return {token for token in written if b"." in token or b"/" in token}
 
-    for path, old in was.items():
-        written, now = paths(before.get((base, old))), paths(run.source_map.get(path))
-        # A relative path means another file once its writer has moved.
-        if written != now or (now and path != old):
-            return True
-    return False
+def _paths_written(text: Words) -> set[bytes]:
+    """The paths of *text* as written. The last word of a sentence is none for its full stop."""
+    return {token for token in text.paths if b"/" in token or b"." in token.rstrip(b".")}
+
+
+def _names_a_computed_script(run: UpdateRun, names: set[bytes]) -> bool:
+    """Whether one of *names* picks a script a page loads by a computed name: such a
+    script has no finding while a document writes its name."""
+    from repowise.core.analysis.dead_code.analyzer import unread_texts
+    from repowise.core.analysis.dead_code.text_loads import computed_script_named
+
+    stats = getattr(run.graph_builder, "traversal_stats", None)
+    unread = stats.unindexed_source_files() if stats is not None else []
+    return computed_script_named(
+        names, run.source_map, unread_texts(run.repo_path, unread, pages_too=True)
+    )
+
+
+def _names_judged_dead(run: UpdateRun) -> set[bytes] | None:
+    """The names a mention in a document speaks for: those of the symbols with a stored
+    finding, and those an unreachable file declares. ``None`` when the store cannot be read.
+    """
+    from repowise.core.persistence.crud import get_dead_code_findings
+    from repowise.core.persistence.crud.repository import read_repo_store
+
+    async def _read(session: Any, repo: Any) -> list[tuple[str, str | None]]:
+        rows = await get_dead_code_findings(
+            session, repo.id, status=None, include_withheld=True, include_unverified=True
+        )
+        return [(row.file_path, row.symbol_name) for row in rows]
+
+    try:
+        found = read_repo_store(run.repo_path, _read)
+    except Exception as exc:
+        log.debug("dead_code_names_unread", error=str(exc))
+        return None
+    if found is None:
+        return None
+    unreached = {path for path, name in found if not name}
+    declared = (
+        symbol.name
+        for pf in run.parsed_files
+        if pf.file_info.path in unreached
+        for symbol in pf.symbols
+    )
+    return {name.encode() for name in (*(name for _, name in found if name), *declared)}
 
 
 def _dead_code_unchanged(run: UpdateRun) -> bool:
@@ -2495,19 +2562,20 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     re-score, and no page render in this run consumes the report. (The knowledge
     graph takes the report but does not read it.)
     """
+    from repowise.core.analysis.dead_code.apex_reachability import is_metadata_record
     from repowise.core.analysis.dead_code.constants import is_prose
 
     config = run.config
     if rework_pending(run) or config.changed or run.repair_only:
         return False
     changed = [path for fd in run.file_diffs for path in (fd.path, fd.old_path) if path]
-    if not all(map(is_prose, changed)):
+    if not all(is_prose(path) and not is_metadata_record(path.lower()) for path in changed):
         return False
     # A page can show a C# method being called, or embed its file.
     if changed and any(path.endswith(".cs") for path in run.source_map):
         return False
     # A path in a doc is a doubt about an unreachable file.
-    if _prose_paths_moved(run):
+    if _prose_names_moved(run):
         return False
     # Index-only renders template wikis only.
     if run.index_only and resolve_docs_mode(run.state) != "deterministic":

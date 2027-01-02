@@ -170,7 +170,10 @@ def _cross_repo_links(
     package_consumers: list[dict],
     enricher: Any = None,
 ) -> list[dict]:
-    """Every cross-repo row for *target*, contract evidence first."""
+    """Every cross-repo row for *target*, contract evidence first.
+
+    The co-change rows keep the order of *cross_partners*, since the list is cut after this.
+    """
 
     def provenance(link: dict, side: str) -> dict | None:
         return enricher.link_provenance(link, side) if enricher is not None else None
@@ -189,15 +192,19 @@ def _cross_repo_links(
         *(_package_consumer(link, target) for link in package_consumers),
         *(_cross_repo_co_change(alias, target, partner) for partner in cross_partners),
     ]
-    links.sort(
-        key=lambda row: (
-            _EVIDENCE_PRIORITY.get(row["evidence_kind"], 9),
+
+    def order(row: dict) -> tuple:
+        priority = _EVIDENCE_PRIORITY.get(row["evidence_kind"], 9)
+        if row["evidence_kind"] == "historical":
+            return (priority,)
+        return (
+            priority,
             row.get("target_repository", row.get("consumer_repository", "")),
             row.get("target_file", row.get("consumer_file", "")),
             row.get("source_repository", row.get("provider_repository", "")),
         )
-    )
-    return links
+
+    return sorted(links, key=order)
 
 
 def _legacy_contract_row(link: dict, side: str, relationship_type: str) -> dict:

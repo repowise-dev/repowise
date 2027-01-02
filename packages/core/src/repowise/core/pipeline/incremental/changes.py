@@ -20,6 +20,10 @@ REPAIR = "the update repairs an earlier one"
 FAILED = "the graph comparison failed"
 
 
+#: A link between two files: ``(source, target, edge type, hint)``.
+FileLink = tuple[str, str, str, str | None]
+
+
 class MovedNode(NamedTuple):
     """A node with its attributes on each side; ``None`` where it does not exist."""
 
@@ -139,7 +143,7 @@ def files_with_moved_links(delta: GraphDelta) -> set[str]:
 
 
 def files_with_unstored_links(
-    graph: Any, stored: Collection[tuple[str, str, str, str | None]]
+    graph: Any, stored: Collection[FileLink]
 ) -> set[str]:
     """The links between files alone, against the store's, for a run whose delta is unknown."""
     current = {

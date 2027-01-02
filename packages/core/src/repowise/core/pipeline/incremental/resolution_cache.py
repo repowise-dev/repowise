@@ -73,7 +73,9 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     """The field types *parsed*'s classes declare, or ``None`` without its source.
 
     A Go named container type records its container under
-    :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it.
+    :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it. So does a
+    type that stands for another one, as ``= B`` for an alias (``type A = B``) and as ``B``
+    for a defined type (``type A B``).
     A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`, and
     its constraint lines are the one field of :data:`GO_BUILD_CONSTRAINT`.
     """
@@ -81,6 +83,7 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
         class_field_types,
         go_named_containers,
     )
+    from repowise.core.ingestion.languages.go_scoped_receivers import declared_shapes
     from repowise.core.ingestion.languages.go_selector_types import package_variable_types
     from repowise.core.ingestion.resolvers.go_workspace import go_build_lines
 
@@ -91,6 +94,12 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     for type_id, container in go_named_containers(parsed, text).items():
         out.setdefault(type_id, {})[GO_CONTAINER_FIELD] = container
     if parsed.file_info.language == "go":
+        shapes, containers = declared_shapes(text)
+        for name, shape in shapes.items():
+            held = out.setdefault(f"{parsed.file_info.path}::{name}", {})
+            held.setdefault(GO_CONTAINER_FIELD, shape)
+        for (name, field), container in containers.items():
+            out.setdefault(f"{parsed.file_info.path}::{name}", {}).setdefault(field, container)
         if variables := package_variable_types(text):
             out[GO_PACKAGE_VARIABLES] = variables
         if lines := go_build_lines(text):

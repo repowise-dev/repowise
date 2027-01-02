@@ -402,7 +402,7 @@ def _declares_only(body: list) -> bool:
 SPRING_BOOT_RUN_RE = re.compile(r"SpringApplication\.run\s*\(\s*([A-Z]\w*)\s*\.class")
 SPRING_BOOT_BUILDER_RE = re.compile(r"new\s+SpringApplicationBuilder\s*\(\s*([A-Z]\w*)\s*\.class")
 KOTLIN_RUN_APPLICATION_RE = re.compile(r"\brunApplication\s*<\s*([A-Z]\w*)\s*>")
-_SPRING_BOOT_ANNOTATION_RE = re.compile(r"^\s*@SpringBootApplication\b", re.MULTILINE)
+_SPRING_BOOT_ANNOTATION_RE = re.compile(r"^[^\S\n]*@SpringBootApplication\b", re.MULTILINE)
 _APPLICATION_MAIN_PATTERNS = (
     SPRING_BOOT_RUN_RE,
     SPRING_BOOT_BUILDER_RE,

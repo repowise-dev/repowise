@@ -295,6 +295,8 @@ class ReceiverTypingMixin(
         self._go_files_by_dir: dict[str, tuple[str, ...]] | None = None
         # Go selector chains through package variables (``GoSelectorTypes``).
         self._go_selector_walk: Any = None
+        self._go_sites: Any = None
+        self._go_methods_by_dir: dict[str, set[str]] | None = None
         self._bindings: dict[str, tuple[tuple[int, str], ...]] = {}
         self._binding_positions: dict[str, tuple[tuple[int, int, str], ...]] = {}
         self._bound_names: dict[tuple[str, str], frozenset[str]] = {}

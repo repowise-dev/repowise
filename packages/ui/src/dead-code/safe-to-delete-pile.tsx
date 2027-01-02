@@ -29,7 +29,7 @@ interface SafeToDeletePileProps {
 }
 
 /**
- * The "what do I delete" list: files carrying deletion-ready findings, biggest
+ * The "what do I delete" list: files carrying safe-to-delete findings, biggest
  * pile first, on quiet hairline rows. The reclaimable line total is the lede's
  * figure, so this section does not repeat it; what responds here is the row
  * and the prompt button.
@@ -79,7 +79,7 @@ export function SafeToDeletePile({
   return (
     <OverviewSection
       title="Safe to delete"
-      description={`${formatNumber(findings.length)} high-confidence finding${findings.length === 1 ? "" : "s"} in ${formatNumber(files)} file${files === 1 ? "" : "s"}, with no runtime-load risk. Read the diff before you delete.`}
+      description={`${formatNumber(findings.length)} unused export${findings.length === 1 ? "" : "s"} in ${formatNumber(files)} file${files === 1 ? "" : "s"}. We found no use of them. Read the diff before you delete.`}
       {...(className ? { className } : {})}
       action={
         onPropose && findings.length > 0 ? (

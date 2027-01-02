@@ -132,7 +132,7 @@ _FUNCTION_RE = re.compile(
 # `const name = (` / `const name = async (` / `const name = function (`, or one bare parameter.
 _ARROW_RE = re.compile(
     r"\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*"
-    r"(?:async\s+)?(?:function\b\s*\*?\s*[\w$]*\s*)?(?:" + GENERIC_ARGS + r"(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
+    r"(?:async\s+)?(?:function\b\s*(?:\*\s*)?(?:[\w$]+\s*)?)?(?:" + GENERIC_ARGS + r"(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
 )
 _OBJECT_RE = re.compile(
     r"\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*\{"

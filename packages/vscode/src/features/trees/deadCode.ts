@@ -38,7 +38,7 @@ export class DeadCodeTreeProvider extends RepowiseTreeProvider {
     // What the default list leaves out, so an empty tree is no all-clear.
     const more = summary.need_a_look ?? 0;
     const needALook =
-      more > 0 ? [this.messageNode(`${more} more ${more === 1 ? "needs" : "need"} a look`)] : [];
+      more > 0 ? [this.messageNode(`${more} less certain, for review`)] : [];
     if (findings.length === 0 && more === 0) {
       // No findings only means "clean" once an analysis has actually run.
       return [

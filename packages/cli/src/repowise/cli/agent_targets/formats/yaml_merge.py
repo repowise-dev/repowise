@@ -83,8 +83,8 @@ def detect_newline(text: str) -> str:
     return "\r\n" if "\r\n" in text else "\n"
 
 
-def load_mapping(text: str) -> dict:
-    """Parse *text* as a YAML mapping.
+def load_mapping(text: str, source: str | Path = "an agent config") -> dict:
+    """Parse *text* as a YAML mapping. *source* names the file in the log.
 
     Raises ``ValueError`` for anything that is not one, so a caller can catch
     it beside the other reasons a config is unusable. ``yaml.YAMLError`` is not
@@ -97,8 +97,10 @@ def load_mapping(text: str) -> dict:
     """
     import yaml
 
+    from repowise.core.config_text import load_yaml
+
     try:
-        data = yaml.safe_load(text)
+        data = load_yaml(text, source)
     except yaml.YAMLError as exc:
         raise ValueError(f"not valid YAML ({exc.__class__.__name__})") from exc
     if data is None:
@@ -295,7 +297,7 @@ def _trailing_comment(line: str) -> str:
 
     try:
         node = yaml.compose(line)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         return ""
     if not isinstance(node, yaml.MappingNode) or len(node.value) != 1:
         return ""
@@ -461,7 +463,7 @@ def _flow_span(
         text = "\n".join(lines[start:stop])
         try:
             parsed = yaml.safe_load(text)
-        except yaml.YAMLError:
+        except (yaml.YAMLError, ValueError, RecursionError):
             continue
         if not isinstance(parsed, dict) or parent not in parsed:
             return None

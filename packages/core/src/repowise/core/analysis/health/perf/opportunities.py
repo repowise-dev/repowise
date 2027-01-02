@@ -171,6 +171,11 @@ def _inert(facts: Any) -> bool:
     return dormant(facts.details) or bool(facts.details.get("chunked_iteration"))
 
 
+def _evidence_order(facts: Any) -> tuple[bool, bool]:
+    """Members a plan can act on come first: the evidence is capped."""
+    return _inert(facts), bool(facts.details.get("loop_not_batchable"))
+
+
 @dataclass(frozen=True, slots=True)
 class _Reading:
     """What a group's live members say, read once."""
@@ -392,7 +397,7 @@ def _assemble(
         affected_call_sites_total=len(r.sites),
         affected_files_total=len(r.files),
         observations_total=len(members),
-        evidence=tuple(evidence_row(facts) for facts in sorted(members, key=_inert)[:cap]),
+        evidence=tuple(evidence_row(facts) for facts in sorted(members, key=_evidence_order)[:cap]),
         evidence_truncated=len(members) > cap,
         reliable_entry_reachability=r.reachable,
         provenance=r.provenance,

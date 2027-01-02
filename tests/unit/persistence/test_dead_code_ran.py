@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
+from repowise.core.analysis.dead_code.deletion_gate import deletion_verdict
 from repowise.core.analysis.dead_code.ran_veto import (
     RAN_FACTOR,
     RAN_LINE_PREFIX,
@@ -27,7 +28,7 @@ from repowise.core.persistence.models import (
 )
 from tests.unit.persistence.helpers import insert_repo
 
-_LINE = f"{RAN_LINE_PREFIX}in production (x): not deletion-ready"
+_LINE = f"{RAN_LINE_PREFIX}in production (x): not safe to delete"
 
 
 def test_enclosing_ids_walk_out_to_the_outermost_symbol():
@@ -183,7 +184,7 @@ async def test_a_function_on_a_production_error_stack_is_withheld(async_session)
     ran = rows["a.py:used"]
     line = (
         f"{RAN_LINE_PREFIX}in production over 2026-11-01 to 2026-11-30, deployed aaaaaaaaaaaa "
-        "(KeyError on its stack in 'api'): not deletion-ready"
+        "(KeyError on its stack in 'api'): not safe to delete"
     )
     assert ran.confidence == RAN_FACTOR
     assert ran.safe_to_delete is False
@@ -239,7 +240,7 @@ async def test_only_a_leading_profile_at_the_current_body_withholds(async_sessio
     assert {k for k, r in rows.items() if not r.safe_to_delete} == {"a.py:served"}
     assert json.loads(rows["a.py:served"].evidence_json)[-1] == (
         f"{RAN_LINE_PREFIX}in the entry_point workload 'api' "
-        "(profile measured 2026-11-30): not deletion-ready"
+        "(profile measured 2026-11-30): not safe to delete"
     )
 
 
@@ -321,5 +322,14 @@ async def test_a_profile_rebuild_applies_the_rule(async_session):
     assert (row.confidence, row.safe_to_delete) == (RAN_FACTOR, False)
     assert stored_ran_line(row.evidence_json) == (
         f"{RAN_LINE_PREFIX}in production over 2026-11-01 to 2026-11-30, deployed aaaaaaaaaaaa "
-        "(profile of 'api'): not deletion-ready"
+        "(profile of 'api'): not safe to delete"
     )
+
+
+def test_an_older_stored_line_reads_in_todays_words() -> None:
+    stored = json.dumps(["No importer", f"{RAN_LINE_PREFIX}in production (profile): not deletion-ready"])
+
+    line = f"{RAN_LINE_PREFIX}in production (profile): not safe to delete"
+    assert stored_ran_line(stored) == line
+    row = {"kind": "unused_export", "file_path": "a.py", "confidence": 0.3, "evidence_json": stored}
+    assert deletion_verdict(row).reasons[0] == line

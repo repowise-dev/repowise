@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 # Top-level (and nested — indentation is not anchored, matching the JVM
 # scan's pragmatics) Swift type declarations.
 _SWIFT_TYPE_DECL_RE = re.compile(
-    r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*"
+    r"^[^\S\n]*(?:@\w+(?:\([^)]*\))?\s+)*"
     r"(?:(?:public|open|internal|final|private|fileprivate|indirect|dynamic)\s+)*"
     r"(?:class|struct|enum|protocol|actor)\s+([A-Z]\w*)",
     re.MULTILINE,

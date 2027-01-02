@@ -241,7 +241,8 @@ async def test_dead_code_tiers_and_gated_findings(ctx, monkeypatch):
     assert items["dead-code:medium"]["data"]["count"] == 0
     gated = items["dead-code:gated:java"]
     assert (gated["basis"], gated["score"], gated["data"]["count"]) == ("gated", -1, 1)
-    assert "safe" not in json.dumps(items).lower()
+    # No item says a finding is safe; the high tier's words only name the mark.
+    assert "safe" not in json.dumps([item["data"] for item in items.values()]).lower()
 
 
 async def test_dead_code_headline_says_candidates_and_names_the_top_files(ctx):

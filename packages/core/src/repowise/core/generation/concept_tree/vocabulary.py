@@ -868,7 +868,7 @@ _EXTRA_PRUNED_DIRS = fs_walk.PRUNED_DIRS_DERIVED | frozenset(
 #: Reading only Python here would score every TypeScript-first repository zero
 #: and reject its entire vocabulary.
 _SOURCE_PROSE = {
-    ".py": re.compile(r'(?:^|\n)\s*(?:[rubfRUBF]{0,2})"""(.*?)"""', re.S),
+    ".py": re.compile(r'(?m:^)[^\S\n]*(?:[rubfRUBF]{0,2})"""(.*?)"""', re.S),
     ".js": re.compile(r"/\*\*(.*?)\*/", re.S),
 }
 for _ext in (".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"):
@@ -878,7 +878,7 @@ _MAX_SOURCE_FILES = 6_000
 _MAX_SOURCE_BYTES = 60_000
 _MAX_PROSE_BLOCKS = 8
 #: Leading ``*`` on every line of a JSDoc block is layout, not text.
-_JSDOC_GUTTER = re.compile(r"^\s*\*[ \t]?", re.M)
+_JSDOC_GUTTER = re.compile(r"^[^\S\n]*\*[ \t]?", re.M)
 
 
 def _scan_tree(repo_root: Path) -> tuple[list[tuple[str, str]], frozenset[str]]:

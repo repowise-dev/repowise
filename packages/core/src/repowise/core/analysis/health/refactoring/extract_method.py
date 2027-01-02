@@ -120,7 +120,9 @@ from ..complexity.nloc import is_string_stmt
 from ..dataflow import Extraction, find_extractions, get_defuse_dialect
 from ..dataflow.dialects.cpp import sizeof_arrays
 from ..dataflow.dialects.csharp import CSHARP_TAGS, TiedLocals, awaits_context_free, tied_locals
+from ..dataflow.dialects.java import declared_types, thrown_types
 from ..dataflow.dialects.rust import mut_borrow_roots
+from ..dataflow.raises import caught_outside
 from ..dataflow.span import FunctionSpans
 from ..dataflow.stages import STAGE_MAX_CCN, StagePlan, find_stages
 from ..duplication.detector import clone_ranges
@@ -803,6 +805,7 @@ def _render_fields(
     returns = tuple(render.Slot(r, types.get(r)) for r in extraction.returns)
     declared, before, rebound = _out_binding(analysis, extraction, get_language_map(language or ""))
     fn_node = analysis.fn_node
+    throws, throws_notes = _throws_clause(analysis, extraction, language)
     texts = render.render(
         render.HelperShape(
             language=language or "",
@@ -819,8 +822,10 @@ def _render_fields(
             out_rebound=rebound,
             typed_host=fn_node is not None
             and fn_node.child_by_field_name("return_type") is not None,
-            throws_clause=_throws_clause(fn_node, language),
-            type_parameters=_type_parameters(fn_node, language, extraction, params + returns),
+            throws_clause=throws,
+            type_parameters=_type_parameters(
+                fn_node, language, extraction, params + returns, throws
+            ),
         )
     )
     rendered = {
@@ -830,7 +835,11 @@ def _render_fields(
         "signature_text": texts.signature if texts else None,
         "return_text": texts.returns if texts else None,
     }
-    notes = [*(texts.notes if texts else ()), *_undeclared_outputs_note(analysis, extraction)]
+    notes = [
+        *(texts.notes if texts else ()),
+        *_undeclared_outputs_note(analysis, extraction),
+        *throws_notes,
+    ]
     if extraction.needs_async and language in CSHARP_TAGS:
         context_free = awaits_context_free(fn_node, extraction.start_line, extraction.end_line)
         notes.append(
@@ -847,15 +856,29 @@ def _render_fields(
     }
 
 
-def _throws_clause(fn_node: Any, language: str | None) -> str | None:
-    """A Java method's ``throws`` clause, for the helper to repeat."""
-    if language != "java" or fn_node is None:
-        return None
-    return next((c.text.decode() for c in fn_node.named_children if c.type == "throws"), None)
+def _throws_clause(
+    analysis: FunctionAnalysis, extraction: Extraction, language: str | None
+) -> tuple[str | None, list[str]]:
+    """The Java helper's ``throws`` clause and the note it needs: the host's
+    own types, and the checked ones a ``try`` around the lines catches. Without
+    those the helper does not compile when the lines throw one; with one they
+    do not throw it still does, as the call stays inside that ``try``."""
+    if language != "java" or analysis.fn_node is None:
+        return None, []
+    own = thrown_types(analysis.fn_node)
+    caught = caught_outside(analysis.cfg, extraction.start_line, extraction.end_line)
+    types = declared_types(own, caught)
+    added = [t for t in types if t not in own]
+    clause = f"throws {', '.join(types)}" if types else None
+    return clause, [render.caught_note(added)] if added else []
 
 
 def _type_parameters(
-    fn_node: Any, language: str | None, extraction: Extraction, slots: tuple[render.Slot, ...]
+    fn_node: Any,
+    language: str | None,
+    extraction: Extraction,
+    slots: tuple[render.Slot, ...],
+    throws: str | None,
 ) -> str | None:
     """A Java generic method's type parameters (``<T extends Method>``), for
     the helper to repeat when its lines, slot types or ``throws`` name one. The whole
@@ -871,7 +894,7 @@ def _type_parameters(
     top = fn_node.start_point[0] + 1
     text = "\n".join(rows[extraction.start_line - top : extraction.end_line - top + 1])
     # The helper repeats the host's ``throws`` clause, which may name one (``throws E``).
-    text += " ".join(["", *(s.type or "" for s in slots), _throws_clause(fn_node, language) or ""])
+    text += " ".join(["", *(s.type or "" for s in slots), throws or ""])
     # A Java identifier may hold ``$``, which ``\b`` does not count as a word character.
     used = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, names)) + r")(?![\w$])")
     return decl.text.decode() if used.search(text) else None
@@ -938,11 +961,18 @@ def _declared_types(
         row = d.line - 1
         # Tree points are byte columns.
         node = fn_node.descendant_for_point_range((row, d.column), (row, d.column + len(raw)))
-        if node is not None and node.text == raw:
-            typ = dialect.declared_types.of(node)
-            if typ:
+        types = dialect.declared_types
+        if (
+            node is not None
+            and node.text == raw
+            and types.reaches(node, extraction.start_line, extraction.end_line)
+        ):
+            typ = types.of(node)
+            # Empty: declared here with no type to write, so an earlier one of
+            # the same name is another variable.
+            if typ is not None:
                 found[d.var] = typ
-    return found
+    return {name: typ for name, typ in found.items() if typ}
 
 
 #: Why a span was refused: a test the span runs under narrows a value it reads
@@ -961,9 +991,18 @@ BY_REF_LOST = "by_ref_lost"
 #: Why a span was refused: it awaits, and its C# helper would take or return a
 #: ``Span<T>``, which no async method may.
 ASYNC_STACK_ONLY = "async_stack_only"
+#: Why a span was refused: its C# helper would take or return a value of an
+#: anonymous type, which no signature can write.
+ANONYMOUS_TYPE = "anonymous_type"
+#: Why a span was refused: it uses a C# local function declared outside it,
+#: which the helper cannot call, and does not take it as a plain delegate.
+LOCAL_FUNCTION = "local_function"
 #: Why a span was refused: it takes ``sizeof`` of a C / C++ local array its
 #: helper would take as a parameter, where the array is only a pointer.
 ARRAY_DECAYS = "array_decays"
+#: Why a span was refused: its Java helper would take or return a pattern's
+#: name, which elsewhere in the method can be a field, so its type is unsure.
+PATTERN_VARIABLE = "pattern_variable"
 
 
 def _writable_spans(
@@ -980,12 +1019,14 @@ def _writable_spans(
     borrows = mut_borrow_roots(analysis.fn_node) if language == "rust" else {}
     tied = tied_locals(analysis.fn_node) if language in CSHARP_TAGS else None
     sized = sizeof_arrays(analysis.fn_node) if language in ("c", "cpp") else []
+    dialect = get_defuse_dialect(language or "")
+    patterns = dialect.pattern_names(analysis.fn_node) if dialect else frozenset()
     narrows = language in _NARROWING_LANGUAGES
     fn_spans = FunctionSpans(analysis.fn_node, get_language_map(language)) if narrows else None
     kept = []
     for x in spans:
         reason = _unwritable(analysis, x, fn_spans, def_lines, borrows) or _passing_refusal(
-            analysis, x, tied, sized
+            analysis, x, tied, sized, patterns
         )
         if reason is None:
             kept.append(x)
@@ -1017,11 +1058,14 @@ def _passing_refusal(
     x: Extraction,
     tied: TiedLocals | None,
     sized: list[tuple[int, str]],
+    patterns: frozenset[str],
 ) -> str | None:
     """Why a value cannot pass to *x*'s helper as planned: a C# local tied to
     its caller (*tied*), or a C / C++ local array whose ``sizeof`` the span
     takes (*sized*, from :func:`sizeof_arrays`), which the helper would see as
-    a pointer. None when every value can."""
+    a pointer, or a name a Java pattern declares (*patterns*). None when every value can."""
+    if patterns & {*x.params, *x.returns}:
+        return PATTERN_VARIABLE
     if tied is not None and (reason := _tied_to_caller(analysis, x, tied)):
         return reason
     if any(x.start_line <= line <= x.end_line and name in x.params for line, name in sized):
@@ -1034,7 +1078,13 @@ def _tied_to_caller(analysis: FunctionAnalysis, x: Extraction, tied: TiedLocals)
     by-ref name the span declares itself stays inside the helper."""
     if x.needs_async and tied.stack_only & {*x.params, *x.returns}:
         return ASYNC_STACK_ONLY
+    passed = {*x.params, *x.returns}
+    if any(a.name in passed and a.start_line <= x.start_line <= a.end_line for a in tied.anonymous):
+        return ANONYMOUS_TYPE
     inside = range(x.start_line, x.end_line + 1)
+    called = [u for u in tied.local_functions if u.line in inside and u.declared_at not in inside]
+    if not all(u.delegable and u.name in x.params for u in called):
+        return LOCAL_FUNCTION
     held = [d for d in analysis.def_use.definitions if d.var in tied.by_ref and d.line in inside]
     written = {d.var for d in held} - {d.var for d in held if d.declares}
     return BY_REF_LOST if (written | set(x.params)) & tied.by_ref - set(x.returns) else None

@@ -20,7 +20,7 @@ from .helpers import (
 # primary docstring text and drop the structural markup. The fragments are
 # rarely strict XML (e.g. unclosed <see cref="..."/> in legacy code), so a
 # real parser would refuse to load them — regex extraction is correct here.
-_CSHARP_SUMMARY_RE = re.compile(r"<summary>\s*(.*?)\s*</summary>", re.DOTALL | re.IGNORECASE)
+_CSHARP_SUMMARY_RE = re.compile(r"<summary>\s*+(.*?)\s*</summary>", re.DOTALL | re.IGNORECASE)
 _CSHARP_TAG_RE = re.compile(r"<[^>]+>")
 _CSHARP_INHERITDOC_RE = re.compile(r"<inheritdoc\s*/?>", re.IGNORECASE)
 

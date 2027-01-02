@@ -7,6 +7,7 @@ from pathlib import Path
 
 import click
 
+from repowise.cli._helpers.config import load_workspace_config
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.helpers import (
     console,
@@ -225,12 +226,9 @@ def _generate_workspace(
         WorkspaceEditorFileData,
         WorkspaceRepoSummary,
     )
-    from repowise.core.workspace.config import (
-        WORKSPACE_DATA_DIR,
-        WorkspaceConfig,
-    )
+    from repowise.core.workspace.config import WORKSPACE_DATA_DIR
     from repowise.core.workspace.contracts import CONTRACTS_FILENAME
-    from repowise.core.workspace.cross_repo import load_overlay
+    from repowise.core.workspace.cross_repo import co_change_order, load_overlay
 
     ws_root = find_workspace_root(start_path)
     if ws_root is None:
@@ -238,7 +236,7 @@ def _generate_workspace(
             "No .repowise-workspace.yaml found. Run 'repowise init <workspace-dir>' first."
         )
 
-    ws_config = WorkspaceConfig.load(ws_root)
+    ws_config = load_workspace_config(ws_root)
     data_dir = ws_root / WORKSPACE_DATA_DIR
 
     # ------------------------------------------------------------------
@@ -250,11 +248,15 @@ def _generate_workspace(
     if overlay is not None:
         from dataclasses import asdict
 
-        co_changes = [asdict(c) for c in overlay.co_changes]
+        # The template shows the first few, and an older overlay is stored by strength.
+        ranked = sorted(
+            overlay.co_changes,
+            key=lambda c: co_change_order(
+                (c.source_file or "", c.target_file or ""), c.frequency, c.strength
+            ),
+        )
+        co_changes = [asdict(c) for c in ranked]
         package_deps = [asdict(d) for d in overlay.package_deps]
-
-    # Sort co-changes by frequency descending so the top entries are most useful
-    co_changes = sorted(co_changes, key=lambda c: c.get("frequency", 0), reverse=True)
 
     # ------------------------------------------------------------------
     # Load contracts

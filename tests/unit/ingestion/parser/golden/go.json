@@ -750,17 +750,20 @@
       {
         "type_name": "DB",
         "line": 18,
-        "origin": "param_type"
+        "origin": "param_type",
+        "qualifier": "sql"
       },
       {
         "type_name": "DB",
         "line": 60,
-        "origin": "param_type"
+        "origin": "param_type",
+        "qualifier": "sql"
       },
       {
         "type_name": "DB",
         "line": 74,
-        "origin": "param_type"
+        "origin": "param_type",
+        "qualifier": "sql"
       }
     ],
     "type_mentions": [],

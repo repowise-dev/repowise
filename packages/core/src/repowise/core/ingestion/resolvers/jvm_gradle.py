@@ -59,7 +59,7 @@ _PROJECT_DIR_RE = re.compile(
     rf"(?:file\s*\(|new\s+File\s*\(\s*settingsDir\s*,)\s*(?P<dir>{_QUOTED})\s*\)"
 )
 _SRCDIRS_RE = re.compile(
-    r'srcDirs?\s*[=(]\s*((?:listOf|setOf)?\s*\(?\s*(?:"[^"]+"\s*,?\s*)+\)?)',
+    r'srcDirs?\s*[=(]\s*+((?:(?:listOf|setOf)\s*)?(?:\(\s*)?(?:"[^"]+"\s*(?:,\s*)?)+\)?)',
     re.DOTALL,
 )
 _SOURCESET_BLOCK_RE = re.compile(r'sourceSets\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}', re.DOTALL)
@@ -71,11 +71,11 @@ _PLUGIN_ID_RE = re.compile(r'id\s*\(\s*["\']([^"\']+)["\']\s*\)')
 _PLUGIN_ID_GROOVY_RE = re.compile(r"id\s+['\"]([^'\"]+)['\"]")
 _APPLY_PLUGIN_RE = re.compile(r"apply\s+plugin:\s*['\"]([^'\"]+)['\"]")
 _APPLY_PLUGIN_KTS_RE = re.compile(r'apply\s*\(\s*plugin\s*=\s*["\']([^"\']+)["\']\s*\)')
-_ALIAS_PLUGIN_RE = re.compile(r"alias\s*\(\s*([^)]+)\s*\)")
+_ALIAS_PLUGIN_RE = re.compile(r"alias\s*\(\s*+([^)]+)\)")
 _PLUGINS_BLOCK_RE = re.compile(r"plugins\s*\{([^}]+)\}", re.DOTALL)
 _KTS_BACKTICK_PLUGIN_RE = re.compile(r"`([^`]+)`")
 _KTS_BARE_CORE_PLUGIN_RE = re.compile(
-    r"^\s*(application|java-library|maven-publish|signing|java|war|ear)\s*$", re.MULTILINE
+    r"^[^\S\n]*(application|java-library|maven-publish|signing|java|war|ear)\s*$", re.MULTILINE
 )
 # A string is matched first: ``'**/*.class'`` opens no comment.
 _GRADLE_COMMENT_RE = re.compile(
@@ -88,7 +88,7 @@ _APPLY_FALSE_RE = re.compile(
 )
 # ``pluginManager.apply("x")`` / ``plugins.apply("x")``.
 _PLUGIN_MANAGER_APPLY_RE = re.compile(r"""\b(?:pluginManager|plugins)\s*\.\s*apply\s*\(\s*["']([^"']+)["']\s*\)""")
-_PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
+_PACKAGE_RE = re.compile(r"^[^\S\n]*package\s+([\w.]+)", re.MULTILINE)
 _ROOT_PROJECT_NAME_RE = re.compile(r'rootProject\s*\.\s*name\s*=\s*"([^"]+)"')
 # A quoted fully-qualified class name: lowercase package segments, then a
 # capitalised type (``'org.elasticsearch.system.indices.SystemIndicesQA'``).
@@ -958,7 +958,7 @@ def _extract_text_info(
 
     top_level: list[str] = []
     type_decl_re = re.compile(
-        r"^\s*(?:public\s+|private\s+|protected\s+|internal\s+|abstract\s+|final\s+|sealed\s+|open\s+|data\s+)*"
+        r"^[^\S\n]*(?:public\s+|private\s+|protected\s+|internal\s+|abstract\s+|final\s+|sealed\s+|open\s+|data\s+)*"
         r"(?:class|interface|enum|object|record|annotation)\s+(\w+)",
         re.MULTILINE,
     )

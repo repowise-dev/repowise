@@ -10,7 +10,7 @@ const BASE: DeadCodeSummary = {
   by_kind: {},
 };
 
-it("shows no 0 badge while findings need a look or nothing was judged", () => {
+it("shows no 0 badge while less certain findings wait or nothing was judged", () => {
   expect(deadCodeBadge(BASE)).toBe(0);
   expect(deadCodeBadge({ ...BASE, need_a_look: 3 })).toBeUndefined();
   expect(deadCodeBadge({ ...BASE, total_findings: 2, need_a_look: 3 })).toBe(2);

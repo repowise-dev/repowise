@@ -746,7 +746,7 @@ In-degree = 0 doesn't always mean dead code. Repowise applies several filters:
 - **Non-code files** (JSON, YAML, Markdown): No import semantics at all.
 - **Framework patterns** (`*Handler`, `*Plugin`, `*Middleware`): Loaded dynamically, not via imports.
 
-After filtering, an unreachable file starts at a confidence of 0.6, the most a whole file can have. Anything that speaks against it (its name or path written in another file, a folder where nothing is reached, a mark something may look for, a language we resolve weakly) lowers it to 0.4: it needs a look and leaves the default list. The date of the last commit is shown as a fact and does not move the score.
+After filtering, an unreachable file starts at a confidence of 0.6, the most a whole file can have. Anything that speaks against it (its name or path written in another file, a folder where nothing is reached, a mark something may look for, a language we resolve weakly) lowers it to 0.4: it is less certain, for review, and leaves the default list. The date of the last commit is shown as a fact and does not move the score.
 
 ---
 
