@@ -20,10 +20,11 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Select, func, not_, select, update
+from sqlalchemy import Select, func, not_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from ....analysis.finding_registry import excluded_types, plan_withheld
 from ....test_paths import is_test_related_path
 from ...models import (
     HealthFinding,
@@ -48,6 +49,10 @@ _PERF_TYPE = "performance_fix"
 # Plan states an opportunity is still composed from. ``resolved`` and
 # ``false_positive`` are the two that stop describing work.
 _LIVE_PLAN_STATUSES = frozenset({"open", "acknowledged"})
+
+# Marks a stored summary whose plan counts already leave out withheld plans; an
+# older one counted them (``_withheld_plans``). Never served.
+_SHOWN_INVENTORY = "shown_inventory"
 
 # Terminal states a person chose. An opportunity in one of these is not composed
 # again, so the reconciler must not read its absence as "the work disappeared"
@@ -564,13 +569,18 @@ async def finalize_refactoring_opportunities(
             "recoverable_health": round(lead.recoverable_health, 3),
             "status": statuses.get(lead.opportunity_id, "open"),
         }
+    withheld = excluded_types()
     await _write_summary(
         session,
         repository_id,
         opportunities,
         statuses=statuses,
         lead_details=lead_details,
-        plan_ids={row.public_id for row in live_plans if row.public_id},
+        plan_ids={
+            row.public_id
+            for row in live_plans
+            if row.public_id and not plan_withheld(row, withheld)
+        },
         design_plan_ids={row.public_id for row in live_plans if needs_design(row)},
         analyzed_commit=analyzed_commit,
     )
@@ -665,10 +675,8 @@ async def _write_summary(
 ) -> None:
     from ....analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
 
-    payload = json.dumps(
-        _summary_payload(opportunities, statuses, lead_details, plan_ids, design_plan_ids),
-        separators=(",", ":"),
-    )
+    summary = _summary_payload(opportunities, statuses, lead_details, plan_ids, design_plan_ids)
+    payload = json.dumps({**summary, _SHOWN_INVENTORY: True}, separators=(",", ":"))
     row = await session.get(RefactoringSummary, repository_id)
     if row is None:
         row = RefactoringSummary(repository_id=repository_id)
@@ -953,8 +961,9 @@ async def get_refactoring_summary(
     return await session.get(RefactoringSummary, repository_id)
 
 
-async def _withheld_plans(session: AsyncSession, repository_id: str) -> int:
-    """The live plans the finalizer counted whose type the registry withholds."""
+async def _withheld_plans(session: AsyncSession, repository_id: str, indexed_at: Any) -> int:
+    """The withheld plans a summary without :data:`_SHOWN_INVENTORY` counted: those
+    live at *indexed_at*, so one a person closed since is still among them."""
     from .refactoring import registry_shown_plan
 
     p = RefactoringSuggestion
@@ -962,7 +971,7 @@ async def _withheld_plans(session: AsyncSession, repository_id: str) -> int:
         select(func.count()).where(
             p.repository_id == repository_id,
             p.refactoring_type != _PERF_TYPE,
-            p.status.in_(tuple(_LIVE_PLAN_STATUSES)),
+            or_(p.status.in_(tuple(_LIVE_PLAN_STATUSES)), p.status_changed_at > indexed_at),
             not_(registry_shown_plan()),
         )
     )
@@ -978,16 +987,15 @@ async def served_refactoring_rollup(
     The stored counts include what a gate holds back (test files, say) and
     predate triage since the index, so a headline read from them alone names
     more work than any list holds. The plan inventory (``plans_total`` and its
-    evidence, unattached and design shares) stays as the index wrote it, less
+    evidence, unattached and design shares) stays as the index wrote it, without
     the plans the registry withholds.
     """
     from ....analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
     from ....analysis.health.refactoring.serving import UNAVAILABLE, summary_payload
 
-    payload = summary_payload(
-        await get_refactoring_summary(session, repository_id),
-        include_unverified=include_unverified,
-    )
+    stored = await get_refactoring_summary(session, repository_id)
+    payload = summary_payload(stored, include_unverified=include_unverified)
+    shown_inventory = payload.pop(_SHOWN_INVENTORY, False)
     if payload["status"] != "available":
         return payload
     if payload["refactoring_model_version"] != REFACTORING_MODEL_VERSION:
@@ -1032,16 +1040,13 @@ async def served_refactoring_rollup(
         mechanical += int(auto_n or 0)
         judgment += int(judged_n or 0)
     total = by_type.total()
-    # No opportunity claims a withheld plan, so each is in both counts.
-    withheld = await _withheld_plans(session, repository_id)
-    inventory = {
-        key: max(int(payload[key]) - withheld, 0)
-        for key in ("plans_total", "unattached_plans_total")
-        if key in payload
-    }
+    if not shown_inventory and "plans_total" in payload:
+        # No opportunity claims a withheld plan, so an older summary has each in both counts.
+        withheld = await _withheld_plans(session, repository_id, stored.updated_at)
+        for key in ("plans_total", "unattached_plans_total"):
+            payload[key] = max(int(payload.get(key) or 0) - withheld, 0)
     return {
         **payload,
-        **inventory,
         "opportunities_total": total,
         # One opportunity is one file's work.
         "files_total": total,
