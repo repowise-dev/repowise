@@ -224,7 +224,9 @@ def _callee_before(content: str, end: int) -> re.Match[str] | None:
     return _CALLEE_BEFORE_RE.match(content, start, end) if start < i else None
 
 
-_TEMPLATE_METHOD_RE = re.compile(r"""(['"]?)\bmethod\1\s*:\s*`[^`]*`""")
+_QUOTED_METHOD_RE = re.compile(
+    r"""(['"]?)\bmethod\1\s*:\s*(['"])\w+\2\s*(?:as\s+[\w.]+\s*)?[,}]"""
+)
 # Callees already handled elsewhere (`ofetch(` is a fetch call), or never an HTTP wrapper.
 _WRAPPER_SKIP = frozenset(
     {"fetch", "ofetch", "httpResource", "if", "for", "while", "switch", "catch", "return"}
@@ -508,9 +510,9 @@ def wrapper_calls(
             # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
             methods = _options_methods(content, callee, m.start(), uncommented)
         elif "method" in content:
-            # Only a quoted verb is a signal: ``logger.info("/x", { method: `POST` })`` is none.
+            # Only one quoted verb is a signal: a choice, or one in backticks, is none.
             args = call_arguments(content, m.start()) or []
-            methods = spelled_methods([_TEMPLATE_METHOD_RE.sub("", a) for a in args])
+            methods = spelled_methods([a for a in args if _QUOTED_METHOD_RE.search(a)])
         if not (http_name or (methods[0] and len(methods) == 1)):
             # When its own callee is the HTTP signal, the consumer is the outer
             # call's, and the outer call's options carry the verb.

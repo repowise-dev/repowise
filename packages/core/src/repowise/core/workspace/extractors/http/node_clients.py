@@ -54,7 +54,7 @@ from ..strings import (
     setting_text,
 )
 from .angular import ANGULAR_HTTP, http_client_receivers, imported_environment
-from .client_calls import VERBS, is_rooted_url, join_base, method_from_argument
+from .client_calls import TS_CAST_RE, VERBS, is_rooted_url, join_base, method_from_argument
 from .commonjs import imported_exports
 from .dialect import build_consumer_contract, js_first_parameter_scope
 from .js_methods import options_methods
@@ -564,7 +564,7 @@ def _request(
     url = strings.text(local(url_raws[0])) if url_raws else None
     if url is None:
         return None
-    base, found = _base([local(o) for o in options], library, strings)
+    base, found = _base([TS_CAST_RE.sub("", local(o)).strip() for o in options], library, strings)
     if base is not None:
         client = _own_setting(_Client(library, base, fallback=found), strings)
     return methods, join_base(client.base, url)

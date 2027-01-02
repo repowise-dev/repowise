@@ -65,6 +65,8 @@ def _named_method(content: str, options: str, at: int) -> tuple[str, int] | None
             found = _named_method(content, *_held(content, entry[3:], at))
             if found is not None:
                 return found
+        elif entry.startswith("["):
+            return "", at  # `[key]: value` may be the method
         elif (value := option_value([f"{{{entry}}}"], "method")) is not None:
             return value, at
     return None

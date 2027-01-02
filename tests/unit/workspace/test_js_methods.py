@@ -219,17 +219,23 @@ CASES = [
         id="a spread before the two verbs",
     ),
     pytest.param(
+        LOCAL + 'const extra = { headers: {} };\n'
+        'export const act = (on) => apiFetch("/act", { method: on ? "PUT" : "PATCH", ...extra });',
+        {"PUT /act", "PATCH /act"},
+        id="a later spread that names no method",
+    ),
+    pytest.param(
         'export const act = (user) => fetch("/act", { method: user?.id ? "PUT" : "POST" });',
         {"PUT /act", "POST /act"},
         id="a choice on an optional member",
     ),
     pytest.param(
-        AXIOS + 'export function act() {\n  const config = { method: "PUT", baseURL: "/api" };\n  return axios("/act", config);\n}',
+        AXIOS + 'export function act() {\n  const config = { method: "PUT", baseURL: "/api" } as const;\n  return axios("/act", config);\n}',
         {"PUT /api/act"},
         id="a base in the options a local holds",
     ),
     pytest.param(
-        'export const act = () => { logger.info("/act", { "method": `POST` }); return fetch("/all"); };',
+        'export const act = () => { logger.info("/act", { "method": `POST` }); logger.info("/b", { method: on ? "POST" : "post" }); return fetch("/all"); };',
         {"GET /all"},
         id="a log line is no call",
     ),
@@ -277,6 +283,7 @@ async def test_the_verb_is_the_one_the_call_sends(
         'export const act = (on) => fetch("/act", on ? { ["method"]: "PUT" } : undefined);',
         LOCAL + 'export const act = (o, method) => apiFetch("/act", { method: "PUT", ...o.init, body: JSON.stringify({ method }) });',
         'const base = { method: "PUT" };\nexport const act = (verb) => fetch("/act", { ...base, [`method`]: verb });',
+        'const init = { method: "PUT" };\nexport const act = (key) => fetch("/act", { ...init, [key]: "DELETE" });',
         LOCAL + 'const edit = { method: "PUT" };\n'
         'export const act = (on) => apiFetch("/act", { method: "POST", ...(on && edit) });',
         LOCAL + "export function act(verb: string) { return apiFetch('/act', { method: verb }); }",

@@ -1324,6 +1324,9 @@ def _either(ctx: ScanContext, wrapper: Wrapper, args: list[str], offset: int) ->
     entries = option_entries(written_options(ctx.content, passed, offset))
     for entry in map(str.strip, reversed(entries)):
         if entry.startswith("..."):
+            spread = written_options(ctx.content, [entry[3:]], offset)[0]
+            if spread.startswith("{") and "method" not in spread and "..." not in spread:
+                continue
             return []  # written after the method, so it may hold another
         named = _ENTRY_RE.fullmatch(BRACKETED_KEY_RE.sub(r"\1", entry))
         if named is not None and named.group("key") == "method":
