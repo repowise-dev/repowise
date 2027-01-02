@@ -434,3 +434,111 @@ def test_a_struct_that_becomes_an_enum_reaches_who_names_its_variant(tmp_path: P
         assert plan.eligible, plan.reason
         assert not wrong, "\n".join(wrong)
         assert moved == {"src/user.rs"}
+
+
+def _c_export(name: str, abi: str = "C", attr: str = "#[no_mangle]") -> str:
+    return f'{attr}\npub extern "{abi}" fn {name}() -> i32 {{ 1 }}\n'
+
+
+_NEXT, _RESET = _c_export("counter_next"), _c_export("counter_reset")
+
+_BOUND = {
+    "Cargo.toml": '[package]\nname = "counter"\n\n[lib]\ncrate-type = ["staticlib"]\n',
+    "src/lib.rs": _NEXT + _RESET,
+    "include/Counter.h": "int counter_next(void);\nint counter_reset(void);\n",
+    "include/module.modulemap": 'module CCounter {\n    header "Counter.h"\n}\n',
+    "managed/Os.cs": (
+        "using System.Runtime.InteropServices;\n"
+        "static class Os {\n"
+        '  [DllImport("engine")] public static extern uint enTick();\n'
+        "}\n"
+    ),
+    "java/org/demo/Codec.java": (
+        "package org.demo;\npublic class Codec {\n    public native int run(int n);\n}\n"
+    ),
+    "native/engine.cpp": (
+        'extern "C" unsigned enTick() { return 1; }\n'
+        'extern "C" int Java_org_demo_Codec_run(void* env, void* self, int n) { return n; }\n'
+    ),
+}
+
+_BOTH = {"counter_next", "counter_reset"}
+
+
+@pytest.mark.parametrize(
+    ("source", "left"),
+    [
+        pytest.param(
+            _c_export("counter_next", "system") + _c_export("counter_reset", "system"),
+            set(),
+            id="abi-of-both",
+        ),
+        pytest.param(_c_export("counter_next", "system") + _RESET, {"counter_reset"}, id="abi-of-one"),
+        pytest.param(
+            _c_export("counter_next", attr="#[inline]") + _RESET,
+            {"counter_reset"},
+            id="no_mangle-dropped",
+        ),
+        pytest.param(
+            _c_export("counter_next", attr='#[export_name = "elsewhere"]') + _RESET,
+            {"counter_reset"},
+            id="export_name-given",
+        ),
+        pytest.param(_c_export("counter_step") + _RESET, {"counter_reset"}, id="one-renamed"),
+        pytest.param(_RESET, {"counter_reset"}, id="one-removed"),
+        pytest.param(
+            _c_export("counter_step") + _c_export("counter_clear"), set(), id="both-renamed"
+        ),
+        pytest.param("pub fn nothing() {}\n", set(), id="both-removed"),
+    ],
+)
+def test_an_update_of_a_rust_export_gives_the_bridge_edges_of_a_full_build(
+    tmp_path: Path, source: str, left: set[str]
+) -> None:
+    repo = PatchedRepo(tmp_path, _BOUND)
+
+    def bridged(hint: str) -> set[tuple[str, str]]:
+        return {key for key, e in repo.full[1].items() if hint in str(e)}
+
+    def others() -> set[tuple[str, str]]:
+        return bridged("native_bridge:pinvoke") | bridged("native_bridge:jni")
+
+    def reached() -> set[str]:
+        return {v.split("::")[1] for _u, v in bridged("native_bridge:rust_export")}
+
+    untouched = others()
+    assert len(untouched) == 2
+    assert reached() == _BOTH
+    for files, expected in (({**_BOUND, "src/lib.rs": source}, left), (_BOUND, _BOTH)):
+        _plan, wrong, _moved = repo.update(files)
+        assert not wrong, "\n".join(wrong)
+        assert reached() == expected
+        assert (("include/Counter.h", "src/lib.rs") in repo.full[1]) == bool(expected)
+        assert others() == untouched
+
+
+def test_the_patched_cases_of_a_rust_export_are_patched_not_rebuilt(tmp_path: Path) -> None:
+    repo = PatchedRepo(tmp_path, _BOUND)
+    changed = _c_export("counter_next", "system") + _RESET
+    for files in ({**_BOUND, "src/lib.rs": changed}, _BOUND):
+        plan, wrong, _moved = repo.update(files)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        pytest.param("include/module.modulemap", 'module CCounter {\n    header "Counter.h"\n    link "other"\n}\n', id="link"),
+        pytest.param("include/Counter.h", "int counter_reset(void);\n", id="declaration-removed"),
+        pytest.param("native/extra.c", "int counter_next(void) { return 2; }\n", id="competitor-added"),
+        pytest.param("Cargo.toml", '[package]\nname = "counter"\n', id="crate-type-dropped"),
+    ],
+)
+def test_an_update_of_what_the_binding_reads_gives_the_full_graph(
+    tmp_path: Path, path: str, text: str
+) -> None:
+    repo = PatchedRepo(tmp_path, _BOUND)
+    for files in ({**_BOUND, path: text}, _BOUND):
+        _plan, wrong, _moved = repo.update(files)
+        assert not wrong, "\n".join(wrong)

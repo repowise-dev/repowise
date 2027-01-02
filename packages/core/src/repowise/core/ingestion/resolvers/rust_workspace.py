@@ -62,6 +62,7 @@ class CargoCrate:
     lib_dir: str | None = None
     #: The directory of the workspace the crate was read from, "" at the repo root.
     workspace: str = ""
+    crate_types: tuple[str, ...] = ()
 
     @property
     def source_dir(self) -> str:
@@ -250,6 +251,17 @@ def _lib_name(cargo_data: dict) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
+def _crate_types(cargo_data: dict) -> tuple[str, ...]:
+    lib = _table(cargo_data, "lib")
+    written = lib.get("crate-type", lib.get("crate_type"))
+    return tuple(t for t in written if isinstance(t, str)) if isinstance(written, list) else ()
+
+
+def _is_worth_keeping(cargo_data: dict, member_rel: str, repo: Path) -> bool:
+    is_foreign_library = not {"staticlib", "cdylib"}.isdisjoint(_crate_types(cargo_data))
+    return is_foreign_library or any(_parse_entry_targets(cargo_data, member_rel, repo))
+
+
 def _parse_entry_targets(
     cargo_data: dict, member_rel: str, repo: Path
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -396,13 +408,14 @@ def _read_crate(
         lib_name=_lib_name(data),
         lib_dir=_lib_dir(data, rel),
         workspace=_relative(workspace, repo),
+        crate_types=_crate_types(data),
     )
 
 
 def _discover_isolated_crates(
     ctx, repo: Path, existing: tuple[CargoCrate, ...]
 ) -> list[CargoCrate]:
-    """Manifests the workspace walk above never reads, for their targets only.
+    """Manifests the workspace walk above never reads, for their targets or library type.
 
     A crate with its own ``[workspace]`` or listed under the root's
     ``exclude`` (ripgrep's ``fuzz/`` is both) is invisible to the member walk
@@ -410,8 +423,9 @@ def _discover_isolated_crates(
     opened. For every parsed ``.rs`` file no existing crate already owns, walk
     up to the nearest ``Cargo.toml`` and read its target tables.
 
-    Only a manifest with explicit-path targets is kept, since only those keep
-    a file alive (#2936). Its dependency tables are parsed like a member's,
+    Only a manifest with explicit-path targets, which keep a file alive (#2936),
+    or with a ``staticlib`` or ``cdylib`` library, which other languages link,
+    is kept. Its dependency tables are parsed like a member's,
     against its own directory and its own ``[workspace.dependencies]``, so
     the crate's path dependencies are known too.
 
@@ -442,7 +456,7 @@ def _discover_isolated_crates(
             continue
         rel = _relative(manifest_dir, repo)
         with only_this_file("cargo workspace", manifest_dir / "Cargo.toml"):
-            if not any(_parse_entry_targets(data, rel, repo)):
+            if not _is_worth_keeping(data, rel, repo):
                 continue
             name = _table(data, "package").get("name") or rel or "isolated"
             ws_deps = _table(_workspace_table(data), "dependencies")

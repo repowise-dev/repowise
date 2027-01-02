@@ -1,4 +1,4 @@
-"""Edges across a native-code boundary: a foreign-function declaration to its C/C++ definition.
+"""Edges across a native-code boundary: a foreign-function declaration to its definition.
 
 A C# ``[DllImport]`` method or a Java ``native`` method has no body; the
 runtime binds it by name to a C/C++ function. The name is fixed by the
@@ -7,6 +7,11 @@ the declaration gets a ``framework_binds`` edge to every definition with that
 key (platform backends often define one export several times, and the loader
 binds whichever is built). The file pair gets a ``framework`` edge naming the
 functions, so file-keyed consumers see the dependency too.
+
+A C declaration that a module map exposes binds to the Rust function a static
+or dynamic library exports under its name. That row binds one definition or
+none: :mod:`.rust_exports` chooses the library, and a C, C++ or Objective-C
+definition of the name leaves the declaration unlinked.
 
 Each bridge is one :class:`BridgeSpec` row: the language sets on each side and
 one key function per side, returning keys most specific first so a JNI
@@ -23,15 +28,18 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from ...rust_test_code import rust_test_line_ranges
 from ..resolvers.jvm_gradle import _PACKAGE_RE
+from ..symbol_identity import file_of_symbol
 from ..type_names import bare_type_name
 from .base import DetectionContext, FrameworkHandler, _add_edge_if_new, add_symbol_edge, source_text
+from .rust_exports import narrow_to_rust_library, rust_export_keys
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -39,7 +47,15 @@ if TYPE_CHECKING:
     from ..models import ParsedFile, Symbol
     from ..resolvers import ResolverContext
 
+    Claim = tuple[str, str]
+    Definition = tuple[str, Symbol]
+    Narrow = Callable[
+        [Iterable[Claim], Mapping[str, list[Definition]], dict[str, Any], ResolverContext],
+        dict[Claim, list[Definition]],
+    ]
+
 _NATIVE_LANGUAGES = frozenset({"c", "cpp"})
+_C_FAMILY = _NATIVE_LANGUAGES | {"objectivec"}
 _TYPE_KINDS = frozenset({"class", "interface", "enum", "record", "object", "struct"})
 
 
@@ -54,6 +70,14 @@ class SourceFile:
     @cached_property
     def text(self) -> str:
         return source_text(self.path, self.parsed, self._source_map)
+
+    @cached_property
+    def lines(self) -> list[str]:
+        return self.text.split("\n")
+
+    @cached_property
+    def rust_test_spans(self) -> list[tuple[int, int]]:
+        return rust_test_line_ranges(self.text)
 
     @cached_property
     def jvm_package(self) -> str:
@@ -98,6 +122,8 @@ class BridgeSpec:
     # (symbol, its file) -> link keys, most specific first; () when it takes no part
     import_keys: Callable[[Symbol, SourceFile], tuple[str, ...]]
     export_keys: Callable[[Symbol, SourceFile], tuple[str, ...]]
+    competitor_languages: frozenset[str] = frozenset()
+    narrow: Narrow | None = None
 
 
 # --- P/Invoke --------------------------------------------------------------
@@ -176,9 +202,17 @@ def _balanced_args(text: str, start: int) -> str:
 
 
 def _c_function_keys(sym: Symbol, file: SourceFile) -> tuple[str, ...]:
+    return () if sym.is_declaration else _c_linkage_keys(sym, file)
+
+
+def _c_declaration_keys(sym: Symbol, file: SourceFile) -> tuple[str, ...]:
+    return _c_linkage_keys(sym, file) if sym.is_declaration else ()
+
+
+def _c_linkage_keys(sym: Symbol, file: SourceFile) -> tuple[str, ...]:
     # A ``static`` function (``private``) has internal linkage, and a namespaced C++
     # one a mangled linker name: no loader binds either by its bare name.
-    if sym.kind != "function" or sym.is_declaration or sym.visibility == "private":
+    if sym.kind != "function" or sym.visibility == "private":
         return ()
     if any(start <= sym.start_line <= end for start, end in file.mangled_spans):
         return ()
@@ -358,7 +392,16 @@ JNI = BridgeSpec(
     import_keys=_jni_import_keys,
     export_keys=_jni_export_keys,
 )
-BRIDGES: tuple[BridgeSpec, ...] = (PINVOKE, JNI)
+RUST_EXPORT = BridgeSpec(
+    name="rust_export",
+    import_languages=_C_FAMILY,
+    export_languages=frozenset({"rust"}),
+    import_keys=_c_declaration_keys,
+    export_keys=rust_export_keys,
+    competitor_languages=_C_FAMILY,
+    narrow=narrow_to_rust_library,
+)
+BRIDGES: tuple[BridgeSpec, ...] = (PINVOKE, JNI, RUST_EXPORT)
 
 
 # --- the handler -------------------------------------------------------------
@@ -390,32 +433,76 @@ def _definitions(
     return definitions
 
 
-def _bindings(
+def _competing_keys(
+    spec: BridgeSpec, parsed_files: dict[str, Any], source_map: dict
+) -> Iterator[str]:
+    for path, parsed in parsed_files.items():
+        info = parsed.file_info
+        if info.language in spec.competitor_languages and not info.is_test:
+            file = SourceFile(path, parsed, source_map)
+            for sym in parsed.symbols:
+                yield from _c_function_keys(sym, file)
+
+
+def _declarations(
     spec: BridgeSpec, parsed_files: dict[str, Any], source_map: dict, definitions: dict
-) -> Iterator[tuple[str, Symbol, str, Symbol]]:
-    """``(decl file, declaration, def file, definition)`` for every binding of *spec*."""
+) -> Iterator[tuple[str, Symbol, str]]:
     for path, parsed in parsed_files.items():
         if parsed.file_info.language not in spec.import_languages:
             continue
         file = SourceFile(path, parsed, source_map)
         for sym in parsed.symbols:
-            keys = spec.import_keys(sym, file)
-            targets = next((definitions[k] for k in keys if k in definitions), ())
-            for def_path, definition in targets:
-                yield path, sym, def_path, definition
+            key = next((k for k in spec.import_keys(sym, file) if k in definitions), None)
+            if key is not None:
+                yield path, sym, key
+
+
+def _bindings(
+    spec: BridgeSpec, parsed_files: dict[str, Any], ctx: ResolverContext, source_map: dict
+) -> Iterator[tuple[str, Symbol, str, Definition]]:
+    """``(decl file, declaration, key, (def file, definition))`` for every binding of *spec*."""
+    definitions = _definitions(spec, parsed_files, source_map)
+    if definitions and spec.competitor_languages:
+        for key in _competing_keys(spec, parsed_files, source_map):
+            definitions.pop(key, None)
+    if not definitions:
+        return
+    declared = list(_declarations(spec, parsed_files, source_map, definitions))
+    chosen = {(path, key): definitions[key] for path, _, key in declared}
+    if chosen and spec.narrow is not None:
+        chosen = spec.narrow(chosen, definitions, parsed_files, ctx)
+    for path, sym, key in declared:
+        for definition in chosen.get((path, key), ()):
+            yield path, sym, key, definition
+
+
+def _clear_seeded_edges(graph: nx.DiGraph, hint: str) -> None:
+    bound = [(s, t) for s, t, found in graph.edges(data="hint_source") if found == hint]
+    files = {(file_of_symbol(source), file_of_symbol(target)) for source, target in bound}
+    graph.remove_edges_from(bound)
+    graph.remove_edges_from(
+        [
+            pair
+            for pair in files
+            if graph.get_edge_data(*pair, default={}).get("edge_type") == "framework"
+        ]
+    )
 
 
 def _bridge_edges(
-    graph: nx.DiGraph, spec: BridgeSpec, parsed_files: dict[str, Any], source_map: dict
+    graph: nx.DiGraph, spec: BridgeSpec, parsed_files: dict[str, Any], ctx: ResolverContext
 ) -> int:
-    definitions = _definitions(spec, parsed_files, source_map)
-    if not definitions:
-        return 0
+    source_map = getattr(ctx, "source_map", None) or {}
     hint = f"native_bridge:{spec.name}"
+    if spec.narrow is not None:
+        _clear_seeded_edges(graph, hint)
     count = 0
     file_names: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for path, sym, def_path, definition in _bindings(spec, parsed_files, source_map, definitions):
-        count += add_symbol_edge(graph, sym.id, definition.id, hint_source=hint)
+    for path, sym, key, (def_path, definition) in _bindings(spec, parsed_files, ctx, source_map):
+        names = [key] if spec.narrow is not None else None
+        count += add_symbol_edge(
+            graph, sym.id, definition.id, hint_source=hint, imported_names=names
+        )
         file_names[(path, def_path)].add(definition.name)
     for (source, target), names in file_names.items():
         count += _add_edge_if_new(graph, source, target, sorted(names))
@@ -433,9 +520,8 @@ class _NativeBridgeHandler:
         ctx: ResolverContext,
         path_set: set[str],
     ) -> int:
-        source_map = getattr(ctx, "source_map", None) or {}
         return sum(
-            _bridge_edges(graph, spec, parsed_files, source_map)
+            _bridge_edges(graph, spec, parsed_files, ctx)
             for spec in _active(_languages(parsed_files))
         )
 

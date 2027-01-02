@@ -31,6 +31,7 @@ _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 _MAP_PART = re.compile(
     r"(?P<open>\{)|(?P<close>\})|\b(?P<extern>extern\s+)?module\s+\"?(?P<name>[\w.]+)\"?"
     r"|(?P<kind>(?:\w+\s+)*)header\s+\"(?P<header>[^\"]+)\"|umbrella\s+\"(?P<folder>[^\"]+)\""
+    r"|\blink\s+(?P<framework>framework\s+)?\"(?P<link>[^\"]+)\""
 )
 _BRIDGING = re.compile(r"bridging[-_ ]?header\.h$", re.IGNORECASE)
 #: The source sets of a Kotlin module that no Apple framework is made of.
@@ -47,6 +48,27 @@ class Shown(NamedTuple):
     symbols: tuple[tuple[Symbol, tuple[Symbol, ...]], ...]
     #: What each class derives from.
     bases: Mapping[str, tuple[str, ...]] = {}
+
+
+class ModuleMap(NamedTuple):
+    name: str
+    path: str
+    links: tuple[str, ...]
+    headers: tuple[str, ...]
+
+
+class _Mapped(NamedTuple):
+    headers: list[str]
+    links: list[str]
+
+
+def module_maps(root: str | None, files: Mapping[str, ParsedFile]) -> list[ModuleMap]:
+    headers = {
+        path: parsed
+        for path, parsed in files.items()
+        if path.endswith(_HEADERS) and parsed.file_info.language in C_LANGUAGES
+    }
+    return list(_Headers(root, headers, lambda _: True).mapped())
 
 
 def shown_to_swift(
@@ -113,6 +135,13 @@ class _Headers:
             if _unit(path) in ids
         ]
 
+    def mapped(self) -> Iterator[ModuleMap]:
+        for path in self._maps():
+            for name, module in self._read_map(path).items():
+                if name:
+                    headers = tuple(self._included(module.headers))
+                    yield ModuleMap(name, path, tuple(module.links), headers)
+
     def _add(
         self,
         name: str,
@@ -156,24 +185,27 @@ class _Headers:
 
     def _of_map(self, path: str, packages: Packages) -> None:
         folder = path.rpartition("/")[0]
-        found: dict[str, list[str]] = {}
-        depth, name = 0, ""
-        for part in _MAP_PART.finditer(_COMMENT.sub(" ", self._text(path))):
-            if part["open"] or part["close"]:
-                depth += 1 if part["open"] else -1
-            elif part["name"]:
-                if depth == 0 and not part["extern"]:
-                    name = part["name"]
-                    found.setdefault(name, [])
-            elif part["folder"]:
-                inside = normpath(f"{folder}/{part['folder']}").removeprefix("./")
-                found.setdefault(name, []).extend(h for h in self._headers if _is_in(h, inside))
-            elif not {"private", "exclude"} & set(part["kind"].split()):
-                header = self._found(part["header"], path)
-                found.setdefault(name, []).extend([header] if header is not None else ())
-        for name, headers in found.items():
+        for name, module in self._read_map(path).items():
             package = packages.of(path)
-            self._add(name, path, package if package is not None else folder, headers)
+            self._add(name, path, package if package is not None else folder, module.headers)
+
+    def _read_map(self, path: str) -> dict[str, _Mapped]:
+        found: dict[str, _Mapped] = {}
+        for name, part in _map_parts(_COMMENT.sub(" ", self._text(path))):
+            module = found.setdefault(name, _Mapped([], []))
+            module.headers.extend(self._mapped_headers(part, path))
+            if part["link"] and not part["framework"]:
+                module.links.append(part["link"])
+        return found
+
+    def _mapped_headers(self, part: re.Match[str], path: str) -> list[str]:
+        if part["folder"]:
+            inside = normpath(f"{path.rpartition('/')[0]}/{part['folder']}").removeprefix("./")
+            return [h for h in self._headers if _is_in(h, inside)]
+        if not part["header"] or {"private", "exclude"} & set(part["kind"].split()):
+            return []
+        header = self._found(part["header"], path)
+        return [header] if header is not None else []
 
     def _of_framework(self, path: str) -> None:
         """``Kit/Kit.h`` is what the framework ``Kit`` shows, and so is a ``Kit.h`` in any
@@ -253,6 +285,18 @@ class _Headers:
             most = max((shared for shared, _ in near), default=0)
             found.append((symbol, tuple(s for shared, s in near if shared == most)))
         return tuple(found)
+
+
+def _map_parts(text: str) -> Iterator[tuple[str, re.Match[str]]]:
+    depth, name = 0, ""
+    for part in _MAP_PART.finditer(text):
+        if part["open"] or part["close"]:
+            depth += 1 if part["open"] else -1
+        elif not part["name"]:
+            yield name, part
+        elif depth == 0 and not part["extern"]:
+            name = part["name"]
+            yield name, part
 
 
 def _kotlin(root: str | None, files: Mapping[str, ParsedFile]) -> Iterator[tuple[Module, Shown]]:

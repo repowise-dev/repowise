@@ -1095,3 +1095,38 @@ class TestPubUseReexportFollowing:
         }
         got = resolve_rust_import("crate::c::inner::Thing", "src/app.rs", ctx)
         assert got == "src/a/b/inner.rs"
+
+
+class TestCargoCrateTypes:
+    @pytest.mark.parametrize(
+        ("lib", "expected"),
+        [
+            ('crate-type = ["staticlib", "rlib"]', ("staticlib", "rlib")),
+            ('crate_type = ["cdylib"]', ("cdylib",)),
+            ('crate-type = "staticlib"', ()),
+            ('name = "x"', ()),
+        ],
+    )
+    def test_the_crate_types_are_read(
+        self, tmp_path: Path, lib: str, expected: tuple[str, ...]
+    ) -> None:
+        (tmp_path / "Cargo.toml").write_text(f'[package]\nname = "x"\n[lib]\n{lib}\n')
+        idx = get_or_build_cargo_workspace_index(_ctx(tmp_path, ["src/lib.rs"]))
+        assert idx is not None
+        assert [c.crate_types for c in idx.crates] == [expected]
+
+    @pytest.mark.parametrize(
+        ("kind", "kept"), [("staticlib", True), ("cdylib", True), ("rlib", False)]
+    )
+    def test_a_standalone_foreign_library_beside_a_root_manifest_is_kept(
+        self, tmp_path: Path, kind: str, kept: bool
+    ) -> None:
+        (tmp_path / "Cargo.toml").write_text('[package]\nname = "app"\n')
+        _write_member_crate(tmp_path, "ffi", "app-ffi")
+        with (tmp_path / "ffi/Cargo.toml").open("a") as manifest:
+            manifest.write(f'[lib]\ncrate-type = ["{kind}"]\n')
+        idx = get_or_build_cargo_workspace_index(
+            _ctx(tmp_path, ["src/lib.rs", "ffi/src/lib.rs"])
+        )
+        assert idx is not None
+        assert ("app-ffi" in {c.name for c in idx.crates}) is kept

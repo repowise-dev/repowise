@@ -132,7 +132,9 @@ as a use without appearing in an execution flow as a call.
 ### Calls across a native boundary
 
 When C#, Java or Kotlin code declares a native function (P/Invoke or JNI),
-repowise links the declaration to the C or C++ function it names. Callers, blast
+repowise links the declaration to the C or C++ function it names. A C function
+that a module map shows to Swift is linked to the Rust function that a static or
+dynamic library exports under its name. Callers, blast
 radius and dead code then follow the call into native code
 ([how names are matched](../architecture/graph-algorithms.md#resolution-edge-cases)).
 

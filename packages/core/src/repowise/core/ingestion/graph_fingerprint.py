@@ -151,6 +151,7 @@ GRAPH_SOURCES = (
     "pyparse.py",
     "pytest_roots.py",
     "repo_config.py",
+    "rust_test_code.py",
     "support_paths.py",
     "symbol_spans.py",
     "test_paths.py",
