@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 from pathlib import Path
@@ -699,6 +700,31 @@ async def test_unreadable_database_means_no_seed_not_a_failed_update(tmp_path: P
     assert await load_seed_edges_for_reconciliation(tmp_path) is None
 
 
+def test_a_seeded_graph_is_the_one_add_edge_builds(tmp_path: Path) -> None:
+    rows = [
+        ("a.py", "b.py", {"edge_type": "imports", "imported_names": ["x"]}),
+        ("a.py", "external:os", {"edge_type": "imports"}),
+        ("b.py", "a.py", {"edge_type": "calls", "confidence": 0.9}),
+        ("b.py", "external:os", {"edge_type": "imports"}),
+        # The same pair again: its attributes join those already there.
+        ("a.py", "b.py", {"edge_type": "imports", "type_only": True}),
+    ]
+    expected = nx.DiGraph()
+    for source, target, attrs in rows:
+        expected.add_edge(source, target, **attrs)
+    before = copy.deepcopy(rows)
+    builder = GraphBuilder(tmp_path)
+    added = builder.seed_graph_snapshot({"nodes": [("a.py", {}), ("b.py", {})], "edges": rows})
+    graph = builder._graph
+
+    assert added == len(rows)
+    assert list(graph.edges(data=True)) == list(expected.edges(data=True))
+    assert list(graph.in_edges(data=True)) == list(expected.in_edges(data=True))
+    assert graph["a.py"]["b.py"] is graph.pred["b.py"]["a.py"]
+    graph["b.py"]["a.py"]["confidence"] = 0.5
+    assert rows == before
+
+
 def test_full_build_restores_rows_for_unparsed_files_from_prior_snapshot() -> None:
     previous_graph = nx.DiGraph()
     previous_graph.add_node("a.py::run", file_path="a.py")
@@ -787,7 +813,12 @@ async def test_an_unchanged_graph_replays_the_metrics_a_fresh_build_computes(
         await engine.dispose()
 
 
-_USAGE = {"dependents": {"a.py": 1}, "callers": {}}
+_USAGE = {
+    "dependents": {"a.py": 1},
+    "callers": {},
+    "graph_reads": {"a.py": "digest"},
+    "beside_graph": "digest",
+}
 
 
 @pytest.mark.parametrize(
@@ -811,6 +842,50 @@ async def test_an_unchanged_graph_is_written_again_when_its_health_is_not_the_sa
         assert len(writes) == (0 if stored == now else 1)
         if stored != now:
             assert (await load_seed_edges(root))["health_usage"] == now
+    finally:
+        await engine.dispose()
+
+
+async def test_a_run_that_judged_no_health_keeps_what_the_stored_one_was_judged_by(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        builder = await _update_after_a_memo(root)
+        builder.previous_seed_edges["health_usage"] = _USAGE
+        await save_seed_edge_cache(root, builder, health_kept=True)
+        assert (await load_seed_edges(root))["health_usage"] == _USAGE
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("unmoved", "was", "kept", "behind"),
+    [
+        (True, False, True, False),
+        (False, False, True, True),
+        (True, True, True, True),
+        (True, True, False, False),
+    ],
+    ids=["same-graph", "graph-moved", "moved-before", "health-judged-again"],
+)
+async def test_the_snapshot_says_when_its_health_is_behind_its_graph(
+    tmp_path: Path, monkeypatch, unmoved: bool, was: bool, kept: bool, behind: bool
+) -> None:
+    root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        builder = await _update_after_a_memo(root)
+        assert _replay(root, builder) is True
+        builder.previous_seed_edges |= {"health_usage": _USAGE, "health_behind": was}
+        writes = _count_writes(monkeypatch)
+        builder.graph_nodes_written = builder.metrics_on_final_graph = True
+        builder.graph_unmoved = unmoved
+        report = None if kept else SimpleNamespace(usage=Usage(**_USAGE))
+        await save_seed_edge_cache(root, builder, health_report=report, health_kept=kept)
+        # A file that says so already is put back.
+        assert len(writes) == (was != behind)
+        if writes:
+            assert (await load_seed_edges(root))["health_behind"] is behind
     finally:
         await engine.dispose()
 
@@ -1089,6 +1164,7 @@ async def test_a_rescore_that_rewrites_node_rows_drops_the_memo(
 
         snapshot = await load_seed_edges(root)
         assert snapshot is not None, "the graph snapshot itself survives"
+        assert snapshot["health_usage"] is None
         builder = GraphBuilder(root)
         builder.seed_graph_snapshot(snapshot)
         builder._built = True

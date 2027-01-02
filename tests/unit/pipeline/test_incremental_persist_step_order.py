@@ -18,6 +18,7 @@ from tests.unit._persist_step_recorders import (
     INDEX_FAILURES,
     INDEX_ORDER,
     INDEX_ORDER_FAILING,
+    QUEUE_ORDER,
     SWEPT,
     TOMBSTONED,
     StepRecorder,
@@ -41,6 +42,7 @@ HAPPY_ORDER = [
     "rebuild_page_tree",
     "purge_proposed_decisions_by_source",
     "refresh_governance_findings",
+    *QUEUE_ORDER,
     # After the session closes.
     "refresh_commit_health_after_update",
     "fts.ensure_index",
@@ -101,6 +103,22 @@ async def test_every_step_runs_in_the_pinned_order(repo, monkeypatch):
     assert rec.args_of("vectors.delete_many") == [((sorted([SWEPT, TOMBSTONED]),), {})]
     ((_args, git_kwargs),) = rec.args_of("persist_git_refresh")
     assert git_kwargs == {"keep_commit_health": True, "gone_paths": set()}
+
+
+async def test_a_queue_that_cannot_be_composed_is_owed_by_the_range(repo, monkeypatch):
+    """Health left it for later, so the failure needs the repair health's own would get."""
+    from tests.unit._persist_step_recorders import FAILURE
+
+    rec = StepRecorder(monkeypatch, fail={"finalize_refactoring_opportunities"})
+    install_shared_steps(rec)
+
+    degraded, failed_steps = await _persist(repo, rec)
+
+    assert degraded == [f"Refactoring queue: {FAILURE}"]
+    assert failed_steps == ["Refactoring queue"]
+    # Composed by its own step alone, whatever governance finds.
+    ((_args, kwargs),) = rec.args_of("refresh_governance_findings")
+    assert kwargs == {"recompose_queue": False}
 
 
 async def test_full_history_walk_skips_commit_capture_and_keeps_archaeology(repo, monkeypatch):
@@ -214,8 +232,8 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
     ]
 
 
-def test_deleted_paths_are_keyed_from_the_git_root(tmp_path: Path) -> None:
-    """git_metadata keys on the git root, also when the index covers a subdirectory."""
+def test_deleted_paths_are_keyed_from_the_indexed_folder(tmp_path: Path) -> None:
+    """git_metadata names files as the rest of the index does, also below the git root."""
     import subprocess
     from types import SimpleNamespace
 
@@ -230,7 +248,7 @@ def test_deleted_paths_are_keyed_from_the_git_root(tmp_path: Path) -> None:
         SimpleNamespace(path="moved.py", status="renamed", old_path="old.py"),
     ]
 
-    assert gone_git_paths(tmp_path / "pkg", diffs) == {"pkg/gone.py", "pkg/old.py"}
+    assert gone_git_paths(tmp_path / "pkg", diffs) == {"gone.py", "old.py"}
 
 
 @pytest.mark.parametrize(

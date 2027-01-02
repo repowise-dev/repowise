@@ -82,7 +82,7 @@ def sdk_implicit_usings(sdk: str, properties: dict[str, str]) -> frozenset[str]:
 
 
 _GLOBAL_USING_RE = re.compile(
-    r"^\s*global\s+using(?:\s+static)?\s+(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;",
+    r"^[^\S\n]*global\s+using(?:\s+static)?\s+(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;",
     re.MULTILINE,
 )
 

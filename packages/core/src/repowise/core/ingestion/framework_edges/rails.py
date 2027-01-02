@@ -62,7 +62,7 @@ _OVERLAY_MOD_RE = re.compile(
     r"\b(?:prepend|include|extend)_mod(?:_with\s*\(?\s*['\"]([\w:]+)['\"])?(?![\w(])"
 )
 # A cron schedule entry: ``class: 'Internal::TriggerScheduledItemsJob'``.
-_SCHEDULE_CLASS_RE = re.compile(r"^\s*['\"]?class['\"]?\s*:\s*['\"]?([A-Z][\w:]*)", re.MULTILINE)
+_SCHEDULE_CLASS_RE = re.compile(r"^[^\S\n]*['\"]?class['\"]?\s*:\s*['\"]?([A-Z][\w:]*)", re.MULTILINE)
 _SCHEDULE_FILES = ("schedule.yml", "sidekiq.yml", "sidekiq_cron.yml", "sidekiq_scheduler.yml")
 # ``routing(/^reply/i => :reply)`` and ``routing(all: :default)``.
 # The symbol must follow ``=>`` or a ``key:`` and a space, so the ``::`` of

@@ -242,6 +242,7 @@ async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
             kg_context=kg_file_ctx,
             symbol_index=symbol_index,
             own_page=emitted,
+            call_graph=emitted and gen._style.template_dir is not None,
         )
         run.file_page_contexts[path] = ctx
         if emitted:
@@ -441,16 +442,19 @@ def _execution_flows(graph_builder: Any) -> list[Any]:
 
 
 def _repo_indexes(run: _GenerationRun) -> tuple[dict[str, Any], set[str], _Resolver, dict]:
-    """The whole-repo lookups every module page reads, built once per call, not per page."""
+    """The whole-repo lookups every module page reads, built once per run, not per level."""
     from ..context.graph_intelligence import build_symbol_index
 
+    if run.repo_indexes is not None:
+        return run.repo_indexes
     parsed_by_path = indexed_parsed_files(run.graph_builder, run.parsed_files)
-    return (
+    run.repo_indexes = (
         parsed_by_path,
         package_roots_from_paths(set(parsed_by_path)),
         _Resolver(parsed_by_path),
         build_symbol_index(run.graph),
     )
+    return run.repo_indexes
 
 
 def build_level4_coros(
@@ -915,7 +919,7 @@ def _present_slots(gen: Any, specs: list[Any], contexts: dict[str, Any]) -> set[
 
 async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
     """The shared inputs of the onboarding pages this run writes."""
-    from ...run_origins import RunOrigins
+    from ...run_origins import origins_of_run
     from ..onboarding.starts import run_starts
     from .front_page import run_journeys, top_parts
 
@@ -960,11 +964,7 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         flow_plans=tuple(run.titled_flow_plans()),
         parts=parts,
         repo_path=Path(run.repo_path) if run.repo_path else None,
-        origins=(
-            RunOrigins(Path(run.repo_path), run.parsed_files, run.source_map)
-            if run.repo_path
-            else {}
-        ),
+        origins=origins_of_run(run),
         surfaces=_surfaces(run),
         starts=tuple(
             run_starts(

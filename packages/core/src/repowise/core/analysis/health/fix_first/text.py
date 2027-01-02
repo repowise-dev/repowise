@@ -12,6 +12,8 @@ from __future__ import annotations
 import posixpath
 import re
 
+from repowise.core.ingestion.languages.registry import REGISTRY
+
 from ..perf.actionability import BOUNDARY_NOUN
 from ..refactoring.render import brief
 
@@ -134,12 +136,23 @@ def loop_size(magnitude: str | None) -> str:
     return humanize(magnitude) if magnitude else "unknown"
 
 
-def uses_it(dependents: int, *, function: bool = False) -> str:
+def uses_it(dependents: int, *, function: bool = False, unit: str = "") -> str:
     """``1 file uses it`` / ``7 files use it``; for a function or class,
-    whose own users are not counted here, ``its file is used by 7 files``."""
+    whose own users are not counted here, ``its file is used by 7 files``.
+    Where an import names a *unit* and not a file, ``its package is used by 7 files``."""
+    if unit:
+        return f"its {unit} is used by {plural(dependents, 'file')}"
     if function:
         return f"its file is used by {plural(dependents, 'file')}"
     return f"{plural(dependents, 'file')} use{'s' if dependents == 1 else ''} it"
+
+
+def users_label(path: str, *, function: bool = False) -> str:
+    """The label of a count of *path*'s users, named for what was counted."""
+    unit = REGISTRY.import_unit(path)
+    if unit:
+        return f"files that use its {unit}"
+    return "files that use its file" if function else "files that use it"
 
 
 def plural(n: int, noun: str) -> str:
@@ -290,12 +303,13 @@ def exposure(
     coverage: float | None = None,
     *,
     function: bool = False,
+    unit: str = "",
 ) -> str:
     """``; 7 files use it, changed 15 times in 90 days, tests run 40% of
     its lines``, or nothing. Coverage only when a report measured the file."""
     parts = []
     if dependents:
-        parts.append(uses_it(dependents, function=function))
+        parts.append(uses_it(dependents, function=function, unit=unit))
     if commits:
         parts.append(f"changed {plural(commits, 'time')} in 90 days")
     if coverage is not None:
@@ -457,5 +471,6 @@ __all__ = [
     "signature",
     "size_brief",
     "size_line",
+    "users_label",
     "uses_it",
 ]

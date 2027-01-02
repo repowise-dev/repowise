@@ -14,6 +14,7 @@ from click.testing import CliRunner
 
 from repowise.cli.main import cli
 from repowise.core.analysis.decisions.manifest import ManifestDecision, write_manifest
+from repowise.core.paste import paste_word
 from repowise.core.settings import all_settings, get
 from repowise.core.settings.areas.generation import MIN_UNPAGED_PRODUCTION
 from repowise.core.settings.areas.hooks import (
@@ -462,7 +463,7 @@ def test_exclude_needs_wholly_copied_directories_that_dominate():
     assert proposal.value == ["/third_party/", "/src/proto/gen/"]
     assert "10,200 of the 30,000 files" in proposal.reason
     assert "third_party/ (9,000)" in proposal.reason
-    assert proposal.command == "repowise config set exclude_patterns /third_party/,/src/proto/gen/"
+    assert proposal.command == f"repowise config set exclude_patterns {paste_word('/third_party/,/src/proto/gen/')}"
     # A name a pattern would read as a glob, or the list parser split, is left alone.
     odd = (("lib[x]", 9_000), ("a,b", 9_000))
     assert _suggest("exclude_patterns", copied_dirs=odd, analysed_files=20_000) is None

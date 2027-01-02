@@ -40,8 +40,6 @@ class LeftOutPass:
     blame: Mapping[str, dict[str, Any]]
     #: The changed files whose complexity this update measured (``run_partial_analysis``).
     measured: Collection[str]
-    #: ``load_departed_functions``, read before the prune.
-    departed: Sequence[Any]
     analyze: Callable[[], Any]
 
     @property
@@ -57,6 +55,7 @@ async def coverage_for_rescore(
     parsed_files: list[Any],
     *,
     added: bool = False,
+    log: LogFn | None = None,
 ) -> RescoreCoverage:
     """Coverage to feed a health re-score, preserved across updates.
 
@@ -79,7 +78,7 @@ async def coverage_for_rescore(
         # Reingestion is authoritative. Falling back to old rows when a report
         # disappeared (or now maps to nothing) makes this config refresh differ
         # from a clean index and then incorrectly stamps stale data current.
-        return _reingested_coverage(repo_path, reports, parsed_files, cfg)
+        return _reingested_coverage(repo_path, reports, parsed_files, cfg, log or _noop_log)
 
     coverage_map = await load_coverage_map(session, repo_id)
     source_format = next((e["source_format"] for e in coverage_map.values()), None)
@@ -87,9 +86,10 @@ async def coverage_for_rescore(
 
 
 def _reingested_coverage(
-    repo_path: Path, reports: Any, parsed_files: list[Any], cfg: Any
+    repo_path: Path, reports: Any, parsed_files: list[Any], cfg: Any, log: LogFn
 ) -> RescoreCoverage:
-    """The re-read reports resolved onto this run's files; empty when nothing maps."""
+    """The re-read reports resolved onto this run's files. When nothing maps, no file and
+    what the reports did name, which says why and when to read them again."""
     from repowise.core.analysis.health.coverage import build_coverage_map
 
     if not reports:
@@ -104,8 +104,9 @@ def _reingested_coverage(
         report_prefixes=reports,
         ignore=cfg.ignore,
     )
-    if not resolved.coverage_map:
-        return RescoreCoverage(authoritative=True)
+    log(f"Re-read coverage from {len(reports)} report(s): {len(resolved.files)} file(s) stored")
+    if stale := resolved.alignment.warning():
+        log(f"[yellow]{stale}[/yellow]")
     return RescoreCoverage(
         resolved.coverage_map,
         resolved.files,
@@ -148,8 +149,6 @@ async def rescore_health_from_store(
     ``left_out`` is the pass over the changed files this one stands for: without its
     blame and diff, what is stored of those files would be replayed.
     """
-    import pathspec
-
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -171,9 +170,6 @@ async def rescore_health_from_store(
     log = log or _noop_log
     blame = left_out.blame if left_out is not None else {}
     stage_timings = timings.scoped("rescore.") if timings is not None else None
-    exclude_spec = (
-        pathspec.PathSpec.from_lines("gitwildmatch", exclude_patterns) if exclude_patterns else None
-    )
     engine = create_engine(resolve_db_url(Path(repo_path)))
     try:
         await init_db(engine)
@@ -181,7 +177,7 @@ async def rescore_health_from_store(
             repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
             with timed(stage_timings, "inputs"):
                 git_meta_map, excluded_paths = await _load_git_meta(
-                    session, repo.id, repo_path, parsed_files, exclude_spec, blame
+                    session, repo.id, repo_path, parsed_files, exclude_patterns, blame
                 )
                 stored_blame_findings = await _stored_blame_findings(session, repo.id)
                 stored_function_churn, _ = await get_repo_function_churn(session, repo.id)
@@ -193,6 +189,7 @@ async def rescore_health_from_store(
                     repo_path,
                     parsed_files,
                     added=left_out is not None and left_out.added,
+                    log=log,
                 )
             report = _analyze(
                 repo_path,
@@ -210,11 +207,12 @@ async def rescore_health_from_store(
                 report.function_churn = None
             if left_out is not None:
                 report.follow_change(left_out.file_diffs, left_out.base_ref)
-                report.departed_functions = left_out.departed
             log(
                 f"Health re-score: [cyan]{len(parsed_files)} files[/cyan], "
                 f"[yellow]{len(report.findings)} findings[/yellow]"
             )
+            if report.clone_note:
+                log(f"[yellow]{report.clone_note}[/yellow]")
             await _save_rescore(
                 session,
                 repo,
@@ -257,13 +255,14 @@ async def score_left_out(
     parsed_files: list,
     *,
     failed_steps: list[str] | None = None,
+    degraded: list[str] | None = None,
     rewrite_since: datetime | None = None,
     log: LogFn | None = None,
 ) -> None:
     """Run and store the pass *left_out* for a re-score that failed.
 
     The stored rows are then those of an update without a re-score. When this fails too,
-    or could not read all, *failed_steps* names it as that update would.
+    or could not read all, *failed_steps* and *degraded* name it as that update would.
     ``rewrite_since`` is :func:`rescore_health_from_store`'s.
     """
     log = log or _noop_log
@@ -281,8 +280,11 @@ async def score_left_out(
         report, scored = None, False
     if report is None:
         await _check_run_evidence(repo_path, log)
-    if not scored and failed_steps is not None:
-        failed_steps.append("Health analysis")
+    if not scored:
+        if failed_steps is not None:
+            failed_steps.append("Health analysis")
+        if degraded is not None:
+            degraded.append("Health analysis: the changed files were not all scored")
 
 
 async def _store_left_out(
@@ -299,6 +301,7 @@ async def _store_left_out(
         init_db,
         upsert_repository,
     )
+    from repowise.core.persistence.crud.analysis.function_facts import settle_gone_rows
     from repowise.core.persistence.database import resolve_db_url
     from repowise.core.pipeline.index_persistence import (
         IndexWrite,
@@ -306,16 +309,16 @@ async def _store_left_out(
         publish_index_persistence,
     )
     from repowise.core.pipeline.persist import (
+        _FileLiveness,
         persist_symbol_analysis,
         refresh_governance_findings,
         snapshot_health_from_store,
     )
 
     from .graph_seed import save_health_usage
-    from .health import persist_partial_health
+    from .health import compose_refactoring_queue, persist_partial_health
+    from .loaders import gone_files
 
-    # Their rows are pruned by now.
-    report.departed_functions = left_out.departed
     changed = {fd.path for fd in left_out.file_diffs}
     unmeasured = changed.difference(left_out.measured)
     engine = create_engine(resolve_db_url(Path(repo_path)))
@@ -327,10 +330,19 @@ async def _store_left_out(
             await persist_symbol_analysis(
                 session, repo_id, [pf for pf in parsed_files if pf.file_info.path in unmeasured]
             )
-            await persist_partial_health(session, repo_id, report, repo_path)
+            owed = await persist_partial_health(
+                session, repo_id, report, repo_path, compose_queue=False
+            )
+            if not report.incomplete:
+                # The prune kept them for the write above to read. One not committed waits on.
+                gone = gone_files(left_out.file_diffs, parsed_files)
+                waiting = _FileLiveness(repo_path).named_again(gone, owed=False)
+                await settle_gone_rows(session, repo_id, gone, waiting)
             await snapshot_health_from_store(session, repo_id, rewrite_since=rewrite_since)
             # Both read the health rows, and ran before these were there.
-            await refresh_governance_findings(session, repo_id)
+            await refresh_governance_findings(session, repo_id, recompose_queue=not owed)
+            if owed:
+                await compose_refactoring_queue(session, repo_id)
             await apply_index_persistence(
                 session,
                 repo_id,
@@ -376,14 +388,17 @@ async def _load_git_meta(
     repo_id: str,
     repo_path: Any,
     parsed_files: list,
-    exclude_spec: Any,
+    exclude_patterns: list[str],
     blame: Mapping[str, dict[str, Any]] | None = None,
 ) -> tuple[dict, list[str]]:
     """Stored git metadata for the analyzer, and the excluded paths deleted from the store."""
     from sqlalchemy import select
 
     from repowise.core.analysis.health.history_refresh import git_meta_rows_to_map
-    from repowise.core.persistence.crud._shared import _batch_delete_in
+    from repowise.core.persistence.crud import (
+        delete_excluded_git_metadata,
+        recompute_git_percentiles,
+    )
     from repowise.core.persistence.models import GitMetadata
     from repowise.core.pipeline.resume.rehydrate import (
         attach_commit_set_blame,
@@ -391,25 +406,17 @@ async def _load_git_meta(
     )
     from repowise.core.workspace.update.state import read_repo_state
 
-    rows = await session.execute(select(GitMetadata).where(GitMetadata.repository_id == repo_id))
-    git_rows = list(rows.scalars().all())
-
-    def excluded(path: str) -> bool:
-        return exclude_spec is not None and exclude_spec.match_file(path)
-
-    excluded_paths = [gm.file_path for gm in git_rows if excluded(gm.file_path)]
+    excluded_paths = await delete_excluded_git_metadata(
+        session, repo_id, repo_path, exclude_patterns
+    )
     if excluded_paths:
-        await _batch_delete_in(
-            session,
-            GitMetadata,
-            GitMetadata.file_path,
-            excluded_paths,
-            prefilter=(GitMetadata.repository_id == repo_id,),
-        )
+        # The files left were ranked among the deleted ones, which hid hotspots.
+        await recompute_git_percentiles(session, repo_id)
+    git_rows = await session.scalars(select(GitMetadata).where(GitMetadata.repository_id == repo_id))
 
     # Every stored column, so a gate added with a new column reaches the
     # detectors here as it does on a full index.
-    git_meta_map = git_meta_rows_to_map(gm for gm in git_rows if not excluded(gm.file_path))
+    git_meta_map = git_meta_rows_to_map(git_rows)
     for path, signals in (blame or {}).items():
         if path in git_meta_map:
             git_meta_map[path].update(signals)

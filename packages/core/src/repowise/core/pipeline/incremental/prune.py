@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -186,8 +186,13 @@ async def prune_deleted_files(
     left_index: set[str] | None = None,
     outside_links: set[str] | None = None,
     held: HeldPrune | None = None,
+    unpaired: Collection[str] = (),
+    compose_queue: bool = True,
 ) -> None:
     """Drop file-scoped rows for deleted files, then rebuild the queues built from them.
+
+    Without *compose_queue* the caller composes the refactoring queue after this, when
+    *pruned* holds a file.
 
     Shared by every update writer. Liveness is asked of disk and git, never of
     this run's parse (see prune_deleted_file_rows).
@@ -200,9 +205,11 @@ async def prune_deleted_files(
     sources); they fail every liveness test, and edges deleted with them are
     not rebuilt afterwards. A graph that cannot be read skips the prune.
 
-    *left_index*, *outside_links* and *held* are passed through: see prune_deleted_file_rows.
+    *left_index*, *outside_links*, *held* and *unpaired* are passed through: see prune_deleted_file_rows.
     """
     pruned_count = 0
+    # Each part in a savepoint: a failed one leaves no half-pruned tables, and on Postgres
+    # its failed statement does not fail every later one.
     try:
         from repowise.core.pipeline.persist import prune_deleted_file_rows
 
@@ -212,16 +219,18 @@ async def prune_deleted_files(
             if data.get("node_type", "file") == "file"
         }
         with timed(timings, "persist.prune"):
-            pruned_count, refusals = await prune_deleted_file_rows(
-                session,
-                repo_id,
-                repo_path,
-                live_hint=live_hint,
-                pruned=pruned,
-                left_index=left_index,
-                outside_links=outside_links,
-                held=held,
-            )
+            async with session.begin_nested():
+                pruned_count, refusals = await prune_deleted_file_rows(
+                    session,
+                    repo_id,
+                    repo_path,
+                    live_hint=live_hint,
+                    pruned=pruned,
+                    left_index=left_index,
+                    outside_links=outside_links,
+                    held=held,
+                    unpaired=unpaired,
+                )
         if pruned_count:
             log(f"Pruned rows for [cyan]{pruned_count}[/cyan] deleted file(s)")
         for refusal in refusals:
@@ -243,7 +252,8 @@ async def prune_deleted_files(
         from repowise.core.pipeline.persist import prune_absent_synthetic_nodes
 
         with timed(timings, "persist.prune"):
-            await prune_absent_synthetic_nodes(session, repo_id, graph_builder)
+            async with session.begin_nested():
+                await prune_absent_synthetic_nodes(session, repo_id, graph_builder)
     except Exception as exc:
         skip(SYNTHETIC_PRUNE_STEP, exc)
 
@@ -252,7 +262,7 @@ async def prune_deleted_files(
     # The git step ranks the table without the files this range deleted; a row the
     # prune removed on other evidence moves the ranks again, and the
     # percentile-gated history markers with them. Both or neither, so the findings match
-    # the ranks; in a savepoint, or on Postgres a failed statement would take the prune down.
+    # the ranks.
     try:
         from repowise.core.persistence.crud import recompute_git_percentiles
 
@@ -285,8 +295,9 @@ async def prune_deleted_files(
                     plan_policy=getattr(health_report, "performance_plan_policy", None),
                     execution_roles=getattr(health_report, "execution_roles", None),
                 )
-                await finalize_refactoring_opportunities(
-                    session, repo_id, analyzed_commit=analyzed_commit
-                )
+                if compose_queue:
+                    await finalize_refactoring_opportunities(
+                        session, repo_id, analyzed_commit=analyzed_commit
+                    )
     except Exception as exc:
         skip("Queue rebuild after prune", exc)

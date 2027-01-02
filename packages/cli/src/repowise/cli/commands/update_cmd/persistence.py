@@ -35,7 +35,7 @@ from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
 )
-from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline import PhaseTimings, stamp_timings, timed
 from repowise.core.pipeline.incremental.prune import (
     PRUNE_REFUSED_AT,
     PruneHoldError,
@@ -45,14 +45,17 @@ from repowise.core.pipeline.incremental.prune import (
 )
 from repowise.core.pipeline.incremental.repair import record_repair_marker, settle_health
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
+    LeftOutPass,
     RescoreCoverage,
     rescore_health_from_store,
+    score_left_out,
 )
 from repowise.core.pipeline.incremental.rescore import (
     coverage_for_rescore as _coverage_for_rescore,  # noqa: F401 (re-export)
 )
 
 from .incremental import _build_repo_graph
+from .wiki_refresh import owe_wiki_refresh, settle_wiki_refresh
 
 log = structlog.get_logger(__name__)
 
@@ -398,7 +401,9 @@ def _rescore_stale_findings(
     source_map: dict | None,
     exclude_patterns: list[str] | None,
     force_full_rescore: bool,
+    left_out: LeftOutPass | None,
     failed_steps: list[str],
+    degraded: list[str],
     timings: PhaseTimings | None,
     write_began: datetime,
 ) -> tuple[Any, Any, Any]:
@@ -414,9 +419,8 @@ def _rescore_stale_findings(
     # invalidates every persisted score, and the partial health update above
     # only reached the changed files.
     last_full_rescore_at = state.get("last_full_rescore_at")
-    health_analyzer_version = state.get("health_analyzer_version")
     rescored = False
-    if force_full_rescore or full_rescore_due(state, head_ts):
+    if force_full_rescore or left_out is not None or full_rescore_due(state, head_ts):
         with timed(timings, "rescore"):
             rescored = run_decay_health_rescore(
                 repo_path,
@@ -425,7 +429,12 @@ def _rescore_stale_findings(
                 exclude_patterns or [],
                 timings=timings,
                 rewrite_since=write_began,
+                left_out=left_out,
+                failed_steps=failed_steps,
+                degraded=degraded,
+                state=state,
             )
+    health_analyzer_version = state.get("health_analyzer_version")
     # The re-score reads git rows from the store: scored over rows that did not
     # land, it is not stamped, so the next update re-scores after the repair.
     if rescored and "Git persist" not in failed_steps:
@@ -438,6 +447,7 @@ def _rescore_stale_findings(
 
         health_analyzer_version = HEALTH_ANALYZER_VERSION
         settle_health(failed_steps)
+        settle_wiki_refresh(state)
     if force_full_rescore and not rescored:
         raise RuntimeError(
             "Configuration-triggered health re-score failed; the previous "
@@ -663,6 +673,11 @@ def _stamp_scope(repo_path: Any, new_state: dict, failed_steps: list[str]) -> No
     )
 
 
+#: ``state.json`` key: the commit whose run last tried to write the file pages that
+#: are missing. Absent when none is, as after a full index.
+FILE_PAGE_FILL_KEY = "file_page_fill_commit"
+
+
 def stamp_file_page_scope(
     repo_path: Any,
     state: dict,
@@ -681,6 +696,8 @@ def stamp_file_page_scope(
     if counted is None:
         return
     eligible, page_paths = counted
+    if eligible <= page_paths:
+        state.pop(FILE_PAGE_FILL_KEY, None)
     config = load_config(repo_path)
     stamp_index_scope(
         state,
@@ -736,7 +753,9 @@ def _eligible_and_paged(
         return None
     page_paths, hotspots = stored
     for path, meta in (git_meta_map or {}).items():
-        if meta.get("is_hotspot"):
+        if "is_hotspot" not in meta:
+            continue  # an untouched file's row names the flag only when it moved
+        if meta["is_hotspot"]:
             hotspots.add(path)
         else:
             hotspots.discard(path)
@@ -814,7 +833,6 @@ def _persist_index_only_update(
     partial_health_report: Any,
     state: dict,
     head: str | None,
-    start: float,
     changed_paths: list[str],
     doc_drift_report: Any | None = None,
     file_diffs: list | None = None,
@@ -828,6 +846,7 @@ def _persist_index_only_update(
     exclude_patterns: list[str] | None = None,
     head_ts: float | None = None,
     force_full_rescore: bool = False,
+    left_out_health: LeftOutPass | None = None,
     full_git_summary: Any | None = None,
     reconcile_full_scope: bool = False,
     full_generation_page_ids: set[str] | None = None,
@@ -849,7 +868,7 @@ def _persist_index_only_update(
     health_failed: bool = False,
 ) -> None:
     """Persist the index-only update (graph + symbols + git + dead-code + health + KG),
-    save state, and print the completion line. No LLM regeneration.
+    and save state. No LLM regeneration. The caller shows the completion panel.
 
     ``force_full_rescore`` runs the full health re-score regardless of the
     periodic gate. Set by the config-changed caller, which relies on this path
@@ -908,6 +927,7 @@ def _persist_index_only_update(
             changed_paths,
             dead_code_failed=dead_code_failed,
             health_failed=health_failed,
+            left_out=left_out_health,
             doc_drift_report=doc_drift_report,
             file_diffs=file_diffs,
             knowledge_graph_result=knowledge_graph_result,
@@ -950,7 +970,9 @@ def _persist_index_only_update(
             source_map=source_map,
             exclude_patterns=exclude_patterns,
             force_full_rescore=force_full_rescore,
+            left_out=left_out_health,
             failed_steps=failed_steps,
+            degraded=degraded,
             timings=timings,
             write_began=write_began,
         )
@@ -1050,31 +1072,15 @@ def _persist_index_only_update(
             degraded.append(f"Knowledge-graph export: {exc}")
     if timings is not None:
         timings.stop("run")
-        new_state["phase_timings"] = timings.totals
+        stamp_timings(
+            new_state, timings.totals, timings.cpu_totals, pages_rendered=pages_rendered
+        )
     _stamp_scope(repo_path, new_state, failed_steps)
     stamp_file_page_scope(repo_path, new_state, parsed_files, graph_builder, git_meta_map)
     save_state(repo_path, new_state)
     from repowise.core.ingestion.content_baseline import advance_baseline
 
     advance_baseline(repo_path, head, content_snapshot, clean=content_clean)
-    elapsed = time.monotonic() - start
-    from repowise.core.index_scope import upgrade_command
-
-    from .reporting import show_index_only_completion
-
-    show_index_only_completion(
-        graph_builder=graph_builder,
-        dead_code_report=dead_code_report,
-        changed_count=len(changed_paths),
-        git_files=len(git_meta_map or {}),
-        elapsed=elapsed,
-        degraded=degraded,
-        pages_rendered=pages_rendered,
-        template_wiki=template_wiki,
-        changed_paths=changed_paths,
-        upgrade_command=upgrade_command(new_state.get("index_scope")),
-        ladder_step=_ladder_step(repo_path),
-    )
 
 
 def _ladder_step(repo_path: Path) -> tuple[str, str] | None:
@@ -1219,6 +1225,7 @@ async def _rescore_health_from_db(
     *,
     timings: PhaseTimings | None = None,
     rewrite_since: datetime | None = None,
+    left_out: LeftOutPass | None = None,
 ) -> None:
     """Full-replace health re-score reading git metadata from the DB.
 
@@ -1237,6 +1244,7 @@ async def _rescore_health_from_db(
         timings=timings,
         snapshot=True,
         rewrite_since=rewrite_since,
+        left_out=left_out,
     )
 
 
@@ -1258,8 +1266,6 @@ def _run_full_health_rescore(
     is not re-detected; on failure leaves the fingerprint so the next update
     retries.
     """
-    import time
-
     start = time.monotonic()
 
     # Share the rebuild path with the incremental update so both produce the
@@ -1317,9 +1323,10 @@ def _run_full_health_rescore(
     rescored_at = head_commit_ts(repo_path)
     if rescored_at is not None:
         new_state["last_full_rescore_at"] = rescored_at
+    owe_wiki_refresh(new_state)
     if timings is not None:
         timings.stop("run")
-        new_state["phase_timings"] = timings.totals
+        stamp_timings(new_state, timings.totals, timings.cpu_totals)
     from repowise.core.index_scope import stamp_index_scope
 
     stamp_index_scope(
@@ -1370,22 +1377,6 @@ def parser_changed(repo_path: Path) -> bool:
     from repowise.core.pipeline.persist import graph_outdated
 
     return graph_outdated(repo_path)
-
-
-def coverage_unread(repo_path: Path) -> bool:
-    """Whether ``coverage add`` stored percentages the health rows do not have yet."""
-    from repowise.core.persistence.crud import files_scored_with_other_coverage
-    from repowise.core.persistence.crud.repository import read_repo_store
-
-    try:
-        return bool(
-            read_repo_store(
-                repo_path, lambda db, repo: files_scored_with_other_coverage(db, repo.id)
-            )
-        )
-    except Exception as exc:
-        log.debug("coverage_unread_check_failed", error=str(exc))
-        return False
 
 
 def renderer_changed(
@@ -1446,6 +1437,10 @@ def run_decay_health_rescore(
     *,
     timings: PhaseTimings | None = None,
     rewrite_since: datetime | None = None,
+    left_out: LeftOutPass | None = None,
+    failed_steps: list[str] | None = None,
+    degraded: list[str] | None = None,
+    state: dict | None = None,
 ) -> bool:
     """Periodic full health re-score off the already-built graph (#728).
 
@@ -1453,7 +1448,10 @@ def run_decay_health_rescore(
     and reads the just-refreshed git_metadata from the DB, so idle files' health
     findings recover in lockstep with their decayed inputs. Best-effort: returns
     True on success so the caller can stamp ``last_full_rescore_at``; a failure
-    is logged and leaves the stamp so the next update retries.
+    is logged and leaves the stamp so the next update retries. The changed files
+    then get the pass that was *left_out* for this one; one that fails too is named
+    in *failed_steps* and *degraded*, as it is on an update without a re-score. *state* then owes the
+    re-score, whatever the week says.
     """
     try:
         run_async(
@@ -1464,12 +1462,27 @@ def run_decay_health_rescore(
                 exclude_patterns,
                 timings=timings,
                 rewrite_since=rewrite_since,
+                left_out=left_out,
             )
         )
         return True
     except Exception as exc:
         console.print(f"[yellow]Idle-file health re-score skipped: {exc}[/yellow]")
-        return False
+    if left_out is not None:
+        if state is not None:
+            state["health_analyzer_version"] = 0
+        run_async(
+            score_left_out(
+                repo_path,
+                left_out,
+                parsed_files or [],
+                failed_steps=failed_steps,
+                degraded=degraded,
+                rewrite_since=rewrite_since,
+                log=console.print,
+            )
+        )
+    return False
 
 
 def run_full_security_rescan(

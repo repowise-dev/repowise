@@ -14,10 +14,10 @@ Every rewrite also carries each function's lineage from the rows it replaces
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, delete, insert, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, exists, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.ingestion.symbol_identity import file_of_symbol
@@ -129,6 +129,36 @@ async def delete_file_rows(session: AsyncSession, repository_id: str, paths: Ite
         await session.execute(delete(FunctionFact).where(clause))
 
 
+async def settle_gone_rows(
+    session: AsyncSession, repository_id: str, gone: set[str], waiting: Collection[str]
+) -> None:
+    """After a complete write: delete the rows of the *gone* files, but for the *waiting*
+    ones, where only a function whose lineage went on elsewhere has nothing to wait for."""
+    await delete_file_rows(session, repository_id, gone.difference(waiting))
+    if not waiting:
+        return
+    from ....analysis.lineage import mint_lineage
+
+    held = {
+        # Stored before lineage was: the id the pairing gave it.
+        body.symbol_id: body.lineage_id or mint_lineage(body.symbol_id, None)
+        for body in await stored_bodies(session, repository_id, waiting)
+    }
+    carried = {
+        body.lineage_id
+        for body in await stored_bodies(session, repository_id, None)
+        if body.symbol_id not in held
+    }
+    done = [symbol_id for symbol_id, lineage in held.items() if lineage in carried]
+    for i in range(0, len(done), _CHUNK):
+        await session.execute(
+            delete(FunctionFact).where(
+                FunctionFact.repository_id == repository_id,
+                FunctionFact.symbol_id.in_(done[i : i + _CHUNK]),
+            )
+        )
+
+
 async def get_file_facts(
     session: AsyncSession, repository_id: str, paths: Iterable[str]
 ) -> list[FunctionFact]:
@@ -148,7 +178,6 @@ async def write_function_facts(
     roles: ExecutionRoles | None = None,
     tests: FunctionTests | None = None,
     departed: Iterable[str] = (),
-    pruned: Iterable[FunctionBody] = (),
     renames: Mapping[str, str] | None = None,
     commit: str | None = None,
     similar: SimilarFn | None = None,
@@ -160,17 +189,15 @@ async def write_function_facts(
     Each new row inherits the lineage of the replaced row it continues
     (``analysis.lineage.pair_lineage``). *departed* names deleted or renamed-away
     files whose stored rows may be where a function came from; they are read,
-    not deleted; *pruned* are such rows, read before a prune took them. *renames*
-    maps old paths to new, *commit* is the commit analysed, and *similar*
-    compares a moved function's old and new bodies.
+    not deleted. *renames* maps old paths to new, *commit* is the commit analysed,
+    and *similar* compares a moved function's old and new bodies.
     """
     # Here, not at module level: the move passes import the health analyzer,
     # which imports this package.
     from ....analysis.lineage import FunctionBody, pair_lineage
 
     paths = None if file_paths is None else [*file_paths, *departed]
-    # A stored row wins over one read earlier under the same id.
-    old = [*pruned, *await stored_bodies(session, repository_id, paths)]
+    old = await stored_bodies(session, repository_id, paths)
     if file_paths is None:
         await session.execute(delete(FunctionFact).where(FunctionFact.repository_id == repository_id))
     else:
@@ -199,10 +226,28 @@ async def write_function_facts(
     return len(fresh)
 
 
+def in_index() -> ColumnElement[bool]:
+    """Whether a stored row's function is in the graph.
+
+    The rows of a file that is gone wait for the health write that pairs them
+    (``prune_deleted_file_rows``), and a reader that does not start from the graph
+    must not take them for current code.
+    """
+    return exists().where(
+        GraphNode.repository_id == FunctionFact.repository_id,
+        GraphNode.node_id == FunctionFact.symbol_id,
+    )
+
+
 async def stored_bodies(
-    session: AsyncSession, repository_id: str, paths: Iterable[str] | None
+    session: AsyncSession,
+    repository_id: str,
+    paths: Iterable[str] | None,
+    *,
+    indexed: bool = False,
 ) -> list[FunctionBody]:
-    """The stored body and lineage of each function in *paths* (every one when ``None``)."""
+    """The stored body and lineage of each function in *paths* (every one when ``None``);
+    with *indexed*, of those the graph holds (:func:`in_index`)."""
     from ....analysis.lineage import FunctionBody
 
     columns = (
@@ -218,7 +263,9 @@ async def stored_bodies(
     )
     out: list[FunctionBody] = []
     for clause in clauses:
-        out.extend(FunctionBody(*row) for row in await session.execute(select(*columns).where(clause)))
+        query = select(*columns).where(clause)
+        rows = await session.execute(query.where(in_index()) if indexed else query)
+        out.extend(FunctionBody(*row) for row in rows)
     return out
 
 
@@ -306,7 +353,7 @@ async def _write_moved(
 async def get_function_facts(
     session: AsyncSession, repository_id: str, symbol_ids: Iterable[str]
 ) -> dict[str, FunctionFact]:
-    """The stored rows for *symbol_ids*, by symbol id."""
+    """The stored rows for *symbol_ids*, by symbol id, of those the graph holds."""
     ids = sorted(set(symbol_ids))
     out: dict[str, FunctionFact] = {}
     for i in range(0, len(ids), _CHUNK):
@@ -314,6 +361,7 @@ async def get_function_facts(
             select(FunctionFact).where(
                 FunctionFact.repository_id == repository_id,
                 FunctionFact.symbol_id.in_(ids[i : i + _CHUNK]),
+                in_index(),
             )
         )
         out.update((row.symbol_id, row) for row in result.scalars())
@@ -338,6 +386,7 @@ async def tests_for_functions(
             select(FunctionFact.symbol_id, FunctionFact.tests_json).where(
                 FunctionFact.repository_id == repository_id,
                 FunctionFact.symbol_id.in_(ids[i : i + _CHUNK]),
+                in_index(),
             )
         )
         out.update(_decoded(result.all(), k))

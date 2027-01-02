@@ -341,16 +341,23 @@ async def stored_symbol_complexity(session: Any, repo_id: str) -> dict[str, int]
 
 
 def apply_stored_complexity(
-    parsed_files: list[Any] | None, stored: dict[str, int], skip_paths: set[str] | frozenset = frozenset()
+    parsed_files: list[Any] | None,
+    stored: dict[str, int],
+    skip_paths: set[str] | frozenset = frozenset(),
+    *,
+    repo_path: Any | None = None,
 ) -> None:
     """Set each symbol's ``complexity_estimate`` from *stored*, outside *skip_paths*.
 
     A parse leaves every symbol at the parser default and only health analysis
     measures complexity. An update analyses the changed files alone, so they go
-    in *skip_paths* and keep the values this run measured.
+    in *skip_paths* and keep the values this run measured. With *repo_path*, files
+    where symbols share an id are measured instead: *stored* has one value for them all.
     """
-    for pf in parsed_files or []:
-        if pf.file_info.path in skip_paths:
+    files = [pf for pf in parsed_files or [] if pf.file_info.path not in skip_paths]
+    measured = _measure_shared_ids(repo_path, files) if repo_path is not None else set()
+    for pf in files:
+        if pf.file_info.path in measured:
             continue
         for sym in pf.symbols:
             sid = getattr(sym, "id", None) or make_symbol_id(pf.file_info.path, sym.name)
@@ -358,8 +365,39 @@ def apply_stored_complexity(
                 sym.complexity_estimate = value
 
 
+def _measure_shared_ids(repo_path: Any, files: list[Any]) -> set[str]:
+    """Measure the *files* where symbols share an id (an overload set, a function defined
+    twice); returns those measured. Best effort: the others read the stored value."""
+    shared = [pf for pf in files if len({s.id for s in pf.symbols}) < len(pf.symbols)]
+    if not shared:
+        return set()
+    from pathlib import Path
+
+    import networkx as nx
+
+    from repowise.core.analysis.health import HealthAnalyzer
+    from repowise.core.analysis.health.config import HealthConfig
+
+    paths = [pf.file_info.path for pf in shared]
+    try:
+        return HealthAnalyzer(
+            nx.DiGraph(),
+            parsed_files=shared,
+            duplication_cache_dir=Path(repo_path) / ".repowise",
+            repo_root=repo_path,
+        ).measure_complexity(HealthConfig.analyzer_config(repo_path, paths), set(paths))
+    except Exception as exc:
+        logger.debug("shared_id_complexity_not_measured", error=str(exc))
+        return set()
+
+
 async def restore_stored_complexity(
-    session: Any, repo_id: str, parsed_files: list[Any] | None, measured_paths: list[str]
+    session: Any,
+    repo_id: str,
+    parsed_files: list[Any] | None,
+    measured_paths: list[str],
+    *,
+    repo_path: Any | None = None,
 ) -> None:
     """Give the symbols outside *measured_paths* the complexity their last health run measured.
 
@@ -370,7 +408,9 @@ async def restore_stored_complexity(
     """
     if parsed_files:
         stored = await stored_symbol_complexity(session, repo_id)
-        apply_stored_complexity(parsed_files, stored, set(measured_paths or ()))
+        apply_stored_complexity(
+            parsed_files, stored, set(measured_paths or ()), repo_path=repo_path
+        )
 
 
 async def persist_symbol_analysis(
@@ -463,6 +503,8 @@ async def prune_absent_graph_rows(
     repo_id: str,
     node_ids: set[str],
     edge_rows: list[dict],
+    *,
+    keep_edge_types: frozenset[str] = frozenset(),
 ) -> tuple[int, int]:
     """Delete this repo's ``graph_edges`` / ``graph_nodes`` the fresh graph lacks.
 
@@ -473,7 +515,10 @@ async def prune_absent_graph_rows(
     ``external:...`` target sat beside its resolved edge. Full runs only: the
     authority is "absent from this run's complete graph", the same rule as
     :func:`_prune_stale_file_rows`. Incremental updates use the file-scoped
-    reconcilers instead and never call this.
+    reconcilers instead, except one that has no snapshot
+    (:func:`prune_graph_rows_without_snapshot`).
+
+    An absent edge of *keep_edge_types* stays while both its ends are in the graph.
 
     Runs in the caller's session, so the prune commits or rolls back together
     with the upsert it follows. Edges go before nodes (no FK cascade between
@@ -510,6 +555,7 @@ async def prune_absent_graph_rows(
         edge_id
         for edge_id, source, target, edge_type in edge_rows_db
         if (source, target, edge_type) not in fresh_edges
+        and not (edge_type in keep_edge_types and source in node_ids and target in node_ids)
     ]
     for i in range(0, len(stale_edge_ids), _PRUNE_CHUNK):
         await session.execute(
@@ -533,6 +579,40 @@ async def prune_absent_graph_rows(
             nodes=len(stale_node_ids),
         )
     return len(stale_edge_ids), len(stale_node_ids)
+
+
+async def prune_graph_rows_without_snapshot(
+    session: Any, repo_id: str, graph_builder: Any, parsed_files: list[Any], uncommitted: set[str]
+) -> None:
+    """Match the stored graph to an update's full build that had no snapshot to compare with.
+
+    A file that leaves the index but not the disk keeps its rows, which the next
+    snapshot carries. Without one nothing can: the counts differ, no snapshot is
+    saved, and every later update rebuilds in full. A short graph prunes nothing, nor
+    does a file that left through an *uncommitted* edit: undone, no diff would name it.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GraphNode
+
+    from .co_change_edges import _CO_CHANGES
+
+    if not _graph_is_complete(graph_builder, parsed_files):
+        return
+    graph = graph_builder.graph()
+    if unsettled := uncommitted - set(graph.nodes):
+        stored = select(GraphNode.node_id).where(GraphNode.repository_id == repo_id)
+        if not unsettled.isdisjoint((await session.execute(stored)).scalars()):
+            return
+    # A walk that found no pair to replace leaves the graph without the stored ones.
+    walked = getattr(graph_builder, "co_change_edges_complete", False)
+    await prune_absent_graph_rows(
+        session,
+        repo_id,
+        set(graph.nodes),
+        [_edge_row(u, v, data) for u, v, data in graph.edges(data=True)],
+        keep_edge_types=frozenset() if walked else frozenset({_CO_CHANGES}),
+    )
 
 
 async def prune_absent_symbol_rows(

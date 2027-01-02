@@ -40,7 +40,7 @@ export function connectionsOf(links: readonly SystemLink[]): Connection[] {
 
 const isDeclared = (l: SystemLink) => l.facts.every((f) => f.declared);
 
-/** Links it folds, one way and the other. */
+/** How much it carries, one way and the other. */
 export function connectionCounts({ from, links }: Connection): { there: number; back: number } {
   let [there, back] = [0, 0];
   // A package that is declared and seen in use is one link, not two.

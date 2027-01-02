@@ -33,7 +33,7 @@ describe("ContractAttention", () => {
     const headings = screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent);
     expect(headings[0]).toContain("Could not be matched");
     // The outside host is listed, and left out of the count in the heading.
-    expect(screen.getByText("1 consumer matches no provider")).toBeInTheDocument();
+    expect(screen.getByText("1 unmatched use")).toBeInTheDocument();
     expect(screen.getByText("/r/no_provider/2")).toBeInTheDocument();
     expect(screen.queryByText("/r/external_host/1")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show the 1 call" }));

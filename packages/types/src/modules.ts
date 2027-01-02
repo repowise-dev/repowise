@@ -48,6 +48,8 @@ export interface ModuleHealthDetail extends ModuleHealthSummary {
 export interface ReviewerSuggestion {
   name: string;
   email: string | null;
+  /** The same person's further addresses, counted in this row. Absent on older servers. */
+  other_emails?: string[];
   score: number;
   recent_commits: number;
   owned_paths: string[];

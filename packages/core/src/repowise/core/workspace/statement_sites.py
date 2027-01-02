@@ -45,7 +45,8 @@ vendored and build files issue no production statements and are skipped
 (``code_origin``).
 
 :func:`refresh_statement_sites` is the one entry point the CLI and the hosted
-indexer call, with their own session.
+indexer call, with their own session. A caller that has no reader for the table
+leaves it out with :func:`without_statement_sites`.
 """
 
 from __future__ import annotations
@@ -59,9 +60,11 @@ import re
 import sys
 from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import groupby
+from itertools import chain, groupby
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -93,12 +96,13 @@ from .java_queries import PREFILTER_RE as _JAVA_PREFILTER_RE
 from .java_queries import SUFFIX as _JAVA_SUFFIX
 from .java_queries import read_java_sites
 from .kept_sites import SiteReads
-from .orm_queries import _string, read_orm_sites
+from .orm_queries import FACTS, _string, names_table, read_orm_sites
 from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
 from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
 from .prisma_queries import read_prisma_sites
+from .repo_facts import NEVER_READ, RepoFact, RepoFacts, changed_texts, facts_moved, witness_gone
 from .sql_text import reads_as_sql
-from .sqlalchemy_models import DECLARES_RE, declared_tables
+from .sqlalchemy_models import DECLARES_RE, DECLARES_WORDS, declared_tables, declares_attribute
 from .typeorm_queries import ENTITY_RE as _TYPEORM_ENTITY_RE
 from .typeorm_queries import PREFILTER_RE as _TYPEORM_PREFILTER_RE
 from .typeorm_queries import read_typeorm_sites
@@ -107,9 +111,7 @@ from .unread_files import UnreadFiles
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 15
-#: Origins that never issue a production statement.
-_SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
+STATEMENT_SITES_VERSION = 16
 _SUFFIXES = (".py", ".sql")
 #: A file worth parsing: it names a client call, a model, SQL or a schedule.
 _PREFILTER_RE = re.compile(
@@ -118,13 +120,16 @@ _PREFILTER_RE = re.compile(
     r"|(?<![.\w])(?:select|insert|update|delete)\s*\("
     r"|(?i:[\"']\s*(?:SELECT\s[^\"']*?\bFROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b)"
 )
+#: What :data:`_PREFILTER_RE` cannot match without, as written and in lower case: far
+#: quicker to look for.
+_PREFILTER_PARTS = (".rpc", ".table", ".from_", ".query", *DECLARES_WORDS, "cron.schedule")
+_PREFILTER_WORDS = ("sqlalchemy", "sqlmodel", "select", "insert", "update", "delete")
 #: The files a site can be read in; elsewhere no query is seen.
 STATEMENT_SUFFIXES = frozenset({*_SUFFIXES, *_PRISMA_SUFFIXES, _GO_SUFFIX, _JAVA_SUFFIX})
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
 _IMPORTS_DJANGO_RE = re.compile(
     r"^[ \t]*(?:from[ \t]+django\b|import[ \t][^\n#]*\bdjango\b)", re.MULTILINE
 )
-_CALL_RE = re.compile(r"([A-Za-z_]\w*)\s*\(")
 _CRON_RE = re.compile(r"\bcron\.(schedule|schedule_in_database)\s*\(", re.IGNORECASE)
 _SQL_STRING_RE = re.compile(
     r"\$(?P<tag>(?:[A-Za-z_]\w*)?)\$(?P<dollar>.*?)\$(?P=tag)\$|'(?P<quoted>(?:[^']|'')*)'",
@@ -240,8 +245,10 @@ class _Module:
     partials: dict[str, ast.Call] = field(default_factory=dict)
     #: Per function node, the names its own ``from x import y`` binds (read once).
     local_imports: dict[ast.AST, dict[str, tuple[str, str]]] = field(default_factory=dict)
-    #: Per function node, the names it binds itself (:func:`_local_names`).
-    local_names: dict[ast.AST, frozenset[str]] = field(default_factory=dict)
+    #: Per function node, the names it binds itself (:func:`_local_names`); read on first use.
+    local_names: dict[ast.AST, set[str]] | None = None
+    #: The functions that read ``self`` and those that rebind it (:mod:`.instance_models`).
+    self_uses: tuple[set[ast.AST], set[ast.AST]] | None = None
     _import_aliases: list[tuple[str, str]] | None = None
     _importing: frozenset[ast.AST] | None = None
     _reached_into: frozenset[str] | None = None
@@ -322,6 +329,7 @@ def _parse(path: str, text: str) -> _Module | None:
     except (SyntaxError, ValueError):
         return None
     mod = _Module(path, tree)
+    parents, nodes = mod.parents, mod.nodes
     package = posixpath.dirname(path).replace("/", ".")
     if path.endswith("/__init__.py"):
         package = path[: -len("/__init__.py")].replace("/", ".")
@@ -333,10 +341,10 @@ def _parse(path: str, text: str) -> _Module | None:
         if kind not in _CHILDLESS:
             children = child_nodes(parent)
             for child in children:
-                mod.parents[child] = parent
+                parents[child] = parent
             todo.extend(children)
         if kind in _SCANNED:
-            mod.nodes.append(parent)
+            nodes.append(parent)
         elif isinstance(parent, ast.ClassDef):
             mod.classes.append(parent)
         elif isinstance(parent, (ast.Import, ast.ImportFrom)):
@@ -560,6 +568,38 @@ def _file_references(text: str) -> frozenset[str] | None:
     return frozenset(found)
 
 
+def _times_said(text: str, name: str) -> tuple[int, int]:
+    """How often *text* says *name*, and how often it calls it."""
+    found = re.findall(rf"{name}(?<!\w{name})\b(\s*\()?", text)
+    return len(found), len(found) - found.count("")
+
+
+def _names_uncalled(text: str, name: str) -> bool:
+    """Whether *text*'s code may reach *name* other than by calling it."""
+    said, calls = _times_said(text, name)
+    if said <= calls:
+        return False
+    found = _file_references(text)
+    return found is None or name in found
+
+
+def _may_serve(text: str, name: str) -> bool:
+    """Whether *text* defines, assigns or imports *name*."""
+    word = re.escape(name)
+    serves = rf"(?:class|def)\s+{word}\b|^[^\S\n]*{word}\s*[:=]|\bimport\b[^\n]*(?:\b{word}\b|\*)"
+    return (name in text or "*" in text) and re.search(serves, text, re.M) is not None
+
+
+#: What a file's text may say of a name for an answer to rest on it (``RepoFacts.rests_on``).
+_WITNESS: dict[str, Callable[[str, str], bool]] = {
+    "uncalled": _names_uncalled,
+    "assigns": lambda text, name: name in _ASSIGNED_RE.findall(text),
+    "serves": _may_serve,
+    "declares": declares_attribute,
+    "table": names_table,
+}
+
+
 def _string_names(value: str, by_name: bool) -> list[str]:
     """The names a string reaches code by: the whole string handed to
     ``getattr`` and the like, or the last part of a dotted path."""
@@ -604,16 +644,21 @@ class _Repo:
         self.models: dict[str, str | None] = {}
         self.top_packages = {dotted.split(".")[0] for dotted in self.by_dotted}
         self._unparsed: set[str] = set(self.unread)
-        self._defined_sends: frozenset[str] | None = None
-        #: Per Python file, every name it calls or mentions; read on first use.
-        self._words: dict[str, tuple[Counter[str], Counter[str]]] | None = None
+        #: Per Python file, every name in it; read on first use.
+        self._words: dict[str, frozenset[str]] | None = None
+        #: Per name, how often a file says it and how often it calls it (:meth:`_said`).
+        self._said_in: dict[tuple[str, str], tuple[int, int]] = {}
+        #: Per (file, name), whether the file may serve an import of the name.
+        self._serves: dict[tuple[str, str], bool] = {}
         #: Per Python file not parsed, what its code reaches by name (:func:`_file_references`).
         self._references: dict[str, frozenset[str] | None] = {}
-        self._assigned_names: set[str] | None = None
+        #: Per Python file, the names it assigns; read when one of them is asked for.
+        self._assigned: dict[str, frozenset[str]] = {}
         #: Names a read consulted beyond its helpers and models (classes whose
         #: constructions it read, attributes and methods it looked up): a new
         #: file that names one may change the read (:func:`_record_inputs`).
         self.consulted: set[str] = set()
+        self.facts = RepoFacts(texts, self.origin)
 
     def origin(self, path: str) -> str:
         """*path*'s stored ``code_origin``, else :func:`~repowise.core.code_origin.path_origin`."""
@@ -638,25 +683,32 @@ class _Repo:
             self.modules[path] = parsed
         return self.modules[path]
 
-    def _counts(self) -> dict[str, tuple[Counter[str], Counter[str]]]:
-        """Per Python file, how often each name appears, and how often it is called."""
+    def _named(self) -> dict[str, frozenset[str]]:
+        """Per Python file, every name in its text."""
         if self._words is None:
             self._words = {
-                path: (Counter(_WORD_RE.findall(text)), Counter(_CALL_RE.findall(text)))
+                path: frozenset(_WORD_RE.findall(text))
                 for path, text in self.texts.items()
                 if path.endswith(".py")
             }
         return self._words
 
+    def _said(self, path: str, name: str) -> tuple[int, int]:
+        """How often *path*'s text says *name*, and how often it calls it."""
+        if (path, name) not in self._said_in:
+            self._said_in[path, name] = _times_said(self.texts[path], name)
+        return self._said_in[path, name]
+
     def calling(self, *names: str, calls_only: bool = False) -> list[str]:
         """The Python files not parsed yet that name (or, *calls_only*, call) any of *names*."""
-        wanted = set(names)
+        wanted = frozenset(names)
         return [
             path
-            for path, (words, calls) in self._counts().items()
-            if path not in self.modules
+            for path, words in self._named().items()
+            if not wanted.isdisjoint(words)
+            and path not in self.modules
             and path not in self._unparsed
-            and wanted & (calls.keys() if calls_only else words.keys())
+            and (not calls_only or any(self._said(path, n)[1] for n in wanted & words))
         ]
 
     def named_uncalled(self, name: str) -> bool:
@@ -664,31 +716,36 @@ class _Repo:
         reference). The word count is a floor (a comment or a docstring says
         ``all`` too); a file over it is read for what its code reaches by name.
         A file that could not be read may call it with anything."""
-        return any(
-            (path in self.unread and calls[name])
-            or (words[name] > calls[name] and self._reaches(path, name))
-            for path, (words, calls) in self._counts().items()
-            if path not in self.modules
-        )
+        for path, words in self._named().items():
+            if name not in words or path in self.modules:
+                continue
+            said, calls = self._said(path, name)
+            if path in self.unread and calls:
+                return True
+            if said > calls and self._reaches(path, name):
+                self.facts.rests_on(path, "uncalled", name)
+                return True
+        return False
 
     def assigns(self, name: str) -> bool:
         """Whether a Python file assigns *name* (``name = ...``, ``name: T = ...``):
         then ``mod.name`` may be another callable than the function of that name."""
-        if self._assigned_names is None:
-            self._assigned_names = {
-                found
-                for path, text in self.texts.items()
-                if path.endswith(".py")
-                for found in _ASSIGNED_RE.findall(text)
-            }
-        return name in self._assigned_names
+        for path, words in self._named().items():
+            if name not in words:
+                continue
+            if path not in self._assigned:
+                self._assigned[path] = frozenset(_ASSIGNED_RE.findall(self.texts[path]))
+            if name in self._assigned[path]:
+                self.facts.rests_on(path, "assigns", name)
+                return True
+        return False
 
     def naming(self, name: str) -> list[_Module] | None:
         """Every module whose code names *name*, parsed; None when one that may
         cannot be parsed."""
         out = []
-        for path, (words, _calls) in self._counts().items():
-            if not words[name]:
+        for path, words in self._named().items():
+            if name not in words:
                 continue
             mod = self.module(path)
             if mod is None:
@@ -706,14 +763,7 @@ class _Repo:
 
     def defined_sends(self) -> frozenset[str]:
         """The names of :data:`_WHOLE_TEXT_CALLS` a production function of the repo defines."""
-        if self._defined_sends is None:
-            self._defined_sends = frozenset(
-                name
-                for path, text in self.texts.items()
-                if path.endswith(".py") and self.origin(path) not in ("test", "docs_example")
-                for name in _DEF_SEND_RE.findall(text)
-            )
-        return self._defined_sends
+        return self.facts.get(_DEFINED_SENDS)
 
     def module_named(
         self, dotted: str, importer: str | None = None, name: str | None = None
@@ -743,14 +793,18 @@ class _Repo:
         above = [p for p in paths if importer and _import_root_above(p, dotted, importer)]
         if name is None or len(above) != 1 or _import_root(above[0], dotted) == "":
             return []
-        word = re.escape(name)
         # Another candidate that defines, assigns or imports *name* could serve it.
-        serves = re.compile(
-            rf"(?:class|def)\s+{word}\b|^\s*{word}\s*[:=]|\bimport\b[^\n]*(?:\b{word}\b|\*)", re.M
-        )
-        if any(serves.search(self.texts.get(p, "")) for p in paths if p != above[0]):
+        if any(self._may_serve(p, name) for p in paths if p != above[0]):
             return []
         return above
+
+    def _may_serve(self, path: str, name: str) -> bool:
+        """Whether *path* defines, assigns or imports *name*, as its text says."""
+        if (path, name) not in self._serves:
+            self._serves[path, name] = _may_serve(self.texts.get(path, ""), name)
+            if self._serves[path, name]:
+                self.facts.rests_on(path, "serves", name)
+        return self._serves[path, name]
 
     def graph_target(self, mod: _Module, call: ast.Call) -> _Function | None:
         """The one module-level repo function the stored code graph resolves
@@ -1669,7 +1723,15 @@ _WHOLE_TEXT_CALLS = frozenset(
 )
 #: The sends a SQLAlchemy ``text(...)`` written into them goes out through.
 _TEXT_SENDS = frozenset({"execute", "scalar", "scalars", "stream", "stream_scalars"})
-_DEF_SEND_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_WHOLE_TEXT_CALLS | _TEXT_SENDS))})\s*\(")
+# ``def(?<!\wdef)`` is ``\bdef``: a pattern that opens with plain text is far quicker to search.
+_DEF_SEND_RE = re.compile(
+    rf"def(?<!\wdef)\s+({'|'.join(sorted(_WHOLE_TEXT_CALLS | _TEXT_SENDS))})\s*\("
+)
+_DEFINED_SENDS = RepoFact(
+    "defined_sends",
+    lambda text: sorted(set(_DEF_SEND_RE.findall(text))),
+    lambda found: frozenset(chain.from_iterable(found)),
+)
 
 
 def _whole_statement(repo: _Repo, mod: _Module, node: ast.expr) -> bool:
@@ -1781,12 +1843,23 @@ def _scan(
             if node not in read:
                 _scan_call(repo, mod, node, sites, templates)
             continue
-        if mod.enclosing(node) is None or node in read:
+        if not _may_hold_sql(mod, node) or mod.enclosing(node) is None or node in read:
             continue  # module level: no function issues it
         site = _text_site(repo, mod, node)
         if site is not None:
             sites.append(site)
     return sites, templates
+
+
+def _may_hold_sql(mod: _Module, node: ast.AST) -> bool:
+    """Whether :func:`_text_site` can find a site at *node*, as far as the node says."""
+    if isinstance(node, ast.Name):
+        return node.id in mod.constants or node.id in mod.imports
+    if isinstance(node, ast.Attribute):
+        return node.attr == "query"
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    return isinstance(node, ast.JoinedStr)
 
 
 def _text_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None:
@@ -1908,14 +1981,7 @@ class _Calls:
         self.indexed.add(mod.path)
         for node in mod.nodes:
             if isinstance(node, ast.Call):
-                func = node.func
-                name = (
-                    func.id
-                    if isinstance(func, ast.Name)
-                    else func.attr
-                    if isinstance(func, ast.Attribute)
-                    else None
-                )
+                name = _callee_name(node)
                 if name:
                     self.by_name.setdefault(name, []).append((mod, node))
             elif isinstance(node, (ast.Name, ast.Attribute)) and _named_not_called(mod, node):
@@ -2346,20 +2412,53 @@ def _bound_locally(mod: _Module, at: ast.AST, name: str) -> bool:
     return False
 
 
-def _local_names(mod: _Module, fn: _Function) -> frozenset[str]:
+def _local_names(mod: _Module, fn: _Function) -> Collection[str]:
     """The names *fn* binds itself (read once): its parameters, assignments
     (a comprehension's own target binds only inside it), a nested ``def`` /
     ``class``, ``with ... as`` and ``except ... as``."""
-    found = mod.local_names.get(fn.node)
-    if found is None:
-        names = set(fn.node_params())
-        for node in _own_nodes(fn):
-            names.update(_assigned_names(node))
-            names.update(_bound_by(node))
-            # Left out of its own nodes, but their names are bound here.
-            names.update(filter(None, map(_local_binding, child_nodes(node))))
-        found = mod.local_names[fn.node] = frozenset(names)
-    return found
+    if mod.local_names is None:
+        mod.local_names = _names_by_function(mod)
+    return mod.local_names[fn.node]
+
+
+#: What :func:`_own_nodes` does not go into below a function's own statements.
+_DEFS = frozenset({ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef})
+_CLOSED = _DEFS | {ast.Lambda}
+#: What can bind a name :func:`_local_names` reads.
+_BINDERS = _DEFS | {
+    ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor,
+    ast.withitem, ast.ExceptHandler,
+}  # fmt: skip
+
+
+def _names_by_function(mod: _Module) -> dict[ast.AST, set[str]]:
+    """Per function node, its local names, from one pass over the module."""
+    out: dict[ast.AST, set[str]] = {fn.node: fn.node_params() for fn in mod.functions}
+    for node in mod.parents:
+        kind = type(node)
+        if kind not in _BINDERS:
+            continue
+        holders = _owners(mod, node)
+        if kind in _DEFS:
+            # Left out of the nodes around it, but its name is bound there.
+            holders += _owners(mod, mod.parents[node])
+        if holders:
+            names = [*_assigned_names(node), *_bound_by(node)]
+            for holder in holders:
+                out[holder].update(names)
+    return out
+
+
+def _owners(mod: _Module, node: ast.AST) -> list[ast.AST]:
+    """The functions *node* is one of the :func:`_own_nodes` of."""
+    out: list[ast.AST] = []
+    while (parent := mod.parents.get(node)) is not None:
+        if parent in mod.function_of and isinstance(node, ast.stmt):
+            out.append(parent)
+        if type(node) in _CLOSED:
+            break
+        node = parent
+    return out
 
 
 def _assigned_names(node: ast.AST) -> list[str]:
@@ -2582,7 +2681,7 @@ def _resolve_call(
 
 def read_python_sites(
     texts: Mapping[str, str],
-    inputs: dict[str, list[str]] | None = None,
+    inputs: dict[str, Any] | None = None,
     graph: GraphCalls | None = None,
     origins: Mapping[str, str] | None = None,
 ) -> list[StatementSite]:
@@ -2591,7 +2690,8 @@ def read_python_sites(
     Pure. Sites carry no ``symbol_id`` yet (see :func:`attach_functions`).
     *inputs*, when given, is filled with what the read depended on: the
     ``files`` it parsed and the ``names`` (helpers, models, SQL constants)
-    whose new callers or readers would add a site. *graph*: the stored code
+    whose new callers or readers would add a site, and the ``facts`` it took from
+    the text of every file, with its ``witnesses`` (:mod:`.repo_facts`). *graph*: the stored code
     graph's calls (:func:`graph_calls`), which place a helper's callers the
     module's own imports do not (a package re-export). *origins*: the stored
     ``code_origin`` of *texts*' paths; a path without one reads its origin from the path.
@@ -2603,7 +2703,7 @@ def read_python_sites(
 
 def _read_python(
     texts: Mapping[str, str],
-    inputs: dict[str, list[str]] | None,
+    inputs: dict[str, Any] | None,
     unread: UnreadFiles,
     graph: GraphCalls | None = None,
     origins: Mapping[str, str] | None = None,
@@ -2635,7 +2735,7 @@ def _read_python(
 
 
 def _record_inputs(
-    inputs: dict[str, list[str]],
+    inputs: dict[str, Any],
     repo: _Repo,
     names: list[str],
     calls: _Calls,
@@ -2649,11 +2749,26 @@ def _record_inputs(
     attrs = {rel.key.rpartition("::")[2] for rel in rels if rel.reads is not None}
     inputs["names"] = sorted({*names, *attrs, *repo.consulted})
     inputs["helpers"] = sorted(calls.searched)
+    inputs["facts"] = repo.facts.noted
+    inputs["witnesses"] = {
+        path: sorted(rests)
+        for path, rests in sorted(repo.facts.witnesses.items())
+        if path not in repo.modules  # a parsed file's change always reads again
+    }
+
+
+def _may_hold_sites(text: str) -> bool:
+    """Whether a Python file is one the prefilter reads (:data:`_PREFILTER_RE`)."""
+    if not any(part in text for part in _PREFILTER_PARTS):
+        lower = text.lower()
+        if not any(word in lower for word in _PREFILTER_WORDS):
+            return False
+    return _PREFILTER_RE.search(text) is not None
 
 
 def _parse_wanted(repo: _Repo, texts: Mapping[str, str]) -> tuple[list[str], list[str]]:
     """The files to scan, parsed, and the model and SQL constant names that pulled some in."""
-    wanted = [p for p, t in texts.items() if p.endswith(".py") and _PREFILTER_RE.search(t)]
+    wanted = [p for p, t in texts.items() if p.endswith(".py") and _may_hold_sites(t)]
     for path in wanted:
         repo.module(path)
     for mod in list(repo.modules.values()):
@@ -2855,7 +2970,7 @@ def _warn_skipped(paths: Collection[str], reason: str) -> None:
 
 def read_sites(
     texts: Mapping[str, str],
-    inputs: dict[str, list[str]] | None = None,
+    inputs: dict[str, Any] | None = None,
     graph: GraphCalls | None = None,
     origins: Mapping[str, str] | None = None,
     reads: SiteReads | None = None,
@@ -2967,11 +3082,19 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
 
     A file the read parsed; or one that now names a client call, a model, SQL
     or a schedule (the prefilter), or a helper, model or SQL constant the read
-    resolved (a new caller). Ceiling: a file it never parsed that changes only
-    a value one of those reads (``from x import *``) waits for the next read.
+    resolved (a new caller); or one that may change an answer taken from every
+    file's text (:mod:`.repo_facts`). Ceiling: a file it never parsed that changes only
+    a value one of those reads (``from x import *``) waits for the next read; so does a
+    new second file of a dotted name that holds nothing but such an import.
     """
     if inputs.get("given_up"):  # that reader did not say what it used
         return sites_relevant(changed)
+    changed = list(changed)
+    texts = changed_texts(repo_path, changed)
+    if facts_moved(texts, inputs.get("facts") or {}, (*FACTS, _DEFINED_SENDS)) or witness_gone(
+        texts, inputs.get("witnesses") or {}, _WITNESS
+    ):
+        return True
     files = set(inputs.get("files") or ())
     names = set(inputs.get("names") or ())
     helpers = set(inputs.get("helpers") or ())
@@ -2991,7 +3114,7 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
         if path.lower().endswith(_SUFFIXES) and "cron.schedule" in text.lower():
             return True
         if path.endswith(".py") and (
-            _PREFILTER_RE.search(text)
+            _may_hold_sites(text)
             or _IMPORTS_DJANGO_RE.search(text)  # a first model, an ``AppConfig.label``
             or names & set(_WORD_RE.findall(text))
             or helpers & set(_WORD_RE.findall(text))
@@ -3199,7 +3322,7 @@ async def read_statement_sites(
     session: Any,
     repo_id: str,
     repo_path: Path,
-    inputs: dict[str, list[str]] | None = None,
+    inputs: dict[str, Any] | None = None,
     held: Mapping[str, bytes | None] | None = None,
     run_origins: Mapping[str, str] | None = None,
     reads: SiteReads | None = None,
@@ -3225,7 +3348,7 @@ async def read_statement_sites(
     texts = {
         p: t
         for p, t in texts.items()
-        if origins.get(p) not in _SKIPPED_ORIGINS
+        if origins.get(p) not in NEVER_READ
         or (origins.get(p) == "build" and posixpath.basename(p) in _JAVA_MANIFESTS)
     }
     graph = graph_calls(
@@ -3276,6 +3399,25 @@ async def read_statement_sites(
     return attach_functions(sites, spans)
 
 
+_LEFT_OUT: ContextVar[bool] = ContextVar("statement_sites_left_out", default=False)
+
+
+@contextmanager
+def without_statement_sites() -> Iterator[None]:
+    """Leave the table empty in the indexes and updates run inside: nothing is read for it.
+
+    For a caller that uses none of its readers: ``get_flows``, production statements
+    (``repowise evidence add``, and the performance causes they rank) and the setup
+    hint for a Postgres source. The rows and their stamp go together, so the table
+    reads as never read, and the next update outside that has a commit to index fills it.
+    """
+    reset = _LEFT_OUT.set(True)
+    try:
+        yield
+    finally:
+        _LEFT_OUT.reset(reset)
+
+
 async def refresh_statement_sites(
     session: Any,
     repo_id: str,
@@ -3301,9 +3443,11 @@ async def refresh_statement_sites(
     index just walked with its bytes, where it has them
     (:mod:`repowise.core.pipeline.held_files`); None walks the repo. *graph* is
     ``refresh_route_table``'s. *origins* is the ``code_origin`` by path of a run that
-    has yet to store it.
+    has yet to store it. Inside :func:`without_statement_sites` it empties the table
+    and returns None.
     """
     from repowise.core.persistence.crud.statement_sites import (
+        clear_statement_sites,
         list_statement_sites,
         replace_statement_sites,
         stamp_sites_fingerprint,
@@ -3311,6 +3455,10 @@ async def refresh_statement_sites(
     )
     from repowise.core.pipeline.persist.graph import graph_code_in_store
 
+    if _LEFT_OUT.get():
+        async with session.begin_nested():
+            await clear_statement_sites(session, repo_id)
+        return None
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
@@ -3365,4 +3513,5 @@ __all__ = [
     "refresh_statement_sites",
     "sites_fingerprint",
     "sites_relevant",
+    "without_statement_sites",
 ]

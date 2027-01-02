@@ -10,15 +10,13 @@ import asyncio
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
 
 from repowise.core.analysis.health import HealthAnalyzer
 from repowise.core.cache_seal import load_sealed_pickle
-from repowise.core.persistence.crud.analysis import function_facts
-from repowise.core.pipeline.incremental import load_departed_functions, rescore
+from repowise.core.pipeline.incremental import rescore
 from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME
 from repowise.core.workspace.update import update_single_repo_index
 
@@ -114,25 +112,6 @@ def test_a_change_no_pass_could_score_owes_its_range(
     assert result.pending_repair["steps"] == ["Health analysis"]
 
 
-def test_functions_of_removed_files_that_cannot_be_read_do_not_stop_the_update(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = tmp_path / "repo"
-    _seed(repo)
-    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
-    _invoke(CliRunner(), repo, *_INIT)
-    gone = [SimpleNamespace(path="src/app/util.py", old_path=None, status="deleted")]
-    assert asyncio.run(load_departed_functions(repo, gone))
-
-    async def _locked(*_a, **_k):
-        raise OSError("database is locked")
-
-    monkeypatch.setattr(function_facts, "stored_bodies", _locked)
-    said: list[str] = []
-    assert asyncio.run(load_departed_functions(repo, gone, log=said.append)) == []
-    assert "database is locked" in said[0]
-
-
 def test_run_evidence_is_checked_when_no_file_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -142,7 +121,7 @@ def test_run_evidence_is_checked_when_no_file_changed(
         checked.append(repo_path)
 
     monkeypatch.setattr(rescore, "_check_run_evidence", _check)
-    unused = {"base_ref": None, "blame": {}, "measured": set(), "departed": []}
+    unused = {"base_ref": None, "blame": {}, "measured": set()}
     left_out = rescore.LeftOutPass(file_diffs=[], analyze=lambda: None, **unused)
     asyncio.run(rescore.score_left_out(tmp_path, left_out, []))
     assert checked == [tmp_path]

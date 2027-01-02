@@ -60,7 +60,7 @@ function Headline({ data, weekendDays }: { data: StatsHighlights; weekendDays: r
       <p className="max-w-[24ch] text-[clamp(28px,6.5vw,44px)] font-normal leading-[1.1] tracking-[-0.02em] text-[var(--color-text-primary)] [text-wrap:balance]">
         {archetype ? (
           <>
-            {name} ships like a <strong className="font-semibold">{archetype.name}</strong>.
+            {name} ships like {/^[aeiou]/i.test(archetype.name) ? "an" : "a"} <strong className="font-semibold">{archetype.name}</strong>.
           </>
         ) : (
           <>

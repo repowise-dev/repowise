@@ -45,7 +45,7 @@ def _replace_worker(monkeypatch, target, *args) -> list:
     def pipe(duplex):
         receiver, sender = real.Pipe(duplex)
         # *target* never gets the sender, so it stays open here instead.
-        return receiver, SimpleNamespace(open=sender, close=lambda: None)
+        return receiver, SimpleNamespace(open=sender, send=sender.send, close=lambda: None)
 
     def process(**_kwargs):
         started.append(real.Process(target=target, args=args))
@@ -164,9 +164,13 @@ def _stall_after_sending(sender, *_args) -> None:
 def test_stopping_ends_a_worker_that_stalls_after_its_report(files, monkeypatch) -> None:
     reported = threading.Event()
     real = multiprocessing.get_context("spawn")
+    pipes: list = []
 
     def pipe(duplex):
         receiver, sender = real.Pipe(duplex)
+        pipes.append(receiver)
+        if len(pipes) > 1:  # the inputs
+            return receiver, sender
 
         def recv():
             answer = receiver.recv()

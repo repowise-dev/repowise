@@ -61,6 +61,15 @@
   )
 ) @import.statement
 
+; A class without a namespace is imported to give it another name.
+(namespace_use_declaration
+  (namespace_use_clause
+    .
+    (name) @import.module
+    alias: (name)
+  )
+) @import.statement
+
 ; Grouped form: use App\Models\{User, Post as P}; the parser expands the
 ; group into one import per clause.
 (namespace_use_declaration

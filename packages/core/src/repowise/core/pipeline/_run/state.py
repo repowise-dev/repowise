@@ -49,6 +49,8 @@ class PipelineRun:
 
     # Index phase outputs.
     skip_index: bool = False
+    #: See ``PipelineResult.uncommitted_at_start``.
+    uncommitted_at_start: dict[str, bool] = field(default_factory=dict)
     parsed_files: list[Any] = field(default_factory=list)
     file_infos: list[Any] = field(default_factory=list)
     repo_structure: Any = None

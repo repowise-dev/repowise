@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from repowise.core.paste import paste_path, paste_word
 from repowise.core.settings.model import Resolved, Setting, Source
 
 __all__ = [
@@ -130,38 +130,48 @@ def requirement(s: Setting) -> str:
 
 
 def path_flag(path: str | None) -> str:
-    return f" --path {shlex.quote(path)}" if path else ""
+    return f" --path {paste_path(path)}" if path else ""
 
 
-def cli_value(value: Any) -> str:
-    """*value* as ``repowise config set`` reads it back."""
+def cli_value(value: Any) -> str | None:
+    """*value* as ``repowise config set`` reads it back, quoted for the shell.
+
+    ``None`` when no quoting of it is safe to paste here.
+    """
+    return paste_word(_value_text(value))
+
+
+def _value_text(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (list, tuple)):
         simple = bool(value) and all(
             isinstance(v, str) and v and "," not in v and v.strip() == v for v in value
         )
-        return shlex.quote(",".join(value) if simple else json.dumps(list(value)))
+        return ",".join(value) if simple else json.dumps(list(value))
     if isinstance(value, dict):
-        return shlex.quote(json.dumps(value))
-    return shlex.quote(str(value))
+        return json.dumps(value)
+    return str(value)
 
 
 def set_command(key: str, value: Any, path: str | None = None) -> str:
     """``repowise config set`` for *value*, ready to paste.
 
     A value that starts with ``-`` (``-get_why,+get_health``) goes after ``--``
-    so the command line does not read it as an option.
+    so the command line does not read it as an option. One that cannot be
+    pasted safely reads ``<value>``, which ``config set`` refuses.
     """
-    text = cli_value(value)
-    # Judge the word the shell hands over, not its quoted spelling: "'-a b'" is still "-a b".
-    if shlex.split(text)[0].startswith("-"):
+    text = cli_value(value) or "<value>"
+    if _value_text(value).startswith("-") and text != "<value>":
         return f"repowise config set {key}{path_flag(path)} -- {text}"
     return f"repowise config set {key} {text}{path_flag(path)}"
 
 
 def undo_command(m: Any, path: str | None = None, *, main: bool = True) -> str | None:
-    """The command that puts the file back where it was, or ``None`` when none is needed.
+    """The command that puts the file back where it was.
+
+    ``None`` when none is needed, or when the old value cannot be pasted safely
+    (:func:`_undo_by_hand`).
 
     Read from what the file spelled, not the effective value: an environment
     variable that decides the value says nothing about what the file held. A
@@ -172,10 +182,17 @@ def undo_command(m: Any, path: str | None = None, *, main: bool = True) -> str |
 
     key = m.setting.key
     if m.written_before is not MISSING:
-        return set_command(key, m.written_before, path)
+        return None if _undo_by_hand(m) else set_command(key, m.written_before, path)
     if main or m.written_after is not MISSING:
         return f"repowise config reset {key}{path_flag(path)}"
     return None
+
+
+def _undo_by_hand(m: Any) -> bool:
+    """Whether the file held a value that no command can name safely in this shell."""
+    from repowise.core.settings.resolve import MISSING
+
+    return m.written_before is not MISSING and cli_value(m.written_before) is None
 
 
 def change_report(action: str, change: Any, path: str | None = None) -> dict[str, Any]:
@@ -203,5 +220,6 @@ def change_report(action: str, change: Any, path: str | None = None) -> dict[str
             for m in moved
             if (line := undo_command(m, path, main=m is change.main)) is not None
         ],
+        "undo_by_hand": [m.setting.key for m in moved if _undo_by_hand(m)],
         "env_override": override,
     }

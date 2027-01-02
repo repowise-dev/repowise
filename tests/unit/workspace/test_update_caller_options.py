@@ -373,5 +373,6 @@ def test_update_reports_phase_timings(tmp_path, forbid_full_pipeline):  # noqa: 
     ):
         assert phase in timings, phase
     assert any(name.startswith("rescore.") for name in timings)
+    assert result.phase_cpu_seconds.keys() == timings.keys()
     assert all(seconds >= 0 for seconds in timings.values())
     assert timings["run"] >= timings["persist"]

@@ -276,14 +276,18 @@ async def sweep_deselected_pages(
     """
     from sqlalchemy import select
 
-    from repowise.core.generation.selection.selector import file_page_eligible, select_spotlights
+    from repowise.core.generation.selection.selector import (
+        file_page_eligible,
+        near_clone_paths,
+        select_spotlights,
+    )
     from repowise.core.persistence.models import GitMetadata, Page
 
     parsed_by_path = {p.file_info.path: p for p in parsed_files or []}
     if not parsed_by_path or graph_builder is None:
         return []
     try:
-        graph_builder.pagerank()
+        pagerank = graph_builder.pagerank()
     except Exception:  # a released graph cannot rank anything
         return []
 
@@ -319,11 +323,20 @@ async def sweep_deselected_pages(
                 hotspots.add(path)
             else:
                 hotspots.discard(path)
-        retired += [
-            pid
-            for pid, path in file_rows
-            if not file_page_eligible(parsed_by_path[path], is_hotspot=path in hotspots)
-        ]
+        copies = near_clone_paths(
+            parsed_by_path.values(),
+            pagerank,
+            enabled=getattr(config, "dedupe_near_clones", True),
+        )
+
+        def eligible(path: str) -> bool:
+            return file_page_eligible(parsed_by_path[path], is_hotspot=path in hotspots)
+
+        # A run that renders no page leaves the file now kept unwritten: the copy's
+        # page is then the only one its group has, and stays until the other exists.
+        paged = {t for _, kind, t, _ in rows if kind == "file_page"}
+        superseded = {p for p, kept in copies.items() if kept in paged or not eligible(kept)}
+        retired += [pid for pid, path in file_rows if path in superseded or not eligible(path)]
 
     if spot_rows:
         kept = getattr(graph_builder, "spotlight_picks", None)

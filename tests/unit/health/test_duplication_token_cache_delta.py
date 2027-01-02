@@ -17,7 +17,6 @@ from repowise.core.analysis.health.duplication.token_cache import (
     _CACHE_FILENAME,
     _DELTA_FILENAME,
     DuplicationTokenCache,
-    persisted_bytes,
 )
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
 
@@ -40,7 +39,12 @@ _TINY = "x = 1\n"
 def _entries(cache_dir: Path) -> dict:
     cache = DuplicationTokenCache(cache_dir, WINDOW)
     cache.load()
-    return cache._entries
+    keys = set(cache._entries)
+    if cache._base is not None:
+        keys |= set(cache._base.records) - cache._delta_shape[1]
+    out = {key: cache.entry(key) for key in keys}
+    cache.close()
+    return out
 
 
 def _full_run_of(tmp_path: Path, step: int):
@@ -153,26 +157,13 @@ def test_a_delta_of_another_base_rebuilds_in_full(tmp_path: Path, monkeypatch):
     _rebuilds_in_full(tmp_path, cache_dir)
 
 
-def test_a_base_without_an_id_still_serves_and_is_rewritten_with_one(tmp_path: Path):
-    """A cache written before deltas keeps its entries; its first save rewrites it."""
+def test_a_base_in_the_previous_format_is_cold_and_rewritten(tmp_path: Path):
+    """One sealed pickle of every entry, as earlier releases wrote it."""
     cache_dir = _seed(tmp_path, {"a.py": _BODY, "b.py": _BODY, "c.py": _OTHER})
     base = cache_dir / _CACHE_FILENAME
-    payload = load_sealed_pickle(base, domain=_CACHE_FILENAME)
-    del payload["base_id"]
-    dump_sealed_pickle(base, payload, domain=_CACHE_FILENAME)
-    assert _entries(cache_dir) == payload["files"]
-
-    (tmp_path / "a.py").write_text(_OTHER.replace("other", "edited"))
-    report = _incremental(_parsed(tmp_path), cache_dir, {"a.py"})
-    assert report.diagnostics.get("incremental") is True
-    assert not (cache_dir / _DELTA_FILENAME).exists()
-    assert "base_id" in load_sealed_pickle(base, domain=_CACHE_FILENAME)
-
-
-def test_persisted_bytes_counts_the_delta(tmp_path: Path, monkeypatch):
-    cache_dir = _seed_with_delta(tmp_path, monkeypatch)
-    sizes = [(cache_dir / name).stat().st_size for name in (_CACHE_FILENAME, _DELTA_FILENAME)]
-    assert persisted_bytes(cache_dir) == sum(sizes)
+    dump_sealed_pickle(base, {"version": 2, "files": {}}, domain=_CACHE_FILENAME)
+    _rebuilds_in_full(tmp_path, cache_dir)
+    assert len(_entries(cache_dir)) == 3
 
 
 def test_a_delta_that_cannot_be_removed_is_emptied_for_the_new_base(tmp_path: Path, monkeypatch):

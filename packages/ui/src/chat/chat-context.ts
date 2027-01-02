@@ -172,7 +172,7 @@ const PRESENTATION_COPY: Record<ChatContextKind, PresentationCopy> = {
   "dead-code": {
     placeholder: "Ask about this dead-code result",
     suggestions: [
-      "Is this safe to remove, and what still reaches it?",
+      "Is this safe to delete, and what still reaches it?",
       "Dead code by kind and confidence tier",
       "What should I check before deleting it?",
     ],

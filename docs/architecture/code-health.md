@@ -717,8 +717,9 @@ Each loop also says what it walks (query rows, a caller's collection, a
 registry, a fixed set, a directory listing or a stream) and whether it grows
 with the data or is bounded. A loop whose size the code does not show stays
 unknown and is never treated as bounded. A loop that stops at the first answer,
-or feeds each result into the next call, gets no batch advice
-(`loop_not_batchable`).
+feeds each result into the next call, or asks another provider, listener or the
+like on every pass gets no batch advice (`loop_not_batchable`). When a cause also
+has calls that can be batched, its plan lists only those.
 
 In [Fix first](../layers/CODE_HEALTH.md#fix-first), of the static causes, only a
 `plan_ready` cause whose growth comes from a loop (facet `growth_source = loop`)
@@ -890,7 +891,13 @@ moved (`asserts/oracle_reach.py`). When the graphs could not be compared it judg
 Every run, full or update, counts the users a refactoring plan states and prices its gain from
 the findings its file has now: both move under a file nobody edited.
 A clone plan quotes the lines of every file with the block and is kept in one of them, so an
-update makes all clone plans again and writes the files whose plans say something new.
+update makes all clone plans again and writes the files whose plans say something new. It does
+the same with cycle plans.
+
+Split File, Move Method and Extract Class read the graph around their file: calls, imports,
+subclasses, module labels. The graph snapshot keeps a digest of that for each file
+(`refactoring/graph_reads.py`), and an update judges the files whose digest moved. Extract
+Method is judged again where the `brain_method` gate moved.
 
 ---
 

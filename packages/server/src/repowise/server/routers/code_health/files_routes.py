@@ -217,5 +217,7 @@ async def file_score_breakdown(
         "gated": gated,
         "suggestions": {b: _suggestion_for(b) for b in {f.biomarker_type for f in findings}},
         "trend": _file_trend_to_dict(file_trend(snapshots, file_path)),
-        "signals": _file_signals_to_dict(await _load_file_signals(session, repo_id, file_path)),
+        "signals": _file_signals_to_dict(
+            await _load_file_signals(session, repo_id, file_path), file_path
+        ),
     }

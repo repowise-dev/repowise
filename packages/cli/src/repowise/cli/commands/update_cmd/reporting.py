@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Mapping
 from typing import Any
 
 import click
@@ -30,6 +31,8 @@ from repowise.cli.ui.mode_names import (
 )
 from repowise.cli.ui.result_panels import serve_step
 from repowise.core.index_scope import MODEL_COMMAND
+
+from .slow_steps import slowest_steps
 
 # Status -> display color, shared by the changed-file summary.
 _STATUS_COLOR = {"added": "green", "deleted": "red", "modified": "yellow", "renamed": "blue"}
@@ -305,7 +308,7 @@ def _dead_code_line(dead_code_report: Any, changed_paths: list[str] | None = Non
     unreachable, unused, rest = _dead_code_counts(dead_code_report, changed_paths)
     line = f"{unreachable} unreachable · {unused} unused exports"
     if rest:
-        line += f" · {rest} more {'needs' if rest == 1 else 'need'} a look"
+        line += f" · {rest} less certain, for review"
     return line if changed_paths is None else f"{line}, in changed files"
 
 
@@ -320,6 +323,8 @@ def show_full_completion(
     elapsed: float,
     degraded: list[str] | None = None,
     ladder_step: tuple[str, str] | None = None,
+    steps: Mapping[str, float] | None = None,
+    graph_update: Mapping[str, Any] | None = None,
 ) -> None:
     """Render the completion panel for a full (LLM-regenerating) update.
 
@@ -340,6 +345,7 @@ def show_full_completion(
     if cost:
         metrics.append(("Cost", f"${cost:.3f}"))
     metrics.append(("Elapsed", format_elapsed(elapsed)))
+    metrics.extend(_where_the_time_went(elapsed, steps, graph_update))
 
     next_steps = [
         serve_step("updated documentation"),
@@ -368,6 +374,8 @@ def show_index_only_completion(
     changed_paths: list[str] | None = None,
     upgrade_command: str | None = None,
     ladder_step: tuple[str, str] | None = None,
+    steps: Mapping[str, float] | None = None,
+    graph_update: Mapping[str, Any] | None = None,
 ) -> None:
     """Render the completion panel for an index-only update (no LLM regen).
 
@@ -391,6 +399,7 @@ def show_index_only_completion(
     if git_files:
         metrics.append(("Git history", f"{git_files} files refreshed"))
     metrics.append(("Elapsed", format_elapsed(elapsed)))
+    metrics.extend(_where_the_time_went(elapsed, steps, graph_update))
 
     next_steps = [
         serve_step(),
@@ -459,8 +468,25 @@ def show_workspace_completion(
     _slow_update_hint(elapsed)
 
 
-#: An update slower than this is one a hosted index would have saved.
+#: An update slower than this left a person waiting: the panel says where the time
+#: went, and a hosted index would have saved it.
 _SLOW_UPDATE_SECONDS = 60
+
+
+def _where_the_time_went(
+    elapsed: float,
+    steps: Mapping[str, float] | None,
+    graph_update: Mapping[str, Any] | None,
+) -> list[tuple[str, str]]:
+    """The panel rows of a slow update: its longest steps, and why it rebuilt the graph."""
+    if elapsed <= _SLOW_UPDATE_SECONDS:
+        return []
+    rows = []
+    if longest := slowest_steps(steps or {}):
+        rows.append(("Slowest steps", longest))
+    if graph_update and graph_update.get("mode") == "full":
+        rows.append(("Graph rebuilt", escape(str(graph_update.get("reason") or "no reason kept"))))
+    return rows
 
 
 def render_slower(repo_path: Any) -> None:

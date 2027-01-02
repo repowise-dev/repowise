@@ -664,7 +664,9 @@ class ResolveMixin:
         if progress:
             progress.on_phase_start(phase, None)
         try:
-            added = resolve_go_interface_satisfaction(self._graph, self._parsed_files)
+            added = resolve_go_interface_satisfaction(
+                self._graph, self._parsed_files, self._source_map
+            )
             log.info("interface_satisfaction_edges", language="go", added=added)
         except Exception as exc:
             log.warning("go_interface_satisfaction_failed", error=str(exc))

@@ -132,6 +132,9 @@ def test_the_range_scoped_set_is_exactly_these_steps():
     shown, and only re-covering the range makes the next run redo the pass.
     ``Build units persist`` writes every unit, but the plans of the range were made from
     the units of before, and with nothing new to commit no run would write them again.
+    ``Refactoring queue`` is composed whole, but only when health or the prune owes it, and
+    only a tagged failure makes the next run score every file (``record_repair_marker``),
+    which composes it again. The range is read again too, as for ``Health persist``.
     """
     import repowise.core.pipeline.incremental.persist_index as mod
 
@@ -148,6 +151,7 @@ def test_the_range_scoped_set_is_exactly_these_steps():
         "Graph edges persist",
         "Build units persist",
         "Health persist",
+        "Refactoring queue",
         "Security persist",
         "External systems refresh",
         "Tombstone full-text removal",

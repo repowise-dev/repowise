@@ -33,6 +33,7 @@ from repowise.core.analysis.dead_code.serving import (
     ServedFinding,
     coverage_line,
     finding_order,
+    fold_dead_files,
     is_safe,
     judged_split,
     need_a_look_text,
@@ -260,9 +261,14 @@ def _with_cut(served: ServedFinding) -> DeadCodeFindingData:
 
 
 def _cut_cross_repo(findings: list, lookup: CrossRepoLookup | None, alias: str | None) -> tuple:
-    """The cross-repo cut every surface applies, and how many findings it touched."""
+    """The cross-repo cut every surface applies, and how many rows it touched."""
     served = serve_findings(findings, lookup, alias)
-    return [_with_cut(s) for s in served], sum(1 for s in served if s.cross_repo_note)
+    touched = sum(1 for s in fold_dead_files(served) if s.cross_repo_note)
+    return [_with_cut(s) for s in served], touched
+
+
+def _verdict_word(finding: Any) -> str:
+    return "safe to delete" if finding.safe_to_delete else "for review"
 
 
 def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen: int) -> list[str]:
@@ -294,12 +300,12 @@ def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen
     default=LIST_FLOOR,
     show_default=True,
     type=float,
-    help="Minimum confidence to list. 0.4 adds the findings that need a look.",
+    help="Minimum confidence to list. 0.4 adds the less certain ones.",
 )
 @click.option(
     "--safe-only",
     is_flag=True,
-    help="Only show deletion-ready findings (high confidence, no runtime-load risk factors).",
+    help="Only show what is safe to delete; everything else is for review.",
 )
 @click.option(
     "--kind",
@@ -328,7 +334,7 @@ def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen
     "no_unreachable",
     is_flag=True,
     default=False,
-    help="Skip detection of unreachable files (in_degree=0).",
+    help="Skip detection of unreachable files (files nothing imports).",
 )
 @click.option(
     "--no-unused-exports",
@@ -384,7 +390,7 @@ def dead_code_command(
 
     In workspace mode, analyzes the primary repo by default; pass
     --repo <alias> to target a different repo. A finding whose file another
-    workspace repo may use is never cleanup-ready, with the same confidence as
+    workspace repo may use is never safe to delete, with the same confidence as
     on every other surface. Run once per repo.
     """
     # The live path parses the whole tree, and its structlog lines go to
@@ -427,13 +433,15 @@ def dead_code_command(
     served, touched = _cut_cross_repo(production, cut["lookup"], cut["alias"])
     if touched:
         notices.print(
-            f"[dim]{touched} finding(s) not cleanup-ready: another workspace repo may use "
+            f"[dim]{touched} finding(s) for review: another workspace repo may use "
             "their file.[/dim]"
         )
-    findings = sorted((f for f in served if passes_floor(f, min_confidence)), key=finding_order)
-    held_back = _held_back_lines(
-        len(served) - len(findings), min_confidence, kind, report.hidden_below_threshold
-    )
+    # After the kind, cross-repo cut and confidence filters, for both paths: a symbol
+    # whose file a filter left out is still listed.
+    shown = fold_dead_files(f for f in served if passes_floor(f, min_confidence))
+    below = sum(1 for f in fold_dead_files(served) if not passes_floor(f, min_confidence))
+    held_back = _held_back_lines(below, min_confidence, kind, report.hidden_below_threshold)
+    findings = sorted(shown, key=finding_order)
     lines_ready = sum(f.lines or 0 for f in findings if f.safe_to_delete)
     tier_counts = Counter(tier_of(f.confidence) for f in findings)
 
@@ -477,10 +485,10 @@ def dead_code_command(
         click.echo("# Dead Code Report\n")
         click.echo(f"**Total findings:** {'not judged' if unjudged else len(findings)}")
         if not unjudged:
-            click.echo(f"**Cleanup-candidate lines:** {lines_ready}")
+            click.echo(f"**Lines safe to delete:** {lines_ready}")
         click.echo()
         for f in findings:
-            safe = " (cleanup-ready)" if f.safe_to_delete else ""
+            safe = f", {_verdict_word(f)}"
             name = f"`{f.symbol_name}`" if f.symbol_name else f"`{f.file_path}`"
             click.echo(f"- [{f.kind.value}] {name}: {f.reason} ({f.confidence:.0%}){safe}")
         for line in held_back:
@@ -494,13 +502,13 @@ def dead_code_command(
     table.add_column("Kind", style="cyan")
     table.add_column("File / Symbol")
     table.add_column("Confidence", justify="right")
-    table.add_column("Ready?", justify="center")
+    table.add_column("Verdict")
     table.add_column("Lines", justify="right")
     table.add_column("Reason")
 
     for f in findings:
         name = f.symbol_name or f.file_path
-        safe = "[green]✓[/green]" if f.safe_to_delete else "[red]✗[/red]"
+        safe = f"[green]{_verdict_word(f)}[/green]" if f.safe_to_delete else _verdict_word(f)
         table.add_row(
             f.kind.value,
             name,
@@ -523,7 +531,7 @@ def dead_code_command(
     )
     if not unjudged:
         console.print(
-            f"\nCleanup-candidate lines: [bold]{lines_ready:,}[/bold]"
+            f"\nLines safe to delete: [bold]{lines_ready:,}[/bold]"
             + (f" · findings by confidence: {tiers}" if tiers else "")
         )
     for line in held_back:

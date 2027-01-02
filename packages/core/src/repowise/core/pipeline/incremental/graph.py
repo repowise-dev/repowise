@@ -1092,6 +1092,7 @@ async def _index_git_metadata(
 ) -> dict[str, dict]:
     """Reindex changed-file history and restore complete co-change graph edges."""
     from repowise.core.ingestion.git_indexer import GitIndexer
+    from repowise.core.ingestion.git_indexer.index_paths import folder_prefix
     from repowise.core.ingestion.git_indexer.tiers import GitIndexTier
     from repowise.core.issues.sync import stored_tracker_fixes
     from repowise.core.pipeline.phases.git import label_co_change_structure
@@ -1104,6 +1105,7 @@ async def _index_git_metadata(
             tier = GitIndexTier(git_tier) if git_tier else GitIndexTier.FULL
         except ValueError:
             tier = GitIndexTier.FULL
+        prefix = folder_prefix(repo_path) if force_full_git else ""
         git_indexer = GitIndexer(
             repo_path,
             commit_limit=cfg.get("commit_limit"),
@@ -1111,12 +1113,17 @@ async def _index_git_metadata(
             exclude_patterns=exclude_patterns or None,
             tier=tier,
             tracker_fixes=await stored_tracker_fixes(repo_path),
+            # A full walk of a subfolder also re-keys the episodes stored under
+            # the repository's paths; elsewhere the commit capture writes them.
+            record_episodes=bool(prefix),
         )
         if force_full_git:
             summary, updated_meta = await git_indexer.index_repo(
                 repo_path.name, on_warning=log
             )
-            if git_summary_sink is not None:
+            # A subfolder's walk that read nothing leaves the stored history as it
+            # is, still marked stale, rather than replace it with none.
+            if git_summary_sink is not None and (updated_meta or not prefix):
                 git_summary_sink.append(summary)
             git_meta_map = {meta["file_path"]: meta for meta in updated_meta}
             label_co_change_structure(graph_builder, git_meta_map)
@@ -1461,6 +1468,7 @@ async def rebuild_graph_and_git(
     else:
         from .graph_seed import stored_unparsed_rows
 
+        graph_builder.rebuilt_without_snapshot = patch_graph
         graph_builder.stored_unparsed_rows = await stored_unparsed_rows(
             repo_path,
             graph_builder.traversed_file_paths,

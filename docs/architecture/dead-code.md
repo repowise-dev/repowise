@@ -15,17 +15,18 @@ a path says otherwise.
 | `analyzer.py` | `DeadCodeAnalyzer`: the four detectors, confidence scoring, caps, rescues. |
 | `constants.py` | Never-flag globs, framework decorator lists, dynamic-dispatch name patterns, non-package directories, language sets. |
 | `risk_factors.py` | Path risk tokens, `SAFE_CONFIDENCE_THRESHOLD` (0.7), `LIST_FLOOR` (0.5, the default list), `WEAK_DOUBT_CONFIDENCE` (0.6, the cap of a weak doubt), `RISK_CAP_CONFIDENCE` (0.4, the stored floor and the cap of a real doubt). |
-| `deletion_gate.py` | The one `safe_to_delete` rule: `apply_deletion_gate` at analysis time, `effective_safe_to_delete` for stored rows. |
+| `deletion_gate.py` | The one `safe_to_delete` rule: `apply_deletion_gate` at analysis time, `deletion_verdict` and `is_safe` for a finding in any shape, with the reasons it is for review. |
 | `serving.py` | Read side shared by MCP, REST and workspace merges: `TIER_FLOORS`, filtering, tiering, cross-repo adjustment. |
 | `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
 | `template_scripts.py` | Browser scripts kept with server templates (themes), capped at `0.40`. |
 | `text_loads.py` | Files a page, markup or AsciiDoc page loads by path, dropped. What each text writes is read by `ingestion/languages/text_loads.py`. |
+| `computed_requires.py` | Files a script loads by a path it computes, dropped through `text_loads.py`. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard, C# `Main`). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
 | `mentions.py` | Which files write a name, exactly or in any casing, or name a path, answered for the whole run by one walk over the indexed texts. |
 | `name_occurrences.py` | What such a mention means for a finding: dropped, capped or left. |
-| `published_api.py` | Packaged .NET projects: public symbols held at `0.30`. |
+| `published_api.py` | Published packages: public symbols held at `0.30`. Published applications: listed, for review. |
 | `c_name_uses.py`, `cpp_reachability.py` | C/C++ name uses outside declarations; directory-granular reachability. |
 | `contract_methods.py` | COM and runtime contract method names (`QueryInterface`, `AddRef`, `Release`, `IFACEMETHODIMP` / `STDMETHODIMP` implementations). |
 | `godot_scripts.py` | Functions the engine calls on a script that is run (`SceneTree`, `EditorScript`), and Godot projects that load a computed path. |
@@ -57,7 +58,7 @@ the CLI's live path in `cli/commands/dead_code_cmd.py`.
    `resolved` or `false_positive` survive, and a new finding matching one by
    (file, kind, symbol) is not re-inserted. They also outlive their file: see
    [absent files](code-health.md#rows-of-a-file-outside-the-index).
-5. Read time: `effective_safe_to_delete` re-derives safety. It only ever
+5. Read time: `is_safe` re-checks the columns. It only ever
    downgrades a stored flag, so rows written under older rules stay honest.
 
 ## Unreachable files
@@ -95,7 +96,7 @@ name or a path reads them like indexed code. A Python file they import or a head
 they declare from is in doubt, and a C name they write outside its header is used.
 
 A C/C++ source no build file lists has `0.30`. `unreachable_file` is in
-`REVIEW_ONLY_KINDS`, so `safe_to_delete` is always false. `lines` is the
+`REVIEW_ONLY_REASONS`, so `safe_to_delete` is always false. `lines` is the
 physical line count, or unknown when the source was not read.
 
 ### Path risk tokens (`risk_factors.py`)
@@ -124,7 +125,9 @@ convention in Vite, Vue and Angular.
 Candidate: a public, top-level symbol (methods, fields, properties and enum
 members are skipped) with no `imports` edge naming it (or `*`, or a TypeScript
 `export { local as alias }`), and no inbound edge in
-`REACHABILITY_USE_EDGE_TYPES` (`ingestion/models.py`).
+`REACHABILITY_USE_EDGE_TYPES` (`ingestion/models.py`). A default export is used
+too when a Vue, Svelte or Astro file imports it under another name, as such a
+file leaves no reference to the symbol.
 
 Treated as used without an edge (`_used_without_an_edge`): framework
 decorators and their suffixes (`_FRAMEWORK_DECORATORS`,
@@ -158,7 +161,7 @@ read, a name only its own file writes again, in a comment or an export list
 (`export { X }`, `module.exports = { X }`, `__all__`; `PUBLISHED_BESIDE`), but not
 under another name (`export { X as Y }`), nor in braces on a line of a `.js`, `.jsx`
 or `.tsx` file whose comment may be JSX text (`<a>http://{X}</a>`).
-Deletion-ready only at `>= 0.7` with no risk factor.
+Safe to delete only at `>= 0.7` with no risk factor.
 
 ### Language rescues
 
@@ -207,7 +210,8 @@ Deletion-ready only at `>= 0.7` with no risk factor.
   parameterless constructor still counts every class reaching its type. A type
   carrying an attribute that a loop over types reads
   (`GetCustomAttribute<FooAttribute>()`, `IsDefined(typeof(FooAttribute))`), or
-  one deriving it, is live, and so are its subclasses. A file a .NET reference assembly (`ref/*.cs`) lists is
+  one deriving it, is live, and so are its subclasses. So is a class with PowerShell's
+  module hooks (`IModuleAssemblyInitializer`, `IModuleAssemblyCleanup`). A file a .NET reference assembly (`ref/*.cs`) lists is
   never reported, and packaged projects are held at `0.30` by
   `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
@@ -249,7 +253,9 @@ of their findings. In order:
 
 Confidence: `0.80` when the name is written once, `0.65` when every other place
 is explained, `0.30` when the type is handed to a library or prose documents a
-call. Never deletion-ready (`REVIEW_ONLY_KINDS`).
+call. Always for review (`REVIEW_ONLY_REASONS`). The reason names the unused
+methods that are its only users, and the members that compile only together with
+it: an interface member and each implementation, a base member and each override.
 
 A method is left out when something Repowise cannot see may run it:
 
@@ -262,6 +268,8 @@ A method is left out when something Repowise cannot see may run it:
   delegate
 - a project that ships as a package, for a public or protected method
 - a used overload with as many parameters, since the two are easy to confuse
+- its object given to the script of a page (CefSharp, WebView2, the `WebBrowser`
+  control), which calls each method by name
 - a documentation page that embeds a region of its file (`snippet: name`)
 - a Unity project or package, where the engine and the scenes call methods by name
 
@@ -305,18 +313,18 @@ These methods are never judged:
 A name a test writes is a use, so a method only tests call is not reported. The
 methods of a class file nothing live reaches are left to the class's finding. A
 callback name built at run time (`continuationMethod`) is not seen. No Apex
-finding is deletion-ready.
+finding is safe to delete.
 
 ## Unused internals and zombie packages
 
 `unused_internal`: private symbols with no `calls` edge and no cross-file
-importer, base `0.65`, never deletion-ready. Hidden on default surfaces by
+importer, base `0.65`, never safe to delete. Hidden on default surfaces by
 `finding_registry.py` (precision on held-out repositories is below the
 publishing bar). A COBOL paragraph is judged from the program's source text
 instead of edges (`cobol_paragraphs.py`), at `0.30`.
 
 `zombie_package`: a top-level directory with no inter-package import edges (`documents` edges do not count),
-base `0.50`, never deletion-ready. `_NEVER_PACKAGE_DIRS` skips non-package
+base `0.50`, never safe to delete. `_NEVER_PACKAGE_DIRS` skips non-package
 directories (`.github`, `.vscode`, `.devcontainer`, `docs`, `examples`,
 `scripts`, `assets`, `static`, `public`, `tests`, `benches`, `fuzz` and
 similar), and directories holding only Dockerfiles, Makefiles and shell
@@ -324,8 +332,12 @@ scripts are run, not imported. A package is used, and never reported, when a
 build unit outside it lists one of its units in `deps` (`build_units/`: Gradle
 `project(':x')` at any configuration, Maven dependencies at any scope, Maven
 plugins and what they load), when another Gradle build composes it in with
-`includeBuild` or `buildSrc` (`BuildRoots.compositions`), or when one of
-its modules builds an application or a war (`published_packages.jvm_deployed_modules`). A package the build publishes goes
+`includeBuild` or `buildSrc` (`BuildRoots.compositions`), when one of
+its modules builds an application or a war (`published_packages.jvm_deployed_modules`)
+or a .NET program (`dotnet_program_dirs`), or when a script, a CI file, a Dockerfile, a
+`package.json` script or an MSBuild project outside it works in its folder (`cd web`,
+`working-directory: web`, `--prefix web`, `COPY web ...`, `entered_folders.py`). Being a
+member of an npm workspace is no use. A package the build publishes goes
 through `published_api.py` like an unused export and is held at `0.30`.
 
 Symbols marked `is_synthesized` (every provider in
@@ -384,6 +396,17 @@ count goes through it after the cuts below, `summary_counts` and
 is stored. A `min_confidence` of `0.4` or less asks for everything stored: it
 also returns rows a cut lowered under `0.4` (`passes_floor`). A lookup by id is
 never filtered. `finding_order` is the one sort: confidence, lines, path.
+
+`fold_dead_files` makes one dead file one row. The unused exports, internals and
+methods of an unreachable file are not listed or counted again: the file's
+reason names up to five of them. It runs on the rows a read kept, so
+`--kind unused_export` or `--no-unreachable` still lists them. A row that is safe to
+delete is never folded, nor is one on the default list whose file is not. Every
+count is the length of the list it stands for: filtered first, then folded. So
+`by_kind` counts what each kind's own list holds, a dead file's symbols too, and
+can add up to more than `total_findings`. Component snapshots count the folded
+list as well, so the first one after an upgrade can be lower than the last. The
+store, `repowise export` and a list of answered findings keep every row.
 
 `serve_findings` is the one read every surface shares (MCP, REST, CLI, and
 the file, attention, actions, related-work, graph, chat, export and report
@@ -450,7 +473,7 @@ The code decides. Read the named modules when a list here disagrees.
   `ingestion/traverser.py`). Their identifiers count as names in an unindexed
   file, so an export one of them writes is capped at `0.40` with that file in
   the evidence. They are listed without a cap and read before the other
-  unindexed files. A deletion-ready export of a `.js` or `.mjs` file in or below a
+  unindexed files. A safe-to-delete export of a `.js` or `.mjs` file in or below a
   folder holding one (or a `.cshtml`) is capped at `0.40` even when no template
   names it, unless every importer leaves out the file extension, which only a
   bundler resolves (`template_scripts.py`). HTML, Razor, PHP and Vue files are
@@ -480,6 +503,12 @@ The code decides. Read the named modules when a list here disagrees.
   `<jsp:useBean class>`) is used, and so is a class a `<servlet-class>`,
   `<filter-class>`, `<listener-class>` or `<tag-class>` names in the default
   package.
+- **Required by a computed path** (`computed_requires.py`). A script that builds
+  the path of a module (``require(`./handlers/${name}`)``, `import()`,
+  `'./kinds/' + name + '.js'`, `path.join(__dirname, 'handlers', name)`) uses
+  each file that path can mean, whole. Each computed part is read as one name.
+  The path must be relative and start with written text, so one that is a
+  variable, or starts with an alias (`@/views/`), uses nothing.
   A classpath resource a Java or Kotlin file reads by a literal name
   (`getResourceAsStream`, `ClassPathResource`, a Wicket `ResourceReference`,
   `classpath:`) gets a
@@ -552,9 +581,16 @@ The code decides. Read the named modules when a list here disagrees.
   than `publishToMavenLocal`, or its root script, `buildSrc` or an included
   build applies `signing` or names a Nexus, Vanniktech, JReleaser or NMCP publishing plugin)
   publishes every production project of its root build that is not an app.
+  A Maven build CI runs `deploy` or `release:perform` on publishes the modules that
+  do not skip it, also when only a parent pom from elsewhere names the repository.
+  CI is read from GitHub workflows and composite actions, CircleCI, GitLab, Travis,
+  Azure, AppVeyor, a `Jenkinsfile`, and the scripts they run by path.
   A project script named for its project (`web/acme-web.gradle`) is read as its
   build file. A JVM type marked internal (`@Internal`, `@ApiStatus.Internal`,
   `@API(status = INTERNAL)`) is never held.
+  A Spring Boot or `application` module that publishes its jar as well stays
+  listed at `0.60`, never safe to delete (`PUBLISHED_APP`): its evidence asks to
+  check that no other project uses it.
 - **Name-occurrence cap.** The "is the name written elsewhere" search counts
   production writers by `code_origin`. A test or doc naming a file does not
   lift the unreachable-file cap.

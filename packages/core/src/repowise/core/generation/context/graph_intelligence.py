@@ -96,10 +96,7 @@ def extract_call_graph(
     # Ranking before the dedup also means a pair kept once is kept at its
     # highest confidence rather than at whichever copy came first.
     #
-    # Worth knowing before this is quoted as a user-facing fix: the caller
-    # stores this on ``FilePageContext.call_graph``, and **no template, prompt
-    # or reader consumes that field**. This is one line on the module's public
-    # surface, not a change anyone can see today.
+    # Only a style with templates of its own can print these: no built-in one does.
     entries.sort(key=lambda e: (-float(e.get("confidence") or 0.0), e["caller"], e["callee"]))
     seen: set[str] = set()
     unique: list[dict] = []

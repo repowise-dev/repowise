@@ -162,6 +162,10 @@ health are identical.
 the last sync, walks the dependency graph for the pages those changes affect,
 and re-renders only those, typically a handful per commit.
 
+In a wiki built from code, the pages about many files (modules, the overview,
+onboarding) catch up once a week: the update that re-scores health for every file
+also renders the whole wiki. A wiki with pages a model wrote is left as it is.
+
 A model-written page whose prompt and model are unchanged is reused verbatim,
 with no tokens spent. A structure-rendered page re-renders when its subject or
 the renderer (template, style, output language) changes, so a Repowise release

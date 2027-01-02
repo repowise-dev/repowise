@@ -54,6 +54,7 @@ def workspace_list(path: str | None) -> None:
     """Show all repos in the workspace with their status."""
     from repowise.cli.commands.update_cmd.workspace import index_left_ahead
     from repowise.cli.helpers import get_repowise_dir, load_state
+    from repowise.core.analysis.health.rescore_due import coverage_unread
     from repowise.core.workspace import check_repo_staleness
     from repowise.core.workspace.update import sync_workspace_state_from_disk
 
@@ -95,7 +96,7 @@ def workspace_list(path: str | None) -> None:
         indexed_ago = _format_relative_time(entry.indexed_at)
 
         # Staleness check
-        is_stale, _head, behind = check_repo_staleness(abs_path, entry.last_commit_at_index)
+        is_stale, head, behind = check_repo_staleness(abs_path, entry.last_commit_at_index)
         is_stale = is_stale or index_left_ahead(load_state(abs_path))
 
         if is_stale and behind > 0:
@@ -104,6 +105,8 @@ def workspace_list(path: str | None) -> None:
             status = "[yellow]stale[/yellow]"
         elif file_count > 0:
             status = "[green]up to date[/green]"
+            if head and coverage_unread(abs_path):
+                status += " · coverage waits for an update"
         else:
             status = "[yellow]empty[/yellow]"
 

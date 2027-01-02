@@ -130,5 +130,7 @@ class SettingChangeResponse(BaseModel):
     effect: str
     #: Commands that put each moved setting back.
     undo: list[str]
+    #: Moved settings whose old value no command can carry here: put back in the file.
+    undo_by_hand: list[str] = Field(default_factory=list)
     #: The environment variable that still decides the value, if one does.
     env_override: str | None = None

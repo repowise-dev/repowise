@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shlex
 from typing import Any
 
 from repowise.core.settings.areas._common import factory
@@ -87,6 +86,8 @@ def _suggest_exclude(facts: Any) -> Proposal | None:
     named = ", ".join(f"{d}/ ({n:,})" for d, n in dirs[:3])
     more = f" and {len(dirs) - 3} more" if len(dirs) > 3 else ""
     value = [*current, *patterns]
+    from repowise.core.settings.views import set_command
+
     return Proposal(
         value,
         f"{copied:,} of the {analysed:,} files analysed here are vendored or generated "
@@ -95,8 +96,7 @@ def _suggest_exclude(facts: Any) -> Proposal | None:
         "and answers stop surfacing code nobody here edits. Imports into them read as "
         "external libraries.",
         "quality",
-        command="repowise config set exclude_patterns "
-        + shlex.quote(",".join(str(p) for p in value)),
+        command=set_command("exclude_patterns", [str(p) for p in value]),
     )
 
 

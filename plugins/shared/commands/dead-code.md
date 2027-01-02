@@ -16,7 +16,7 @@ should be proposed for removal.
 1. If `.repowise/` doesn't exist: "This repo isn't indexed yet. Run `{{cmd:init}}` first." Stop.
 2. Run `repowise dead-code` (with any filters from `$ARGUMENTS`).
 3. Present findings grouped by confidence. Mark which are `safe_to_delete`. For
-   lower-confidence ones, frame them as "candidates to investigate," not deletions.
+   lower-confidence ones, call them "for review", not deletions.
    If it says the dead-code pass did not finish on the last index run, the
    findings were computed live. Suggest `repowise init` to rerun the pass.
 
@@ -29,7 +29,7 @@ should be proposed for removal.
 - "methods" → `--kind unused_method` (C# only)
 - "packages" / "zombie" → `--kind zombie_package`
 - "strict" → `--min-confidence 0.7` (default is 0.5; whole files stay below 0.7)
-- "all" → `--min-confidence 0.4` (adds the findings the output counts as "need a look")
+- "all" → `--min-confidence 0.4` (adds the findings the output counts as "less certain")
 
 Other flags: `--format json`, `--include-internals` (aggressive, private-symbol
 scan; higher false-positive rate), `--include-zombie-packages` /

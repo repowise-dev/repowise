@@ -37,7 +37,7 @@ def test_init_graph_caches_follow_the_switch(monkeypatch, tmp_path: Path, enable
     class Callback:
         def __init__(self) -> None:
             self.warnings: list[str] = []
-            self.table = SimpleNamespace(stop=lambda _phase: None)
+            self.table = SimpleNamespace(stop=lambda _phase: None, cpu_totals={})
 
         def on_phase_start(self, *_args):
             pass
@@ -47,7 +47,7 @@ def test_init_graph_caches_follow_the_switch(monkeypatch, tmp_path: Path, enable
 
     class Recorder:
         def __init__(self) -> None:
-            self.table = SimpleNamespace(stop=lambda _phase: None)
+            self.table = SimpleNamespace(stop=lambda _phase: None, cpu_totals={})
             self.timings: dict[str, float] = {}
 
         def rebind(self, _steps):

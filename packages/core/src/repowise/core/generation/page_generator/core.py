@@ -14,7 +14,7 @@ The level-by-level orchestration of ``generate_all`` lives in
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -301,6 +301,7 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         timings: Any | None = None,
         on_warning: Callable[[str], None] | None = None,
         persisted_page_ids: set[str] | None = None,
+        kept_page_ids: Collection[str] = (),
         on_embed: Callable[[int, bool], None] | None = None,
     ) -> list[GeneratedPage]:
         """Generate all wiki pages for a repository.
@@ -322,6 +323,9 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         caller hands the set to persistence, which must not sweep those ids as
         stale. Harmless to pass on a non-resume run (nothing is skipped for that
         reason, so nothing is added); None when the caller has no use for it.
+
+        ``kept_page_ids`` are stored pages this run must leave as they are. They
+        are skipped, and reported in ``preserved_page_ids``, as on a resume.
 
         ``persisted_page_ids`` is the set of ids that already have a stored
         page row. On ``resume`` a page counts as done only when it is in both
@@ -373,6 +377,7 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
             kg_data=kg_data,
             only_page_ids=only_page_ids,
             preserved_page_ids=preserved_page_ids,
+            kept_page_ids=kept_page_ids,
             timings=timings,
             on_warning=on_warning,
             persisted_page_ids=persisted_page_ids,

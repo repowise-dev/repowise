@@ -42,8 +42,8 @@ class SqlAlchemyDjangoDialect:
     # `__tablename__`, `db_table`, `op.create_table`, `op.execute` and `table=True` hold it.
     requires = ("table", "Table", "op.execute")
 
-    _TABLENAME_RE = re.compile(r"^\s*__tablename__\s*[:=]\s*.*?['\"](\S+?)['\"]", re.MULTILINE)
-    _DB_TABLE_RE = re.compile(r"^\s*db_table\s*=\s*['\"](\S+?)['\"]\s*(?:#.*)?$", re.MULTILINE)
+    _TABLENAME_RE = re.compile(r"^[^\S\n]*__tablename__\s*[:=]\s*.*?['\"](\S+?)['\"]", re.MULTILINE)
+    _DB_TABLE_RE = re.compile(r"^[^\S\n]*db_table\s*=\s*['\"](\S+?)['\"]\s*(?:#.*)?$", re.MULTILINE)
     _CREATE_TABLE_RE = re.compile(r"\bop\.create_table\s*\(")
     _EXECUTE_RE = re.compile(r"\bop\.execute\s*\(")
     # The first string literal inside an ``op.execute`` argument: the SQL
@@ -226,7 +226,7 @@ class ActiveRecordDialect:
 
     _TABLE_NAME_RE = re.compile(r"self\.table_name\s*=\s*['\"](\w+)['\"]")
     _MODEL_CLASS_RE = re.compile(
-        r"^\s*class\s+(\w+)\s*<\s*(?:ApplicationRecord|ActiveRecord::Base)\b", re.MULTILINE
+        r"^[^\S\n]*class\s+(\w+)\s*<\s*(?:ApplicationRecord|ActiveRecord::Base)\b", re.MULTILINE
     )
 
     def extract(self, ctx: ScanContext) -> list[Contract]:

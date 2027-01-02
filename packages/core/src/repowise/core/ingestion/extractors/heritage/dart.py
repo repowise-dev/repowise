@@ -41,22 +41,22 @@ def _extract_dart_heritage(
     if def_node.type == "class_definition":
         for child in def_node.children:
             if child.type == "superclass":
-                for _, parent in type_runs(
+                for _, parent, _ in type_runs(
                     child, src, _SUPERCLASS_SEPARATORS, _SUPERCLASS_SKIP
                 ):
                     _append(out, name, parent, "extends", line)
                 for sub in child.children:
                     if sub.type == "mixins":
-                        for _, mixin in type_runs(sub, src, _MIXIN_SEPARATORS):
+                        for _, mixin, _ in type_runs(sub, src, _MIXIN_SEPARATORS):
                             _append(out, name, mixin, "mixin", line)
             elif child.type == "interfaces":
-                for _, parent in type_runs(child, src, _INTERFACE_SEPARATORS):
+                for _, parent, _ in type_runs(child, src, _INTERFACE_SEPARATORS):
                     _append(out, name, parent, "implements", line)
     elif def_node.type == "mixin_declaration":
         # ``mixin M on Base`` — the constraints are flat siblings of the
         # declaration, sharing it with the mixin's own name and body, so only
         # the runs the ``on`` keyword introduces are constraints.
-        for separator, parent in type_runs(
+        for separator, parent, _ in type_runs(
             def_node, src, _ON_SEPARATORS, _MIXIN_DECL_SKIP
         ):
             if separator == "on":

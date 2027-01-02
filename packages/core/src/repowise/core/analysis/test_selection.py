@@ -548,7 +548,7 @@ def scope_kind(path: str) -> str | None:
     pytest loads a ``conftest.py`` for each test at or below its directory, so
     those tests are exactly its users.
     """
-    name = PurePosixPath(path).name
+    name = path.rpartition("/")[2]
     if name == "conftest.py":
         return "conftest"
     if name == "__init__.py" and is_test_related_path(path):
@@ -1843,19 +1843,28 @@ def _under(dirs: Collection[str], files: Collection[str]) -> list[str]:
     return [f for f in files if any(d == "." or f.startswith(f"{d}/") for d in dirs)]
 
 
-def expand_test_scopes(tests: Iterable[str], test_files: Collection[str]) -> list[str]:
+def runnable_tests(test_files: Iterable[str]) -> list[str]:
+    """The files of *test_files* a runner collects tests from, by path."""
+    return sorted(t for t in test_files if is_runnable_test(t, is_test=True))
+
+
+def expand_test_scopes(
+    tests: Iterable[str], test_files: Collection[str], runnable: Collection[str] | None = None
+) -> list[str]:
     """*tests* as a run list: each scope file replaced by the tests under its directory.
 
     A graph walk reports a ``conftest.py`` or test-package ``__init__.py`` it
     stopped at, but pytest collects nothing from either; the tests they run for
     are the runnable ones among *test_files* below their directory, the same
     expansion the selection makes. Order is kept and duplicates dropped; a scope
-    with no runnable test under it drops out.
+    with no runnable test under it drops out. *runnable* is :func:`runnable_tests`
+    of *test_files*, for a caller expanding many lists.
     """
     tests = list(tests)
     if not any(scope_kind(t) for t in tests):
         return list(dict.fromkeys(tests))
-    runnable = sorted(t for t in test_files if is_runnable_test(t, is_test=True))
+    if runnable is None:
+        runnable = runnable_tests(test_files)
     out: dict[str, None] = {}
     for test in tests:
         for expanded in _tests_under([test], runnable) if scope_kind(test) else (test,):

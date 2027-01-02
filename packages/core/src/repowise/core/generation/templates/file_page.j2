@@ -39,10 +39,12 @@
 {%- set _ = about.append(labels.file_defines.format(subject="{subject}", names=name_list(facts.defines, facts.defines_more))) -%}
 {%- endif -%}
 {%- set imp = facts.importers -%}
+{#- Where an import names a package or module, the importers are its, not the file's. -#}
+{%- set unit = {"package": labels.unit_package, "module": labels.unit_module}.get(imp.unit, "") -%}
 {%- if imp.listed -%}
-{%- set _ = about.append(labels.file_imported_by.format(subject="{subject}", names=name_list(imp.listed))) -%}
+{%- set _ = about.append((labels.file_unit_imported_by if unit else labels.file_imported_by).format(subject="{subject}", unit=unit, names=name_list(imp.listed))) -%}
 {%- elif imp.count -%}
-{%- set _ = about.append(labels.file_imported_by_count.format(subject="{subject}", count=imp.count, tests=labels.of_them_tests.format(count=imp.tests) if imp.tests else "")) -%}
+{%- set _ = about.append((labels.file_unit_imported_by_count if unit else labels.file_imported_by_count).format(subject="{subject}", unit=unit, count=imp.count, tests=labels.of_them_tests.format(count=imp.tests) if imp.tests else "")) -%}
 {%- if imp.all_in_one -%}
 {%- set _ = about.append(labels.all_in_directory.format(directory=imp.directory)) -%}
 {%- elif imp.directory -%}
@@ -71,7 +73,8 @@
 {%- set _ = where.append(labels.file_entry_point.format(subject="{subject}")) -%}
 {%- endif -%}
 {%- if not (facts.purpose or about or where) -%}
-{%- set _ = about.append(labels.file_fallback.format(subject="{subject}", article=labels.article_an if ctx.language and ctx.language[0] in "aeiou" else labels.article_a, language=ctx.language)) -%}
+{%- set language = ctx.language | language_name -%}
+{%- set _ = about.append(labels.file_fallback.format(subject="{subject}", article=labels.article_an if language | takes_an else labels.article_a, language=language)) -%}
 {%- endif -%}
 {%- set sentences = (about + where) | with_subject(labels.it_subject if facts.purpose else facts.name, labels.it_subject) -%}
 {%- set paragraphs = [facts.purpose, sentences] if facts.purpose else [sentences[:about | length], sentences[about | length:]] -%}
@@ -120,7 +123,8 @@
     on a well-tested hub they were most of the list and buried the code that
     uses the file. -#}
 {%- set users = facts.importers %}
-{%- for heading, paths in [(labels.used_by, users.code_paths), (labels.depends_on, ctx.dependencies)] if paths or (heading == labels.used_by and users.tests) %}
+{%- set used_by = labels.unit_used_by.format(unit=unit) if unit else labels.used_by %}
+{%- for heading, paths in [(used_by, users.code_paths), (labels.depends_on, ctx.dependencies)] if paths or (heading == used_by and users.tests) %}
 
 ## {{ heading }}
 {% for group in paths | group_paths %}
@@ -130,7 +134,7 @@
 
 _{{ labels.and_more.format(count=paths | length - 25) }}_
 {%- endif %}
-{%- if heading == labels.used_by and users.tests %}
+{%- if heading == used_by and users.tests %}
 
 {{ labels.used_by_tests.format(count=users.tests, file_word=labels.file_plural if users.tests != 1 else labels.file_singular) }}
 {%- endif %}

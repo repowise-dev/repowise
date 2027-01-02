@@ -164,7 +164,7 @@ def title_case_routes(content: str) -> Iterator[RouteMatch]:
 
 
 _ROUTE_SCOPE_RE = re.compile(
-    r"""(?<!\w)(?P<outer>\w*)\s*\.\s*Route\s*(?P<paren>\()\s*["`](?P<prefix>[^"`]*)["`]\s*,\s*"""
+    r"""(?<!\w)(?P<outer>\w*)(?<!\s)\s*\.\s*Route\s*(?P<paren>\()\s*["`](?P<prefix>[^"`]*)["`]\s*,\s*"""
     r"func\s*\(\s*(?P<inner>\w+)\s+\*?\w+\s*\.\s*Router\s*\)\s*(?:error\s*)?(?P<brace>\{)"
 )
 

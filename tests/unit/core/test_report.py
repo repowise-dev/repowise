@@ -167,7 +167,7 @@ async def test_components_section_scores_health_and_marks_gated_languages(ctx, m
     summary = items["components"]
     # api has nothing to note, so it is named in the summary; its figures stay in data.
     assert "component:api" not in items
-    assert summary["details"] == ["no declared owner: api"]
+    assert summary["details"] == ["health, lowest first: api 7.5", "no declared owner: api"]
     assert summary["data"]["components"]["api"]["health"]["average"] == 7.5
     web = items["component:web"]  # gated evidence always keeps its own item
     assert (web["basis"], web["score"]) == ("gated", -1)
@@ -241,7 +241,8 @@ async def test_dead_code_tiers_and_gated_findings(ctx, monkeypatch):
     assert items["dead-code:medium"]["data"]["count"] == 0
     gated = items["dead-code:gated:java"]
     assert (gated["basis"], gated["score"], gated["data"]["count"]) == ("gated", -1, 1)
-    assert "safe" not in json.dumps(items).lower()
+    # No item says a finding is safe; the high tier's words only name the mark.
+    assert "safe" not in json.dumps([item["data"] for item in items.values()]).lower()
 
 
 async def test_dead_code_headline_says_candidates_and_names_the_top_files(ctx):
@@ -858,6 +859,20 @@ async def test_hotspots_leave_out_test_code_and_name_files_outside_components(ct
     rows = items["hotspots:api"]["data"]["count"] + items["hotspots:web"]["data"]["count"]
     assert items["hotspots"]["data"]["count"] == rows == 3
     assert items["hotspots"]["reason"] == "3 hotspot file(s) across 2 component(s)"
+
+
+async def test_sql_with_an_owner_gives_no_bus_factor_and_is_not_called_unowned(ctx):
+    """Git rows of documents and data are ``history_only``, and no rollup reads them."""
+    from repowise.core.components.store import component_rollups
+    from repowise.core.persistence.models import GitMetadata
+
+    ctx.session.add(GitMetadata(repository_id=ctx.repository_id, file_path="db/a.sql",
+                                primary_owner_name="Ann", is_hotspot=True, history_only=True))  # fmt: skip
+    await ctx.session.flush()
+    rolled = await component_rollups(ctx.session, ctx.repository_id, {"db": ["db/a.sql"]}, set())
+    for figure in ("hotspots", "bus_factor"):
+        assert rolled["db"][figure]["basis"] == "unavailable"
+        assert "documents, data and config files are not counted" in rolled["db"][figure]["reason"]
 
 
 async def test_the_whole_repository_is_folded_from_the_components_reads(ctx, monkeypatch):

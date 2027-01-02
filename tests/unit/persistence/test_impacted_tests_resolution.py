@@ -843,6 +843,53 @@ async def test_a_resolved_conftest_import_keeps_its_importer(async_session) -> N
     }
 
 
+async def test_a_shared_read_is_kept_for_one_lookup_and_key(async_session) -> None:
+    from repowise.core.analysis.test_collection import one_test_lookup, read_once
+
+    reads: list[str] = []
+
+    async def ask(name: str) -> str:
+        async def read() -> str:
+            reads.append(name)
+            return name
+
+        return await read_once(async_session, ("runs", name), read)
+
+    with one_test_lookup(async_session):
+        assert [await ask("a"), await ask("b"), await ask("a")] == ["a", "b", "a"]
+    assert reads == ["a", "b"]
+    await ask("a")
+    await ask("a")
+    assert reads == ["a", "b", "a", "a"]
+
+
+async def test_asking_only_which_tests_finds_the_same_ones(async_session) -> None:
+    """The scope narrowing skips the ranking and the plain import walk, never a test."""
+    from repowise.core.analysis.test_collection import _graph_candidates
+
+    repo = await insert_repo(async_session)
+    await _conftest_graph(async_session, repo.id, stamped=True)
+    # A module only its package's ``__init__.py`` loads for a test.
+    for source, target in (
+        ("src/app/__init__.py", "src/app/late.py"),
+        ("tests/test_b.py", "src/app/util.py"),
+    ):
+        await _add_edge(async_session, repo.id, source, target, "imports")
+    targets = ["src/app/util.py", "src/app/late.py", "tests/conftest.py"]
+    texts = {"tests/conftest.py": _CONFTEST}
+
+    full = await _graph_candidates(async_session, repo.id, targets, pytest_texts=texts)
+    only = await _graph_candidates(
+        async_session, repo.id, targets, pytest_texts=texts, tests_only=True
+    )
+
+    assert {t: {test for test, _ in picks} for t, picks in only.candidates.items()} == {
+        t: {test for test, _ in picks} for t, picks in full.candidates.items()
+    }
+    assert "package-init" in {via for _, via in full.candidates["src/app/late.py"]}
+    assert (only.hops, only.readers) == ({}, {})
+
+
 async def test_a_reaching_fixture_nobody_requests_selects_only_the_import_check(
     async_session,
 ) -> None:

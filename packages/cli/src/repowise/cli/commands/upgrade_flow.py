@@ -167,6 +167,7 @@ async def _backfill_git(
     repo_id: str,
     repo_path: Path,
     *,
+    exclude_patterns: list[str],
     commit_limit: int | None,
     follow_renames: bool,
 ) -> tuple[dict[str, dict], dict[str, Any] | None]:
@@ -183,12 +184,14 @@ async def _backfill_git(
     from repowise.core.persistence import get_session
     from repowise.core.persistence.crud import (
         clear_attribution_if_disabled,
+        delete_excluded_git_metadata,
         recompute_git_percentiles,
         upsert_git_commits_bulk,
         upsert_git_metadata_bulk,
     )
     from repowise.core.persistence.crud.issue_links import load_tracker_fixes
     from repowise.core.persistence.stores.sql_job_store import SqlJobStore
+    from repowise.core.pipeline.persist.git import drop_rows_keyed_by_root, persist_git
 
     async with get_session(sf) as session:
         tracker_fixes = await load_tracker_fixes(session, repo_id)
@@ -197,6 +200,7 @@ async def _backfill_git(
         commit_limit=commit_limit,
         follow_renames=follow_renames,
         tier=GitIndexTier.FULL,
+        exclude_patterns=exclude_patterns,
         tracker_fixes=tracker_fixes,
     )
 
@@ -208,9 +212,14 @@ async def _backfill_git(
                 "[dim]Found an interrupted git backfill — resuming (re-running FULL tier).[/dim]"
             )
         summary, git_results = await backfill_full_tier(indexer, repo_id, job_store=job_store)
-        if git_results:
+        if await drop_rows_keyed_by_root(session, repo_id, git_results, summary):
+            # The commit files and fixes went too: store all the walk read.
+            walked = SimpleNamespace(git_metadata_list=git_results, git_summary=summary)
+            await persist_git(walked, session, repo_id)
+        elif git_results:
             await upsert_git_metadata_bulk(session, repo_id, git_results)
-            await recompute_git_percentiles(session, repo_id)
+        await delete_excluded_git_metadata(session, repo_id, repo_path, exclude_patterns)
+        await recompute_git_percentiles(session, repo_id)
         # Persist the per-commit rows captured during the FULL-tier walk so the
         # commits/change-risk surface lands on an ESSENTIAL→FULL promotion too
         # (Foundation 1 only wrote them on the full orchestrator index).
@@ -328,6 +337,7 @@ async def _run_upgrade(
         sf,
         repo_id,
         repo_path,
+        exclude_patterns=exclude_patterns,
         commit_limit=commit_limit,
         follow_renames=follow_renames,
     )
@@ -360,7 +370,9 @@ async def _run_upgrade(
     # Pages are written before that pass measures complexity, so they read the
     # stored values, as an update's pages do.
     async with get_session(sf) as session:
-        await restore_stored_complexity(session, repo_id, parsed_files, [])
+        await restore_stored_complexity(
+            session, repo_id, parsed_files, [], repo_path=repo_path
+        )
     console.print(
         f"Re-parsed [cyan]{len(parsed_files)}[/cyan] files for doc generation "
         "(graph reused from index — not re-resolved)."

@@ -36,11 +36,19 @@ def test_default_policy_needs_a_model_for_prs_history_and_comments(tmp_path: Pat
 def test_a_keyless_run_records_the_lanes_and_a_model_run_clears_them(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     state: dict = {}
-    record_decision_lanes(state, repo, ran_with_model=False)
+    record_decision_lanes(state, repo, None, ran_with_model=False)
     assert set(state[PENDING_DECISION_LANES_KEY]) == MODEL_LANES
 
-    record_decision_lanes(state, repo, ran_with_model=True)
+    record_decision_lanes(state, repo, None, ran_with_model=True)
     assert PENDING_DECISION_LANES_KEY not in state
+
+
+def test_a_model_run_leaves_the_lanes_that_failed(tmp_path: Path) -> None:
+    """A failed source without a model lane (an ADR scan) is not a lane to run later."""
+    state: dict = {}
+    report = SimpleNamespace(failures={"pr": "stopped at the 300 s limit", "adr": "OSError"})
+    record_decision_lanes(state, _repo(tmp_path), report, ran_with_model=True)
+    assert state[PENDING_DECISION_LANES_KEY] == ["pr"]
 
 
 def test_pending_lanes_follow_the_current_policy(tmp_path: Path) -> None:
@@ -53,7 +61,7 @@ def test_pending_lanes_follow_the_current_policy(tmp_path: Path) -> None:
 def test_local_only_preset_leaves_nothing_pending(tmp_path: Path) -> None:
     repo = _repo(tmp_path, "decisions:\n  preset: local_only\n")
     state: dict = {}
-    record_decision_lanes(state, repo, ran_with_model=False)
+    record_decision_lanes(state, repo, None, ran_with_model=False)
     assert PENDING_DECISION_LANES_KEY not in state
 
 
@@ -162,7 +170,7 @@ async def test_only_sources_runs_just_those_lanes_and_no_session_pass(
 
     seen: dict = {}
 
-    async def fake_extract_all(self, *, on_step=None, enabled_sources=None):
+    async def fake_extract_all(self, *, on_step=None, enabled_sources=None, timeout=None):
         seen["sources"] = tuple(enabled_sources)
         return SimpleNamespace(decisions=[], by_source={}, total_found=0, failures={})
 

@@ -50,6 +50,16 @@ describe("FileSignalsPanel", () => {
     expect(screen.getByText(/depends on 4 files/)).toBeInTheDocument();
   });
 
+  it("says whose dependents it counts where an import names a package or module", () => {
+    const { rerender } = render(
+      <FileSignalsPanel signals={sig({ in_degree: 13, import_unit: "package" })} />,
+    );
+    expect(screen.getByText(/13 files depend on its package/)).toBeInTheDocument();
+    rerender(<FileSignalsPanel signals={sig({ in_degree: 0, import_unit: "module" })} />);
+    expect(screen.getByText(/own users not known/)).toBeInTheDocument();
+    expect(screen.queryByText(/0 files/)).toBeNull();
+  });
+
   it("reports zero bug-fixes as a real signal, not 'No signal'", () => {
     render(<FileSignalsPanel signals={sig({ prior_defect_count: 0, commit_count_90d: 2 })} />);
     expect(screen.getByText("No bug-fixes")).toBeInTheDocument();

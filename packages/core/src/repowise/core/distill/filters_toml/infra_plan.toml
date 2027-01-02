@@ -1,56 +1,49 @@
 # Infrastructure plan filter, authored as pure data.
-# Covers `terraform plan` / `tofu plan` and `helm diff`/`helm upgrade --dry-run`.
-# A plan is mostly per-attribute diff noise; the signal is which resources
-# change (the `# ... will be ...` action headers), the `Plan: N to add`
-# summary line, and (always, via the engine's invariant) any error line.
-#
-# This filter exercises two DSL features the install filter does not:
-#   - match_output short-circuit: a no-op plan collapses to one line;
-#   - keep_lines_matching: an allowlist that keeps only the signal rows,
-#     which is the inverse of install_output's strip-list approach.
+# Covers `terraform plan` / `tofu plan`, and `helm diff` / `helm upgrade --dry-run`.
+# A Terraform plan is mostly progress lines and attribute listings; what matters is
+# which resources change (the `# ... will be ...` headers), the outputs, and the
+# `Plan: N to add` line. Only what is surely Terraform's own noise is dropped.
+# Helm output has none: every line of a diff or a manifest is content. It is claimed
+# here so that no filter guesses from its content, and `needs_content` prints it in full.
 
 [meta]
 savings_floor = 60
 
 [filters.infra_plan]
-description = "terraform/tofu/helm plan output: keep the change headers + summary, drop attribute-diff noise."
+description = "terraform/tofu/helm plan output: keep the change headers, outputs and summary, drop progress and attribute listings."
 priority = 30
 min_lines = 8
 
 match_command = "^(?:terraform|tofu) plan\\b|^helm diff\\b|^helm upgrade\\b(?=.*\\s--dry-run(?:=(?:client|server|true))?(?=\\s|$))"
 
-match_content = "Terraform will perform the following actions|^Plan: \\d+ to add|No changes\\. Your infrastructure matches"
+# At the start of a line: a manifest can quote the same words, but indents them.
+match_content = "(?m)^(?:Terraform|OpenTofu) will perform the following actions|^Plan: \\d+ to add|^No changes\\. Your infrastructure matches"
+needs_content = true
 
-# No-op plan collapses to a single line. Gated (by the engine) on the whole
-# output being error-free, so a failed refresh can never be hidden behind it.
-match_output = [
-  { pattern = "No changes\\. Your infrastructure matches the configuration", message = "plan: no changes" },
-]
-
-# Allowlist: keep only the rows that carry decisions. Everything unlisted is
-# dropped unless it is an error line, which the engine re-keeps regardless.
-keep_lines_matching = [
-  "^\\s*# .+ (?:will|must be|has moved to) ",  # terraform per-resource action headers
-  "^Plan: \\d+ to ",                # the change summary
-  "^Changes to Outputs:",           # output diffs follow this header
-  "^(?:Apply|Destroy) complete!",   # apply/destroy result
-  "^Note: ",                        # terraform advisory notes
-  "^[│╷╵]",                         # the box around an error or a warning
-  "has changed|has been (?:added|removed|changed)",  # helm-diff resource headers
-]
-
-# With -no-color an error has no box. Terraform prints errors last, so all that
-# follows the first one explains it, except progress that is still coming in.
-keep_after_matching = ["^Error: "]
 strip_lines_matching = [
-  ": (?:Refreshing state|Reading|Creating|Modifying|Destroying|Still \\w+)\\.\\.\\.",
-  ": \\w+ complete after ",
+  # Progress. Both patterns start at a resource address.
+  '''^[A-Za-z_][\w-]*(?:\.[\w-]+|\[(?:\d+|"(?:[^"\\]|\\.)*")\])+(?: \(deposed object \w+\))?: (?:Refreshing state|Reading|Creating|Modifying|Destroying|Still \w+)\.\.\.''',
+  '''^[A-Za-z_][\w-]*(?:\.[\w-]+|\[(?:\d+|"(?:[^"\\]|\\.)*")\])+(?: \(deposed object \w+\))?: \w+ complete after ''',
+  # The explanation of the plan's symbols.
+  '''^(?:Terraform|OpenTofu) used the selected providers to generate the following execution$''',
+  '''^(?:Terraform|OpenTofu) used the selected providers to generate the following execution plan\.''',
+  '''^plan\. Resource actions are indicated with the following symbols:$''',
+  '''^Resource actions are indicated with the following symbols:$''',
+  '''^ {0,2}(?:\+|~|-|-/\+|\+/-|<=) (?:create|update in-place|destroy|destroy and then create replacement|create replacement and then destroy|read \(data resources\))$''',
+  # What follows "No changes. Your infrastructure matches the configuration."
+  '''^(?:Terraform|OpenTofu) has compared your real infrastructure against your configuration$''',
+  '''^and found no differences, so no changes are needed\.$''',
+]
+
+# The attributes of one resource.
+strip_blocks = [
+  { start = '''^ {0,4}(?:(?:\+|~|-|-/\+|\+/-|<=) )?(?:resource|data) "[^"]+" "[^"]+" \{$''', end = '''^    \}$''' },
 ]
 
 # ---- inline tests ------------------------------------------------------------
 
 [[tests.infra_plan]]
-name = "no-op plan collapses to one line"
+name = "no-op plan is one line"
 input = """
 aws_vpc.main: Refreshing state... [id=vpc-0abc]
 aws_subnet.a: Refreshing state... [id=subnet-1]
@@ -59,10 +52,10 @@ aws_instance.web: Refreshing state... [id=i-0abc]
 
 No changes. Your infrastructure matches the configuration.
 
-Your configuration already matches the real infrastructure, so no changes
-are needed.
+Terraform has compared your real infrastructure against your configuration
+and found no differences, so no changes are needed.
 """
-expected = "plan: no changes"
+expected = "No changes. Your infrastructure matches the configuration."
 
 [[tests.infra_plan]]
 name = "keeps action headers and summary, drops attribute diff"
@@ -93,8 +86,12 @@ Terraform will perform the following actions:
 
 Plan: 1 to add, 1 to change, 0 to destroy.
 """
-expected = """  # aws_instance.web will be created
+expected = """Terraform will perform the following actions:
+
+  # aws_instance.web will be created
+
   # aws_s3_bucket.data will be updated in-place
+
 Plan: 1 to add, 1 to change, 0 to destroy."""
 
 [[tests.infra_plan]]
@@ -126,137 +123,16 @@ Terraform will perform the following actions:
 
 Plan: 1 to import, 2 to add, 0 to change, 3 to destroy.
 """
-expected = """  # aws_db_instance.main must be replaced
+expected = """Terraform will perform the following actions:
+
+  # aws_db_instance.main must be replaced
+
   # aws_instance.web is tainted, so must be replaced
+
   # aws_s3_bucket.logs["eu west"] will be destroyed
+
   # aws_vpc.a has moved to aws_vpc.b
+
   # aws_subnet.a will no longer be managed by Terraform, but will not be destroyed
+
 Plan: 1 to import, 2 to add, 0 to change, 3 to destroy."""
-
-[[tests.infra_plan]]
-name = "error line survives keep-only allowlist"
-input = """
-aws_instance.web: Refreshing state... [id=i-0abc]
-
-Terraform will perform the following actions:
-
-  # aws_instance.web will be created
-  + resource "aws_instance" "web" {
-      + ami = "ami-123"
-    }
-
-Error: Invalid resource type "aws_instances"
-  on main.tf line 12, in resource "aws_instances" "web":
-Plan: 0 to add, 0 to change, 0 to destroy.
-"""
-expected = """  # aws_instance.web will be created
-Error: Invalid resource type "aws_instances"
-  on main.tf line 12, in resource "aws_instances" "web":
-Plan: 0 to add, 0 to change, 0 to destroy."""
-
-[[tests.infra_plan]]
-name = "a boxed error keeps its location and explanation"
-input = """
-aws_instance.web: Refreshing state... [id=i-0abc]
-aws_subnet.a: Refreshing state... [id=subnet-1]
-aws_subnet.b: Refreshing state... [id=subnet-2]
-aws_subnet.c: Refreshing state... [id=subnet-3]
-aws_subnet.d: Refreshing state... [id=subnet-4]
-aws_vpc.main: Refreshing state... [id=vpc-0abc]
-╷
-│ Error: Unsupported argument
-│
-│   on main.tf line 12, in resource "aws_instance" "web":
-│   12:   amii = "ami-123"
-│
-│ An argument named "amii" is not expected here. Did you mean "ami"?
-╵
-"""
-expected = """╷
-│ Error: Unsupported argument
-│
-│   on main.tf line 12, in resource "aws_instance" "web":
-│   12:   amii = "ami-123"
-│
-│ An argument named "amii" is not expected here. Did you mean "ami"?
-╵"""
-
-[[tests.infra_plan]]
-name = "an unboxed error keeps its source line and explanation"
-input = """
-aws_subnet.s0: Refreshing state... [id=subnet-0]
-aws_subnet.s1: Refreshing state... [id=subnet-1]
-aws_subnet.s2: Refreshing state... [id=subnet-2]
-aws_subnet.s3: Refreshing state... [id=subnet-3]
-aws_subnet.s4: Refreshing state... [id=subnet-4]
-aws_subnet.s5: Refreshing state... [id=subnet-5]
-aws_subnet.s6: Refreshing state... [id=subnet-6]
-aws_subnet.s7: Refreshing state... [id=subnet-7]
-aws_subnet.s8: Refreshing state... [id=subnet-8]
-aws_subnet.s9: Refreshing state... [id=subnet-9]
-aws_subnet.s10: Refreshing state... [id=subnet-10]
-aws_subnet.s11: Refreshing state... [id=subnet-11]
-
-Error: Unsupported argument
-
-  on main.tf line 12, in resource "aws_instance" "web":
-  12:   amii = "ami-123"
-
-An argument named "amii" is not expected here. Did you mean "ami"?
-"""
-expected = """Error: Unsupported argument
-
-  on main.tf line 12, in resource "aws_instance" "web":
-  12:   amii = "ami-123"
-
-An argument named "amii" is not expected here. Did you mean "ami"?"""
-
-[[tests.infra_plan]]
-name = "several unboxed errors keep their explanations, without late progress lines"
-input = """
-aws_subnet.s0: Refreshing state... [id=subnet-0]
-aws_subnet.s1: Refreshing state... [id=subnet-1]
-aws_subnet.s2: Refreshing state... [id=subnet-2]
-aws_subnet.s3: Refreshing state... [id=subnet-3]
-aws_subnet.s4: Refreshing state... [id=subnet-4]
-aws_subnet.s5: Refreshing state... [id=subnet-5]
-aws_subnet.s6: Refreshing state... [id=subnet-6]
-aws_subnet.s7: Refreshing state... [id=subnet-7]
-aws_subnet.s8: Refreshing state... [id=subnet-8]
-aws_subnet.s9: Refreshing state... [id=subnet-9]
-aws_subnet.s10: Refreshing state... [id=subnet-10]
-aws_subnet.s11: Refreshing state... [id=subnet-11]
-aws_instance.web: Creating...
-aws_instance.web: Still creating... [10s elapsed]
-
-Error: creating EC2 Instance: InvalidAMIID.NotFound
-
-  with aws_instance.web,
-  on main.tf line 10, in resource "aws_instance" "web":
-  10: resource "aws_instance" "web" {
-
-The image id '[ami-123]' does not exist
-aws_subnet.late: Refreshing state... [id=subnet-late]
-aws_s3_bucket.logs: Creation complete after 2s [id=logs]
-
-Error: Missing required argument
-
-  on db.tf line 3, in resource "aws_db_instance" "main":
-   3: resource "aws_db_instance" "main" {
-
-The argument "instance_class" is required, but no definition was found.
-"""
-expected = """Error: creating EC2 Instance: InvalidAMIID.NotFound
-
-  with aws_instance.web,
-  on main.tf line 10, in resource "aws_instance" "web":
-  10: resource "aws_instance" "web" {
-
-The image id '[ami-123]' does not exist
-
-Error: Missing required argument
-
-  on db.tf line 3, in resource "aws_db_instance" "main":
-   3: resource "aws_db_instance" "main" {
-
-The argument "instance_class" is required, but no definition was found."""

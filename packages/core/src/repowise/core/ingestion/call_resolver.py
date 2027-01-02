@@ -446,7 +446,8 @@ class CallResolver(
         }
         # Ids two definitions answer to; a call landing on one proves no recursion.
         self._shared_ids = _shared_definition_ids(parsed_files)
-        self._overload_return_types = _overload_return_types(parsed_files)
+        # By file, made when first asked: a patch asks for few of them.
+        self._overload_returns: dict[str, dict[tuple[Any, ...], set[str]]] = {}
         self._known_type_names = frozenset(
             symbol.name for symbol in self._symbols_by_id.values() if symbol.kind in _TYPE_KINDS
         )
@@ -546,6 +547,11 @@ class CallResolver(
         self._link_imported_aliases()
         # Only a call to one of these has its named arguments typed.
         self._overloaded_names = frozenset(self._symbols_by_id[m].name for m in self._overload_rep)
+
+    def _overload_returns_of(self, path: str) -> dict[tuple[Any, ...], set[str]]:
+        if path not in self._overload_returns:
+            self._overload_returns[path] = _overload_return_types({path: self._parsed_files[path]})
+        return self._overload_returns[path]
 
     def _collapse_declarations(self, sym_ids: list[str]) -> set[str]:
         """Fold each declaration onto the definition it was paired with.

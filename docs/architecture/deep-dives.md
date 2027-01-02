@@ -104,7 +104,7 @@ Files in the same package as `importlib.import_module()` or `__import__()` calls
 
 **Layer 3 — What speaks against it:**
 
-A file with zero importers might be dead, or something the graph does not see might use it. So each unreachable file starts at 0.6 and every doubt lowers it to 0.4, where the default list leaves it out and counts it as "needs a look":
+A file with zero importers might be dead, or something the graph does not see might use it. So each unreachable file starts at 0.6 and every doubt lowers it to 0.4, where the default list leaves it out and counts it as less certain, for review:
 
 ```
 its path, or a file name only it has, is written in another file
@@ -126,10 +126,10 @@ the tier cuts are in the same file.
 safe_to_delete = (confidence >= SAFE_CONFIDENCE_THRESHOLD)   # 0.7
                  AND (not matches_dynamic_patterns)
                  AND (no runtime-load risk factors on the path)
-                 AND (kind not in REVIEW_ONLY_KINDS)   # whole files, packages, private symbols, methods
+                 AND (kind in DELETABLE_KINDS)   # unused exports only
 ```
 
-An unreachable file is always a review candidate, never marked safe to delete, whatever its confidence. A symbol is only marked safe to delete if we're confident it's dead, its name doesn't match a dynamic-loading pattern (plugin, handler, adapter), and its file's path doesn't look like config / bootstrap / database / environment / script / runtime-asset code. That last condition is re-derived at read time by `effective_safe_to_delete`, so a finding persisted before the risk factors existed is still evaluated against them.
+An unreachable file is always a review candidate, never marked safe to delete, whatever its confidence. A symbol is only marked safe to delete if we're confident it's dead, its name doesn't match a dynamic-loading pattern (plugin, handler, adapter), and its file's path doesn't look like config / bootstrap / database / environment / script / runtime-asset code. That last condition is re-derived at read time by `is_safe`, so a finding persisted before the risk factors existed is still evaluated against them.
 
 #### Strategy 2: Unused Exports
 

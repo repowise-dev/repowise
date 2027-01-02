@@ -135,7 +135,7 @@ class _Git:
 
 
 def test_file_signals_to_dict_no_data_all_null() -> None:
-    d = _file_signals_to_dict(file_signals(None, None))
+    d = _file_signals_to_dict(file_signals(None, None), "a.py")
     assert d == {
         "prior_defect_count": None,
         "change_entropy_pct": None,
@@ -150,6 +150,7 @@ def test_file_signals_to_dict_no_data_all_null() -> None:
         "recent_owner_name": None,
         "recent_owner_commit_pct": None,
         "in_degree": None,
+        "import_unit": None,
         "out_degree": None,
         "bug_magnet": None,
         "last_fix_at": None,
@@ -159,11 +160,12 @@ def test_file_signals_to_dict_no_data_all_null() -> None:
 
 def test_file_signals_to_dict_populated_and_normalized() -> None:
     git = _Git(prior_defect_count=2, change_entropy_pct=0.5, primary_owner_name="Ada")
-    d = _file_signals_to_dict(file_signals(git, {"in_degree": 9, "out_degree": 4}))
+    d = _file_signals_to_dict(file_signals(git, {"in_degree": 9, "out_degree": 4}), "a.go")
     assert d["prior_defect_count"] == 2
     assert d["change_entropy_pct"] == 50.0  # 0-1 column → 0-100 wire
     assert d["primary_owner_name"] == "Ada"
     assert d["in_degree"] == 9
+    assert d["import_unit"] == "package"
     assert d["out_degree"] == 4
 
 

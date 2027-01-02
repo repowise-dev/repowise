@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from repowise.core.analysis.lineage import (
     FunctionBody,
     mint_lineage,
@@ -49,6 +51,77 @@ def test_a_file_rename_carries_every_function_in_it() -> None:
     )
     assert plan.lineage["new.py::C::f"] == "L-old.py::C::f"
     assert _methods(plan) == {("old.py::C::f", "new.py::C::f"): ("file_rename", None)}
+
+
+def test_an_old_row_whose_lineage_was_carried_before_gives_it_to_nobody_else() -> None:
+    # The pass that carried it to b.py did not finish, so a.py's row is still there.
+    plan = pair_lineage(
+        [_old("a.py::f", "d1", lineage="L"), _old("b.py::f", "d1", lineage="L")],
+        [_new("b.py::f", "d1"), _new("c.py::f", "d1")],
+        renames={"a.py": "b.py"},
+        commit="c1",
+    )
+    assert plan.lineage == {"b.py::f": "L", "c.py::f": mint_lineage("c.py::f", "c1")}
+    assert plan.events == []
+
+
+def test_two_waiting_rows_of_one_lineage_give_it_to_one_function() -> None:
+    old = [_old("a.py::f", "d1", lineage="L"), _old("b.py::f", "d1", lineage="L")]
+    new = [_new("c.py::f", "d1")]
+    assert pair_lineage(old, new).lineage == {"c.py::f": "L"}
+    plan = pair_lineage(old, [*new, _new("d.py::f", "d1")], renames={"a.py": "c.py"}, commit="c1")
+    assert plan.lineage == {"c.py::f": "L", "d.py::f": mint_lineage("d.py::f", "c1")}
+
+
+def test_a_lineage_carried_before_is_not_given_away_by_a_rename() -> None:
+    # The unfinished pass read a.py as moved to b.py; git now says it became c.py.
+    plan = pair_lineage(
+        [_old("a.py::f", "d1", lineage="L"), _old("b.py::f", "d1", lineage="L")],
+        [_new("b.py::f", "d1"), _new("c.py::f", "d1")],
+        renames={"a.py": "c.py"},
+        commit="c1",
+    )
+    assert plan.lineage == {"b.py::f": "L", "c.py::f": mint_lineage("c.py::f", "c1")}
+
+
+def test_a_recreated_file_does_not_take_the_lineage_its_function_left_with() -> None:
+    plan = pair_lineage(
+        [_old("a.py::f", "d1")],
+        [_new("a.py::f", "d2"), _new("b.py::f", "d1")],
+        renames={"a.py": "b.py"},
+        commit="c1",
+    )
+    assert plan.lineage == {"b.py::f": "L-a.py::f", "a.py::f": mint_lineage("a.py::f", "c1")}
+
+
+def test_a_recreated_file_gets_an_id_of_its_own_at_the_commit_of_the_old_one() -> None:
+    old = [_old("a.py::f", "d1", lineage=mint_lineage("a.py::f", "c1"))]
+    new = [_new("a.py::f", "d2"), _new("b.py::f", "d1")]
+    lineage = pair_lineage(old, new, renames={"a.py": "b.py"}, commit="c1").lineage
+    assert lineage["b.py::f"] == mint_lineage("a.py::f", "c1") != lineage["a.py::f"]
+
+
+@pytest.mark.parametrize("turn", [1, -1])
+@pytest.mark.parametrize(
+    ("old", "new", "renames", "carried"),
+    [
+        ("ab", "bc", {"a.py": "b.py", "b.py": "c.py"}, {"b": "a", "c": "b"}),
+        ("ab", "ab", {"a.py": "b.py", "b.py": "a.py"}, {"a": "a", "b": "b"}),
+        ("ab", "ab", {"a.py": "b.py"}, {"a": "a", "b": "b"}),
+    ],
+    ids=["chain", "swap", "onto a file that stayed"],
+)
+def test_no_lineage_is_lost_whatever_the_order_of_the_rows(turn, old, new, renames, carried):
+    rows = [_old(f"{n}.py::f", f"d-{n}") for n in old][::turn]
+    plan = pair_lineage(rows, [_new(f"{n}.py::f", "d9") for n in new], renames=renames)
+    assert plan.lineage == {f"{to}.py::f": f"L-{of}.py::f" for to, of in carried.items()}
+
+
+def test_a_restored_file_and_its_copy_do_not_share_a_lineage() -> None:
+    # a.py became b.py in an uncommitted change, then a.py came back beside it.
+    old = [_old("b.py::f", "d1", lineage="L"), _old("a.py::f", "d1", lineage="L")]
+    plan = pair_lineage(old, [_new("a.py::f", "d1"), _new("b.py::f", "d1")], commit="c1")
+    assert plan.lineage == {"a.py::f": "L", "b.py::f": mint_lineage("b.py::f", "c1")}
 
 
 def test_a_file_renamed_onto_an_existing_one_takes_no_lineage_from_it() -> None:
@@ -148,10 +221,11 @@ def _git(repo: Path, *args: str) -> str:
     return out.stdout.strip()
 
 
-def test_bodies_are_compared_at_the_base_commit_and_on_disk(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-q")
+@pytest.mark.parametrize("folder", ["", "packages/shop"])
+def test_bodies_are_compared_at_the_base_commit_and_on_disk(tmp_path: Path, folder: str) -> None:
+    repo = tmp_path / "repo" / folder
+    repo.mkdir(parents=True)
+    _git(tmp_path / "repo", "init", "-q")
     _git(repo, "config", "user.email", "t@example.com")
     _git(repo, "config", "user.name", "T")
     (repo / "a.py").write_text(_BODY.format(name="tally"))

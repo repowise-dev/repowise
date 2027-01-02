@@ -24,6 +24,7 @@ from tests.unit._persist_step_recorders import (
     INDEX_FAILURES,
     INDEX_ORDER,
     INDEX_ORDER_FAILING,
+    QUEUE_ORDER,
     SWEPT,
     TOMBSTONED,
     StepRecorder,
@@ -44,6 +45,7 @@ class _Marker:
 
 HAPPY_ORDER = [
     *INDEX_ORDER,
+    *QUEUE_ORDER,
     "mark_pages_pending",
     # The index write closes and cleans up before the docs write opens.
     "fts.ensure_index",

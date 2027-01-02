@@ -82,11 +82,14 @@ PROMPT_RENDERERS: tuple[str, ...] = ("action", "fix_item", "perf_opportunity", "
 #: through its existing writer. ``action``: a next action's id (``action_states``);
 #: ``dead_code``: ``[kind, symbol, path]`` as JSON, the identity a dismissal
 #: survives re-index on; ``health_finding``: a health finding's public id;
+#: ``fix_finding``: the finding a Fix-first item leads with, by public id, standing
+#: for its function (:func:`fix_members`);
 #: ``performance``: a performance cause's id (its health findings);
 #: ``refactoring_opportunity`` and ``refactoring_plan``: their public ids.
 MEMBER_STORES: tuple[str, ...] = (
     "action",
     "dead_code",
+    "fix_finding",
     "health_finding",
     "performance",
     "refactoring_opportunity",
@@ -222,6 +225,21 @@ class Member:
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> Member:
         return cls(data["store"], data["ref"], data.get("fingerprint") or "")
+
+
+def fix_members(fix: Any) -> tuple[Member, ...]:
+    """The stored rows a Fix-first item stands for: a performance fix's cause, a
+    refactor's opportunity (its plans follow it) else its plans, or the finding
+    it leads with."""
+    source = fix.source
+    if fix.kind in ("perf_fix", "refactor") and source.opportunity_id:
+        store = "performance" if fix.kind == "perf_fix" else "refactoring_opportunity"
+        return (Member(store, source.opportunity_id),)
+    if fix.kind == "perf_fix":
+        return ()
+    if fix.kind == "refactor":
+        return tuple(Member("refactoring_plan", p) for p in source.plan_ids)
+    return tuple(Member("fix_finding", f) for f in source.finding_ids)
 
 
 def dead_code_ref(kind: str, symbol: str | None, path: str) -> str:

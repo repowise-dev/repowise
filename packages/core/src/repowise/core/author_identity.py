@@ -218,6 +218,25 @@ def _case_edges(nodes: Iterable[str], bots: Collection[str]) -> list[tuple[str, 
     return [(group[0], other) for group in by_case.values() for other in group[1:]]
 
 
+def same_person_on_screen(
+    people: Iterable[tuple[str | None, str | None]],
+) -> list[list[int]]:
+    """Positions in *people* (``(name, email)``, one per identity) that a
+    displayed list shows as one person, in first-seen order.
+
+    For display only: the same full name (2+ words, any case, no bot) counts as
+    one person here, which :func:`build_identity_resolver` never assumes. Stored
+    keys, counts and scores stay per identity, and a surface that joins rows
+    keeps every address visible.
+    """
+    groups: dict[str | int, list[int]] = {}
+    for i, (name, email) in enumerate(people):
+        full = _clean_name(clean_git_text(name)).casefold()
+        joins = len(full.split()) >= 2 and not is_bot(name, email)
+        groups.setdefault(full if joins else i, []).append(i)
+    return list(groups.values())
+
+
 class _UnionFind:
     def __init__(self, items: Iterable[str]) -> None:
         self.parent = {x: x for x in items}

@@ -37,6 +37,7 @@ from repowise.core.decision_lanes import record_decision_lanes, record_decisions
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.pipeline.held_files import tree_of_result
+from repowise.core.pipeline.phase_timing import stamp_timings
 from repowise.core.settings.model import flag
 
 from ._interactive import (
@@ -93,6 +94,7 @@ def persist_index(run: InitRun) -> None:
         # Read last: every stage writes into the one table.
         recorder.table.stop("run")
         run.phase_timings = recorder.timings
+        run.phase_cpu_seconds = recorder.table.cpu_totals
         with steps.step("savings"):
             catch_up_savings(run.repo_path)
     save_run_config(run)
@@ -310,7 +312,10 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     apply_git_history_coverage_state(base_state, result)
     _stamp_scope(run, base_state, docs_mode)
     record_decision_lanes(
-        base_state, repo_path, ran_with_model=run.spend_accepted or run.decisions_read is not None
+        base_state,
+        repo_path,
+        getattr(result, "decision_report", None),
+        ran_with_model=run.spend_accepted or run.decisions_read is not None,
     )
     record_decisions_read(base_state, run.decisions_read)
     # The ledger has to read "ran" from the first status page: init's
@@ -323,8 +328,7 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     from repowise.core.pipeline.incremental.feature import stamp_graph_update
 
     stamp_graph_update(base_state)
-    if run.phase_timings:
-        base_state["phase_timings"] = run.phase_timings
+    stamp_timings(base_state, run.phase_timings, run.phase_cpu_seconds)
     # Never inherit the previous run's degradation report.
     base_state.pop("degraded", None)
     if run.run_warnings:
@@ -379,6 +383,7 @@ def write_run_state(run: InitRun) -> None:
             result=run.result,
             provider=run.provider,
             phase_timings=run.phase_timings,
+            phase_cpu_seconds=run.phase_cpu_seconds,
             degraded=run.run_warnings,
             embedder_name_resolved=run.embedder_name_resolved,
             exclude_patterns=run.exclude_patterns,

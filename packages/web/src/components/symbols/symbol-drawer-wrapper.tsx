@@ -67,8 +67,10 @@ export function SymbolDrawerWrapper({ symbol, repoId, onClose }: Props) {
     return deadFindings.filter(
       (f) =>
         f.file_path === symbol.file_path &&
-        f.symbol_name != null &&
-        (f.symbol_name === symbol.name || f.symbol_name === symbol.qualified_name),
+        // An unreachable file is listed once, for every symbol in it.
+        (f.kind === "unreachable_file" ||
+          (f.symbol_name != null &&
+            (f.symbol_name === symbol.name || f.symbol_name === symbol.qualified_name))),
     );
   }, [deadFindings, symbol]);
 

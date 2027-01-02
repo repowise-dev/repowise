@@ -39,6 +39,7 @@ export function useAreaRailLabels(): AreaRailLabels {
       areaEyebrow: t("areaEyebrow"),
       files: (count) => t("files", { count }),
       deltaWindow: (delta, days) => t("deltaWindow", { delta, days }),
+      unchanged: (days) => t("unchanged", { days }),
       improved: (delta, days) => t("improved", { delta, days }),
       noDelta: t("noDelta"),
       needsAttention: t("needsAttention"),

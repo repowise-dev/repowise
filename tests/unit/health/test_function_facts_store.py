@@ -208,6 +208,17 @@ def _row(symbol: str, **facts) -> dict:
     return {"symbol_id": symbol, **facts}
 
 
+async def _index(session, repository_id: str, *symbol_ids: str) -> None:
+    """The graph nodes that make stored rows readable."""
+    from repowise.core.persistence.models import GraphNode
+
+    session.add_all(
+        GraphNode(repository_id=repository_id, node_id=sid, node_type="symbol")
+        for sid in symbol_ids
+    )
+    await session.flush()
+
+
 async def _stored(session, repository_id: str) -> dict[str, tuple]:
     from repowise.core.persistence.models import FunctionFact
 
@@ -266,6 +277,9 @@ async def test_facts_rewrite_walked_files_and_roles_restamp_every_row(store) -> 
     await write_function_facts(
         session, repo, [_row("a.py::f", body_digest="ab" * 16, body_tokens=40)], file_paths={"a.py"}
     )
+    # A row whose function is not in the graph waits for its pairing and is not read.
+    assert await get_function_facts(session, repo, ["a.py::f"]) == {}
+    await _index(session, repo, "a.py::f", "b.py::g")
     stored = (await get_function_facts(session, repo, ["a.py::f"]))["a.py::f"]
     assert (stored.body_digest, stored.body_tokens) == ("ab" * 16, 40)
     assert stored.lineage_id is not None
@@ -396,6 +410,7 @@ async def test_a_moved_function_keeps_its_lineage_across_a_rewrite(store) -> Non
     from repowise.core.persistence.crud import get_function_facts, write_function_facts
 
     session, repo = store
+    await _index(session, repo, "a.py::f", "b.py::f", "gone.py::g")
     body = {"body_digest": "ab" * 16, "body_tokens": 40}
     await write_function_facts(
         session,
@@ -469,5 +484,6 @@ async def test_a_stored_fact_row_reads_back_as_the_walk_wrote_it(store) -> None:
     assert any(r["eager_defaults"] for r in rows)
     assert any(r["receiver_assigns"] == () for r in rows)
     await write_function_facts(session, repo, rows)
+    await _index(session, repo, *(r["symbol_id"] for r in rows))
     stored = await get_function_facts(session, repo, [r["symbol_id"] for r in rows])
     assert [stored_fact_row(stored[r["symbol_id"]]) for r in rows] == rows

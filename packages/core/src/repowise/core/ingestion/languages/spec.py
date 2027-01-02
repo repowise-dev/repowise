@@ -164,6 +164,10 @@ class LanguageSpec:
     # crate), so files that refer to each other are ordinary and no loop between
     # them is reported (:mod:`repowise.core.ingestion.cycles`).
     file_loops_ordinary: bool = False
+    # What an import names when it is not a file ("package", "module"): a count
+    # of a file's importers is then its unit's, never the file's own, so text
+    # that quotes one says so (:meth:`LanguageRegistry.import_unit`).
+    import_unit: str = ""
 
     # -- Builtins --------------------------------------------------------
     builtin_calls: frozenset[str] = field(default_factory=frozenset)

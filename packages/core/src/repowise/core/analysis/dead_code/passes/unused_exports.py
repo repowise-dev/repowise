@@ -39,6 +39,7 @@ from ..risk_factors import (
 )
 from ..symbol_rules import (
     _ENTRY_POINT_SYMBOL_NAMES,
+    _SFC_LANGUAGES,
     _TYPE_DECLARATION_KINDS,
     _is_compiler_invoked,
     _is_declaration_only,
@@ -421,7 +422,7 @@ class UnusedExportPass:
                 self.graph[pred][node].get("imported_names", [])
                 for pred in self.graph.predecessors(node)
             )
-        )
+        ) or self._a_component_imports_it_as_default(node, sym_name)
 
         unsatisfied_guard: tuple[str, str] | None = None
         if has_importers:
@@ -449,6 +450,30 @@ class UnusedExportPass:
             return True, None
         return False, unsatisfied_guard
 
+    def _a_component_imports_it_as_default(self, node: Any, sym_name: str) -> bool:
+        """Whether *sym_name* is the default export of *node* and a Vue, Svelte or Astro
+        file imports that.
+
+        It does so under a name of its own, and its script leaves no reference to the
+        symbol, as a TypeScript module's does.
+        """
+        published = getattr(self.ctx._parsed_files.get(str(node)), "export_aliases", None) or {}
+        if published.get("default") != sym_name:
+            return False
+        for pred in self.graph.predecessors(node):
+            if self.graph.nodes[pred].get("language") not in _SFC_LANGUAGES:
+                continue
+            names = self.graph[pred][node].get("imported_names", ())
+            parsed = self.ctx._parsed_files.get(str(pred))
+            if any(
+                binding.exported_name == "default" and binding.local_name in names
+                for imported in getattr(parsed, "imports", ())
+                if imported.resolved_file in (None, str(node))
+                for binding in imported.bindings
+            ):
+                return True
+        return False
+
     def _make_unused_export_finding(
         self,
         file_ctx: _ExportFile,
@@ -473,9 +498,11 @@ class UnusedExportPass:
         if unsatisfied_guard:
             guard_prop, caller_name = unsatisfied_guard
             finding.reason = f"Public symbol '{sym_name}' is rendered behind prop guard '{guard_prop}' which is never supplied"
+            finding.evidence.append(
+                f"Prop '{guard_prop}' is missing across all call sites of '{caller_name}'"
+            )
             finding.doubt(
-                Doubt.PROP_GUARD,
-                f"Prop '{guard_prop}' is missing across all call sites of '{caller_name}'",
+                Doubt.PROP_GUARD, "The prop may be passed in a way the source does not spell out"
             )
         else:
             finding.evidence.append(f"No file imports symbol '{sym_name}' from {Path(node).name}")
@@ -511,12 +538,22 @@ class UnusedExportPass:
         node = file_ctx.node
         sym_name = sym.get("name", "")
         if _is_symbol_deprecated(sym_name, sym.get("decorators") or []):
-            finding.doubt(Doubt.DEPRECATED)
+            finding.doubt(
+                Doubt.DEPRECATED, "Its name or a mark on it says it is kept for older callers"
+            )
         if not self._import_absence_is_evidence(file_ctx, sym):
-            finding.doubt(Doubt.UNPROVEN_ABSENCE)
+            finding.doubt(
+                Doubt.UNPROVEN_ABSENCE,
+                "A use of it need not show as an import that names it"
+                if file_ctx.importers_name_symbols
+                else "No import names any symbol of its file, so its missing name says little",
+            )
 
         if sym.get("kind") == "interface" and not self._file_has_implementors(node):
-            finding.doubt(Doubt.NO_IMPLEMENTOR)
+            finding.doubt(
+                Doubt.NO_IMPLEMENTOR,
+                "No class in the repository is seen to implement it, so one may be out of sight",
+            )
 
         if is_contract_method(
             sym_name,
@@ -524,7 +561,9 @@ class UnusedExportPass:
             sym.get("language", "unknown"),
             modifiers=sym.get("modifiers"),
         ):
-            finding.doubt(Doubt.CONTRACT_METHOD)
+            finding.doubt(
+                Doubt.CONTRACT_METHOD, "Its name is part of a contract a runtime calls by itself"
+            )
 
         language = sym.get("language")
         if language in _WEAK_RESOLVER_LANGUAGES:

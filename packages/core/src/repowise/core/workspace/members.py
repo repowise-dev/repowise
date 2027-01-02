@@ -8,11 +8,11 @@ rule; :meth:`WorkspaceConfig.load` applies it, so every reader has the same list
 from __future__ import annotations
 
 import os
-import re
-import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from repowise.core.paste import paste_path
 
 if TYPE_CHECKING:
     from repowise.core.workspace.config import RepoEntry
@@ -48,13 +48,13 @@ def why_left_out(workspace_root: Path, entry: RepoEntry) -> str | None:
         if path.is_dir():
             return (
                 f"{path} is outside the workspace folder and has no index. "
-                f"To include it, run: repowise init {_quoted(path)}"
+                f"To include it, run: repowise init {quoted_path(path)}"
             )
     except (OSError, RuntimeError, ValueError) as exc:  # a link loop, a path no system takes
         return f"its path cannot be read ({exc})."
     return (
         f"{path} is outside the workspace folder and does not exist here. "
-        f"To include it, clone it there and run: repowise init {_quoted(path)}"
+        f"To include it, clone it there and run: repowise init {quoted_path(path)}"
     )
 
 
@@ -85,8 +85,6 @@ def _is_git_folder(folder: Path) -> bool:
     )
 
 
-def _quoted(path: Path) -> str:
+def quoted_path(path: Path) -> str:
     """*path* as one argument in the shell of this system."""
-    if os.name == "nt":  # a Windows path cannot hold a double quote
-        return str(path) if re.fullmatch(r"[\w:.\\-]+", str(path)) else f'"{path}"'
-    return shlex.quote(str(path))
+    return paste_path(str(path))

@@ -412,6 +412,9 @@ GIT_HISTORY_BACKFILL_REWALK = "attribution-backfill"
 #: Stored the same way when a stored bug or incident issue link came or went on
 #: a commit the index already holds, so its fix counts are read again.
 GIT_HISTORY_ISSUE_LINKS_REWALK = "issue-links"
+#: Set by an update of a subfolder's index whose git rows still carry the
+#: repository's paths, so all of them are read again under the index's.
+GIT_HISTORY_FOLDER_REWALK = "folder-paths"
 
 
 def git_history_stale(state: dict[str, Any]) -> bool:
@@ -440,7 +443,7 @@ def request_history_rewalk(repo_path: Any, marker: str) -> bool:
     state_path = Path(repo_path) / ".repowise" / "state.json"
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     if not isinstance(state, dict):
         return False

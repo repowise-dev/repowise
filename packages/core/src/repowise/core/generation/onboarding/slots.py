@@ -99,7 +99,7 @@ def slot_metadata(slot: str) -> dict[str, str]:
 
 
 #: A trailing "Next:" line, matched so a reused page gets the current one.
-_NEXT_LINE = re.compile(r"\n*^Next: \*\*[^*\n]+\*\*[ \t]*$\n?", re.MULTILINE)
+_NEXT_LINE = re.compile(r"(?:(?<!\n)\n+)?^Next: \*\*[^*\n]+\*\*[ \t]*$\n?", re.MULTILINE)
 #: The provenance footer a structure-only page ends with.
 _FOOTER = "\n---\n"
 

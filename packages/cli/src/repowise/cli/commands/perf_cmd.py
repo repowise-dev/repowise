@@ -366,7 +366,8 @@ def save_runs(job: _Job, name: str, *, checked: bool = False) -> tuple[Baseline,
 
 def _against(job: _Job, name: str) -> None:
     baseline = load_baseline(get_repowise_dir(_repo_root(job.here)), name)
-    if baseline.command != job.command:
+    # A baseline saved by an earlier version has no caret behind a percent sign.
+    if baseline.command.replace("%^", "%") != job.command.replace("%^", "%"):
         cannot_evaluate(
             job.fmt,
             "command_mismatch",

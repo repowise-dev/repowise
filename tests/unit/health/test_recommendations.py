@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -589,6 +591,7 @@ def _walker_evidence() -> ValidationEvidence:
             }
         },
         imports={_WALKER: {"tests/health/test_imports_it.py": frozenset({"walk_file"})}},
+        import_kinds={_WALKER: {"tests/health/test_imports_it.py": {"walk_file": "imports"}}},
     )
 
 
@@ -631,6 +634,46 @@ def test_tests_that_call_the_changed_symbol_lead_the_list_with_reasons() -> None
     }
     assert validation.targets[0].tests == validation.tests
     assert validation.as_dict()["reasons"] == validation.reasons
+
+
+@pytest.mark.parametrize(
+    ("names", "kinds", "reason"),
+    [
+        # An import names the class, never the method the plan changes.
+        ({"OrderService"}, {"": "imports", "OrderService": "imports"}, "imports OrderService"),
+        ({"OrderService"}, {"": "uses", "OrderService": "uses"}, "uses OrderService"),
+        # It imports a neighbour and only uses the class.
+        (
+            {"OrderHelper", "OrderService"},
+            {"": "imports", "OrderHelper": "imports", "OrderService": "uses"},
+            "uses OrderService",
+        ),
+        # It names something else of the file, or the module whole.
+        ({"OrderHelper"}, {"": "imports", "OrderHelper": "imports"}, "imports Orders"),
+        (set(), {"": "uses"}, "uses Orders"),
+        # Only a framework links the two: no reason, and the test stays listed.
+        (set(), {}, None),
+        ({"OrderService"}, {}, None),
+    ],
+)
+def test_an_import_reason_says_only_what_the_test_writes(names, kinds, reason) -> None:
+    source, test = "src/Orders.cs", "src/specs/Startup.cs"
+    plan = dataclasses.replace(
+        _walker_plan(),
+        file_path=source,
+        target_symbol="OrderService.Place",
+        line_start=5,
+        line_end=40,
+    )
+    reached = {source: ReachedBy((test,), "import-graph", 1, (test,))}
+    evidence = ValidationEvidence(
+        symbols={source: [(f"{source}::OrderService::Place", 5, 40)]},
+        imports={source: {test: frozenset(names)}},
+        import_kinds={source: {test: kinds}},
+    )
+    validation = build_validation_plan(plan, {}, reached, evidence=evidence)
+    assert validation.tests == [test]
+    assert validation.reasons == ({test: reason} if reason else {})
 
 
 def test_measured_coverage_of_the_changed_lines_outranks_every_graph_signal() -> None:

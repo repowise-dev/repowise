@@ -335,12 +335,7 @@ class PerTypeGenerationMixin:
             child_pages=child_pages,
             packages=packages,
             public_api=public_api,
-            parsed_files=parsed_files,
-            source_map=source_map,
-            execution_flows=execution_flows,
-            target_path=target_path,
             full_material=self._style.name == DEFAULT_STYLE,
-            symbol_index=symbol_index,
         )
         module_git_summary = None
         if git_meta_map:
@@ -459,6 +454,20 @@ class PerTypeGenerationMixin:
             return page
 
 
+        # A style with templates of its own may print any of it in either of them.
+        if not self._config.deterministic or self._style.template_dir is not None:
+            self._assembler.add_writing_material(
+                ctx,
+                file_contexts,
+                graph,
+                public_api=public_api,
+                parsed_files=parsed_files,
+                source_map=source_map,
+                git_meta_map=git_meta_map,
+                execution_flows=execution_flows,
+                target_path=target_path,
+                symbol_index=symbol_index,
+            )
         if self._config.deterministic:
             page = self._stub_module_page(ctx, page_target, title)
             return _stamp_concept(_with_digest(page))

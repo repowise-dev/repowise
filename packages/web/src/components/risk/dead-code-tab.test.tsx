@@ -30,15 +30,15 @@ describe("dead-code lede copy", () => {
   it("reads the English catalog", () => {
     const { container } = render(<Lede summary={SUMMARY} />);
     expect(container.querySelector("p:has(> span)")?.textContent).toBe(
-      "12 findings are deletion-ready. 1,408 more are flagged for review.",
+      "12 findings are safe to delete. 1,408 more are for review.",
     );
-    expect(screen.getByRole("button", { name: "What Deletion-ready means" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "What Safe to delete means" })).toBeTruthy();
   });
 
-  it("says plainly in English when nothing is deletion-ready", () => {
+  it("says plainly in English when nothing is safe to delete", () => {
     const { container } = render(<Lede summary={NONE_READY} />);
     expect(container.querySelector("p:has(> span)")?.textContent).toBe(
-      "Nothing is deletion-ready right now. 17 findings across 2,029 lines are flagged for review.",
+      "Nothing is safe to delete right now. 17 findings across 2,029 lines are for review.",
     );
   });
 
@@ -50,8 +50,8 @@ describe("dead-code lede copy", () => {
       </NextIntlClientProvider>,
     );
     expect([...container.querySelectorAll("p:has(> span)")].map((p) => p.textContent)).toEqual([
-      "12 项发现可删除。另有 1,408 项已标记，待审查。",
-      "目前没有可删除的代码。17 项发现（共 2,029 行）已标记，待审查。",
+      "12 项发现可安全删除。另有 1,408 项待审查。",
+      "目前没有可安全删除的代码。17 项发现（共 2,029 行）待审查。",
     ]);
   });
 });
@@ -61,12 +61,12 @@ describe("dead-code lede coverage", () => {
     const mixed = { ...NONE_READY, judged_languages: ["java"], not_judged: { cobol: 3 } };
     const { container } = render(<Lede summary={mixed} />);
     expect(container.querySelector("p:has(> span)")?.textContent).toBe(
-      "Nothing is deletion-ready right now. 17 findings across 2,029 lines are flagged for review. Not judged for COBOL (3 files).",
+      "Nothing is safe to delete right now. 17 findings across 2,029 lines are for review. Not judged for COBOL (3 files).",
     );
   });
 });
 
-describe("dead-code lede with findings that need a look", () => {
+describe("dead-code lede with less certain findings", () => {
   const EMPTY = { ...NONE_READY, total_findings: 0, total_lines: 0, need_a_look: 12 };
 
   it("counts them instead of calling the list clear, in both catalogs", () => {
@@ -79,8 +79,8 @@ describe("dead-code lede with findings that need a look", () => {
       </>,
     );
     expect([...container.querySelectorAll("p:has(> span)")].map((p) => p.textContent)).toEqual([
-      "Nothing is deletion-ready right now. 12 more need a look.",
-      "目前没有可删除的代码。另有 12 项需要确认。",
+      "Nothing is safe to delete right now. 12 more, less certain, are for review.",
+      "目前没有可安全删除的代码。另有 12 项把握较低，待审查。",
     ]);
   });
 });

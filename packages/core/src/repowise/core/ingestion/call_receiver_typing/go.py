@@ -16,6 +16,55 @@ from ._shared import _TYPE_KINDS
 class GoReturnTypes:
     """Go return types and package-scoped method lookup."""
 
+    def _scoped_go_method(self, path: str, call: CallSite, caller_id: str) -> ResolvedCall | None:
+        from ..languages.go_scoped_receivers import PackageSites
+
+        package = posixpath.dirname(path)
+        if not call.receiver_name or call.target_name not in self._go_package_methods(package):
+            return None
+        if self._go_sites is None:
+            self._go_sites = PackageSites(
+                self._go_package_files, self._raw_source, self._go_selectors().facts
+            )
+        owner = self._go_sites.owner(path, call.start_byte)
+        if not owner:
+            return None
+        hit = self._local_go_method(path, owner, call.target_name)
+        if hit is None:
+            return None
+        source, symbol = hit
+        if self._refuses_recursion(symbol, caller_id):
+            return None
+        if source == path:
+            return ResolvedCall(caller_id, symbol, 0.93, call.line, "receiver_typed_same_file")
+        return ResolvedCall(caller_id, symbol, 0.90, call.line, "receiver_typed_same_package")
+
+    def _go_package_methods(self, package: str) -> set[str]:
+        """The method names the Go files directly in *package* declare, indexed once."""
+        if self._go_methods_by_dir is None:
+            by_dir = self._go_methods_by_dir = {}
+            for (_, method), declared in self._global_methods.items():
+                for source, _symbol in declared:
+                    if source.endswith(".go"):
+                        by_dir.setdefault(posixpath.dirname(source), set()).add(method)
+        return self._go_methods_by_dir.get(package, set())
+
+    def _local_go_method(self, path: str, owner: str, method: str) -> tuple[str, str] | None:
+        package = posixpath.dirname(path)
+        # Go permits methods on defined slices, maps and scalars. Those
+        # declarations need not have a class-like symbol.
+        walker = self._go_selectors()
+        clause = walker.facts(path).package
+        candidates = [
+            (source, symbol)
+            for source, symbol in self._global_methods.get((owner, method), ())
+            if posixpath.dirname(source) == package
+            and source.endswith(".go")
+            and (path.endswith("_test.go") or not source.endswith("_test.go"))
+            and walker.facts(source).package == clause
+        ]
+        return candidates[0] if len(candidates) == 1 else None
+
     def _go_returned_type_id(self, symbol: Symbol, path: str) -> str | None:
         """``_returned_type_id`` for a go function or method *symbol* declared in *path*."""
         raw = declared_return_type(symbol.signature or "")

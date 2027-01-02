@@ -1,6 +1,6 @@
-"""The files an update read with an uncommitted edit in them.
+"""The files an index or update run read with an uncommitted edit in them.
 
-An update reads the working tree, so a file it redoes because of another file's change
+A run reads the working tree, so a file it redoes because of another file's change
 can hold an edit that is in no commit. Undo the edit, and no commit range names that
 file again: its findings and edges would stay as they were read. ``state.json`` keeps
 these paths until they match ``HEAD`` again, and the next update reads them once more.
@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from typing import Any
+
+from repowise.core.ingestion.change_detector import ChangeDetector
 
 UNCOMMITTED_READS = "uncommitted_reads"
 
@@ -56,6 +58,27 @@ def store_reads(state: dict[str, Any], reads: dict[str, bool]) -> None:
     state.pop(UNCOMMITTED_READS, None)
     if reads:
         state[UNCOMMITTED_READS] = reads
+
+
+def uncommitted_files(repo_path: Any) -> dict[str, bool]:
+    """Every path not as committed, and whether it is on disk. None known without git."""
+    detector = ChangeDetector(repo_path)
+    return {path: _on_disk(detector, path) for path in detector.uncommitted_paths() or ()}
+
+
+def store_index_reads(state: dict[str, Any], repo_path: Any, result: Any) -> None:
+    """Record on *state* what a run that read every file read uncommitted. An edit undone
+    while it ran counts: the index holds the text it had at the start."""
+    parsed = {file.file_info.path for file in getattr(result, "parsed_files", None) or ()}
+    began = getattr(result, "uncommitted_at_start", None) or {}
+    began = {path: held for path, held in began.items() if not held or path in parsed}
+    # Without a commit on this state, a git that cannot answer owes no whole re-read.
+    store_reads(
+        state,
+        uncommitted_reads(
+            {UNCOMMITTED_READS: began}, ChangeDetector(repo_path), parsed, failed=True
+        ),
+    )
 
 
 def _named(file_diffs: Iterable[Any]) -> set[str]:

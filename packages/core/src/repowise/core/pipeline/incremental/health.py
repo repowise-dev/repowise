@@ -461,13 +461,31 @@ async def _settle_history(
     if repo_path is not None:
         with timed(timings, "persist.health.history"):
             try:
-                await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
+                # Its reads too: on Postgres a failed one would fail the whole health write.
+                async with session.begin_nested():
+                    await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
             except Exception as exc:
                 # Never fails the run: the next update re-derives the whole thing
                 # from the stored git metadata, so nothing is stranded behind.
                 logger.debug("health_history_refresh_skipped", repo_id=repo_id, error=str(exc))
     # For the files the refresh passes over, such as generated ones.
     await leave_out_false_positives(session, repo_id)
+
+
+async def compose_refactoring_queue(session: Any, repo_id: str) -> None:
+    """Fold the stored plans into the refactoring queue, whole or not at all.
+
+    For a caller of :func:`persist_partial_health` that told it to leave the queue: the
+    queue reads the decisions and governance findings an update settles last.
+    """
+    from repowise.core.analysis.test_collection import one_test_lookup
+    from repowise.core.persistence.crud import finalize_refactoring_opportunities
+    from repowise.core.pipeline.persist import _analyzed_commit
+
+    async with session.begin_nested():
+        commit = await _analyzed_commit(session, repo_id)
+        with one_test_lookup(session):
+            await finalize_refactoring_opportunities(session, repo_id, analyzed_commit=commit)
 
 
 async def persist_partial_health(
@@ -477,7 +495,8 @@ async def persist_partial_health(
     repo_path: Any = None,
     *,
     timings: PhaseTimings | None = None,
-) -> None:
+    compose_queue: bool = True,
+) -> bool:
     """Upsert health findings + metrics for the changed-files subset.
 
     Unlike ``persist_pipeline_result`` (which delete-then-inserts the
@@ -488,6 +507,10 @@ async def persist_partial_health(
     ``timings`` records each step under ``persist.health.*``. The steps after
     the scoped writes are repository-wide, so ``persist.health`` alone cannot
     say which of them an update pays for.
+
+    Without *compose_queue* the refactoring queue still describes the plans from before.
+    Returns whether it does: the caller owes :func:`compose_refactoring_queue` in the
+    same transaction.
     """
     from repowise.core.analysis.lineage import similar_by_source
     from repowise.core.analysis.test_collection import one_test_lookup
@@ -524,6 +547,9 @@ async def persist_partial_health(
     performance_paths = sorted(
         set(getattr(report, "performance_authoritative_paths", None) or ()) - set(changed_paths)
     )
+    renames = getattr(report, "renamed_paths", None) or {}
+    departed = {*renames, *(getattr(report, "deleted_paths", None) or ())}
+    gone = departed.difference(changed_paths)
     # Nothing scored and no finding moved in another file.
     if not changed_paths and not performance_paths and not getattr(report, "neighbours", None):
         # A deleted test or caller still leaves the rows of the functions it reached.
@@ -544,13 +570,15 @@ async def persist_partial_health(
                 repo_id,
                 head_commit=await _analyzed_commit(session, repo_id),
                 repo_path=repo_path,
+                gone=gone,
             )
         # A deleted file still moves the plans that named it or that it used.
         async with session.begin_nested():
             commit = await _analyzed_commit(session, repo_id)
-            if await _persist_neighbour_plans(session, repo_id, report, commit, repo_path):
+            moved = await _persist_neighbour_plans(session, repo_id, report, commit, repo_path)
+            if moved and compose_queue:
                 await finalize_refactoring_opportunities(session, repo_id, analyzed_commit=commit)
-        return
+        return bool(moved) and not compose_queue
     analyzed_commit = await _analyzed_commit(session, repo_id)
     # One savepoint over the findings and everything derived from them. This
     # writer's caller logs a failed step and carries on to commit the rest of
@@ -605,7 +633,6 @@ async def persist_partial_health(
         # each plan's nearest tests off these rows.
         fact_rows = getattr(report, "function_facts", None)
         if fact_rows is not None:
-            renames = getattr(report, "renamed_paths", None) or {}
             with timed(timings, "persist.health.facts"):
                 await write_function_facts(
                     session,
@@ -615,9 +642,8 @@ async def persist_partial_health(
                     roles=getattr(report, "execution_roles", None),
                     tests=getattr(report, "function_tests", None),
                     # Where a moved function came from: its file was deleted or renamed away.
-                    departed={*renames, *(getattr(report, "deleted_paths", None) or ())},
+                    departed=departed,
                     renames=renames,
-                    pruned=getattr(report, "departed_functions", ()),
                     commit=analyzed_commit,
                     similar=similar_by_source(repo_path, getattr(report, "base_commit", None)),
                 )
@@ -625,7 +651,7 @@ async def persist_partial_health(
         # and bodies. Nothing is read past one lookup without stored evidence.
         with timed(timings, "persist.health.hotness"):
             await refresh_symbol_hotness(
-                session, repo_id, head_commit=analyzed_commit, repo_path=repo_path
+                session, repo_id, head_commit=analyzed_commit, repo_path=repo_path, gone=gone
             )
         # Before the finalizers: both read the findings and scores this settles, and a
         # finding it rewrites gets a new id, which the plans name.
@@ -648,7 +674,9 @@ async def persist_partial_health(
             # Repository-wide, like the queue above and for the same reason: an
             # opportunity folds a file's plans, and a file this run did not touch
             # can still lose one when a cross-file plan elsewhere resolves.
-            with timed(timings, "persist.health.finalize_refactoring"):
-                await finalize_refactoring_opportunities(
-                    session, repo_id, analyzed_commit=analyzed_commit
-                )
+            if compose_queue:
+                with timed(timings, "persist.health.finalize_refactoring"):
+                    await finalize_refactoring_opportunities(
+                        session, repo_id, analyzed_commit=analyzed_commit
+                    )
+    return not compose_queue

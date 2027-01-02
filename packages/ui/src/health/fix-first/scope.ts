@@ -48,7 +48,7 @@ export const EXCLUSION_LABEL: Record<FixExclusion, string> = {
   deprecated: "deprecated",
   gated_off: "switched off by a constant flag",
   cold_path: "run once per deploy, boot or incident",
-  unreachable: "in dead code (delete it)",
+  unreachable: "in code that may be unused",
   inherent_dispatch: "long dispatch on a value",
   small_function: "small functions",
   no_concrete_step: "with no concrete first edit",

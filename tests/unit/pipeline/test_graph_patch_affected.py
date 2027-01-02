@@ -908,7 +908,10 @@ def test_the_limit_in_a_mixed_repository_follows_the_files_to_redo(
 
     assert not wrong, "\n".join(wrong)
     assert plan.eligible is patched, plan.reason
-    assert (len(plan.scope) if patched else plan.reason) == (13 if patched else "the edit reaches 13 of 39 files")
+    if patched:
+        assert len(plan.scope) == 13
+    else:
+        assert plan.reason == "the edit reaches 13 of 39 files, widest: declared name, 12"
 
 
 def test_a_refused_edit_names_the_word_that_widened_it_most(tmp_path: Path) -> None:
@@ -925,8 +928,33 @@ def test_a_refused_edit_names_the_word_that_widened_it_most(tmp_path: Path) -> N
     decision = _graph_update_decision(enabled=True, seed_edges=seed, patch_plan=plan)
 
     assert plan.reason.startswith("the edit reaches ")
-    assert "clean" not in decision["reason"]
+    assert decision["reason"].endswith(", widest: spelled names, 50")
     assert decision["widest_name"] == "clean"
+
+
+def test_a_refused_edit_says_which_kind_of_read_widened_it() -> None:
+    """The kind and the count: the names and paths stay out of a reason that is stored."""
+    from repowise.core.ingestion.type_engine.stored_reads import pack_rows
+    from repowise.core.pipeline.incremental.affected import _widest_kind
+
+    secret = ("type", "SecretPlan")
+    rows = {f"src/f{i}.ts": [secret, ("callable", "run")] if i < 5 else [secret] for i in range(9)}
+    scope = {f"src/f{i}.ts" for i in range(8)}
+
+    said = _widest_kind(
+        {"importers": {"src/f1.ts", "src/f2.ts"}}, pack_rows(rows), {secret, ("callable", "run")}, scope
+    )
+
+    assert said == ", widest: type name, 8"
+    assert _widest_kind({"importers": {"src/f1.ts"}}, None, {secret}, scope) == ", widest: importers, 1"
+    # Two types, each read by other files, count together.
+    rows = {f"src/f{i}.ts": [secret if i < 5 else ("type", "OtherPlan")] for i in range(8)}
+    kinds = {"importers": {f"src/f{i}.ts" for i in range(6)}}
+    assert _widest_kind(kinds, pack_rows(rows), {secret, ("type", "OtherPlan")}, scope) == ", widest: type name, 8"
+    # A tie goes by alphabet, whatever order the kinds come in.
+    for kinds in (["spelled names", "importers"], ["importers", "spelled names"]):
+        tied = {kind: {"src/f1.ts"} for kind in kinds}
+        assert _widest_kind(tied, None, (), scope) == ", widest: importers, 1"
 
 
 def test_a_planner_failure_falls_back_to_the_full_build(

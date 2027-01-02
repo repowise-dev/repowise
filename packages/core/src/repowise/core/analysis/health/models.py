@@ -23,11 +23,16 @@ class Severity(StrEnum):
 
 class Usage(NamedTuple):
     """How much the repository used each file and function when a pass judged them: what
-    the most-used gates read. The next update compares its own with it."""
+    the most-used gates and the plans read. The next update compares its own with it."""
 
     #: Files that use each analysed file, and distinct reliable callers of each function.
     dependents: dict[str, int]
     callers: dict[str, int]
+    #: What the plans of each file read of the graph (``refactoring.graph_reads``), for the
+    #: files where that is something. ``None`` in an index that did not keep it.
+    graph_reads: dict[str, str] | None = None
+    #: A digest of what those read beside the graph's nodes and edges.
+    beside_graph: str | None = None
 
 
 @dataclass
@@ -296,9 +301,6 @@ class HealthReport:
     base_commit: str | None = None
     renamed_paths: dict[str, str] = field(default_factory=dict)
     deleted_paths: set[str] = field(default_factory=set)
-    # Stored functions (``lineage.FunctionBody``) whose rows the prune took before this
-    # report's writer could read where a function came from.
-    departed_functions: Sequence[Any] = ()
     # Plan policy for the writer that persists these findings. The performance
     # plans in ``refactoring_suggestions`` above are a report-level convenience
     # built from one run's findings; the authoritative ones are generated once,
@@ -326,6 +328,9 @@ class HealthReport:
     # Files it could not read, and "clone detection", when another pass may do better: a
     # partial one then owes a re-score of every file.
     incomplete: frozenset[str] = frozenset()
+    # Why the duplicate findings are not those of a whole search of this run, for the
+    # person who ran it (``duplication.fallback``); empty when they are.
+    clone_note: str = ""
 
     def follow_change(self, file_diffs: Iterable[Any], base_commit: str | None) -> None:
         """Record what the update diffed, for the writer that carries each function's lineage."""

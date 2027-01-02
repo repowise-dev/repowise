@@ -73,14 +73,14 @@ _SPRING_BEAN_ANNOT = (
     "@RestControllerAdvice",
 )
 _SPRING_INJECT_FIELD_RE = re.compile(
-    r"@(?:Autowired|Inject|Resource)\s+(?:private|protected|public|final|\s)*\s*([A-Z][\w<>,\s.]*?)\s+\w+\s*[;=]"
+    r"@(?:Autowired|Inject|Resource)\s+(?:(?:private|protected|public|final)\s*)*([A-Z][\w<>,\s.]*?)\s+\w+\s*[;=]"
 )
 _SPRING_CTOR_PARAM_RE = re.compile(r"\b([A-Z]\w*)\s+\w+\s*[,)]")
 _SPRING_BEAN_METHOD_RE = re.compile(
-    r"@Bean\b[^\n]*\n\s*(?:public|protected|private|static|final|\s)+\s*([A-Z]\w*)\s+\w+\s*\("
+    r"@Bean\b[^\n]*\n(?:public|protected|private|static|final|\s)\s*(?:(?:public|protected|private|static|final)\s*)*([A-Z]\w*)\s+\w+\s*\("
 )
 _SPRING_BEAN_METHOD_KOTLIN_RE = re.compile(
-    r"@Bean\b[^\n]*\n\s*(?:public|protected|private|internal|fun|open|\s)+\s*\w+\s*\([^)]*\)\s*:\s*([A-Z]\w*)"
+    r"@Bean\b[^\n]*\n(?:public|protected|private|internal|fun|open|\s)\s*(?:(?:public|protected|private|internal|fun|open)\s*)*\w+\s*\([^)]*\)\s*:\s*([A-Z]\w*)"
 )
 
 # Lombok constructor-synthesis annotations. RAC = constructor over every
@@ -132,8 +132,8 @@ _SERVLET_INITIALIZER_BASES: frozenset[str] = frozenset({
 # Java field declaration with optional ``final`` modifier — used for
 # Lombok RAC ctor-param inference. Captures the type's head identifier.
 _JAVA_FINAL_FIELD_RE = re.compile(
-    r"^\s*(?:private|protected|public|\s)*\s*(?:(final)\s+|@NonNull\s+)?"
-    r"([A-Z]\w*)\s*(?:<[^>]+>)?\s+(\w+)\s*[;=]",
+    r"^[^\S\n]*(?:(?:private|protected|public)\s*)*(?:(final)\s+|@NonNull\s+)?"
+    r"([A-Z]\w*)(?:\s*<[^>]+>)?\s+(\w+)\s*[;=]",
     re.MULTILINE,
 )
 
@@ -333,7 +333,7 @@ def _inject_explicit_ctor_edges(
     # 2b. Constructor parameter injection — explicit ctors
     count = 0
     ctor_pattern = (
-        r"(?:@Autowired\s*\n\s*)?(?:public|protected|private|\s)*"
+        r"(?:@Autowired(?=\s*\n)|(?<!\s))\s*(?:(?:public|protected|private)\s*)*"
         + re.escape(Path(path).stem)
         + r"\s*\(([^)]*)\)"
     )

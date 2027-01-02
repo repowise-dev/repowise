@@ -119,7 +119,9 @@ def _quantile_cut(values: list[int]) -> float:
     return hot_cut(sorted(values)[hot_cut_offset(len(values))])
 
 
-def _risk(files_touched: int, dependents: int | None, *, function: bool = False) -> FixRisk:
+def _risk(
+    files_touched: int, dependents: int | None, *, function: bool = False, unit: str = ""
+) -> FixRisk:
     deps = dependents or 0
     if files_touched >= 5 or deps >= 20:
         level = "high"
@@ -129,7 +131,7 @@ def _risk(files_touched: int, dependents: int | None, *, function: bool = False)
         level = "low"
     parts = [f"touches {text.plural(files_touched, 'file')}"]
     if dependents:
-        parts.append(text.uses_it(dependents, function=function))
+        parts.append(text.uses_it(dependents, function=function, unit=unit))
     return FixRisk(level, dependents, files_touched, "; ".join(parts).capitalize() + ".")
 
 

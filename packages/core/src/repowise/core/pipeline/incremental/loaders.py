@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, MutableMapping
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from ._common import LogFn, _noop_log
+
+_Read = TypeVar("_Read")
 
 
 def _has_store(repo_path: Any) -> bool:
@@ -88,8 +90,8 @@ async def load_stored_git_rows(
 
 
 async def _read_git(
-    repo_path: Any, read: Callable[[Any, str], Awaitable[dict[str, dict[str, Any]]]]
-) -> dict[str, dict[str, Any]] | None:
+    repo_path: Any, read: Callable[[Any, str], Awaitable[_Read]]
+) -> _Read | None:
     """What *read* finds for the repository in its store; ``None`` when unreadable."""
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -110,15 +112,8 @@ async def _read_git(
         await engine.dispose()
 
 
-def gone_git_paths(repo_path: Any, file_diffs: Iterable[Any] | None) -> set[str]:
-    """Paths this range deleted or renamed away that are gone from disk and git.
-
-    Keyed like ``git_metadata``: relative to the git root, which is not the
-    indexed directory when the index covers a subdirectory.
-    """
-    from repowise.core.pipeline.persist import _FileLiveness
-
-    removed = {
+def _removed_paths(file_diffs: Iterable[Any] | None) -> set[str]:
+    return {
         path
         for fd in file_diffs or []
         for path in (
@@ -127,11 +122,46 @@ def gone_git_paths(repo_path: Any, file_diffs: Iterable[Any] | None) -> set[str]
         )
         if path
     }
+
+
+def gone_files(file_diffs: Iterable[Any] | None, parsed_files: Iterable[Any] | None) -> set[str]:
+    """Paths this range deleted or renamed away, without one that this run parsed again."""
+    return _removed_paths(file_diffs) - {pf.file_info.path for pf in parsed_files or []}
+
+
+def gone_git_paths(repo_path: Any, file_diffs: Iterable[Any] | None) -> set[str]:
+    """Paths this range deleted or renamed away that are gone from disk and git."""
+    from repowise.core.pipeline.persist import _FileLiveness
+
+    removed = _removed_paths(file_diffs)
     if not repo_path or not removed:
         return set()
-    liveness = _FileLiveness(repo_path, git_root_keyed=True)
-    candidates = {key for path in removed if (key := liveness.key(path))}
-    return {path for path in candidates if not liveness.is_live(path)}
+    liveness = _FileLiveness(repo_path)
+    return {path for path in removed if not liveness.is_live(path)}
+
+
+async def request_folder_rewalk(repo_path: Any, state: MutableMapping[str, Any]) -> None:
+    """Have this update read git again when a subfolder's stored rows carry the repository's paths.
+
+    New rows are keyed by the index's paths. Beside them the old ones would stay for
+    every file the update does not touch, so *state* says the history is stale.
+    """
+    from repowise.core.ingestion.git_indexer import (
+        GIT_HISTORY_FOLDER_REWALK,
+        GIT_HISTORY_VERSION_KEY,
+    )
+    from repowise.core.ingestion.git_indexer.index_paths import folder_prefix
+    from repowise.core.pipeline.persist.git import git_rows_keyed_by_root
+
+    if not folder_prefix(repo_path):
+        return
+
+    async def keyed_by_root(session: Any, repo_id: str) -> bool:
+        return await git_rows_keyed_by_root(session, repo_id, repo_path)
+
+    # Rows that cannot be read may be old ones.
+    if await _read_git(repo_path, keyed_by_root) is not False:
+        state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_FOLDER_REWALK
 
 
 async def rank_fresh_git_rows(
@@ -293,37 +323,6 @@ async def _stored_nearest_tests(
     return nearest, unmapped
 
 
-async def load_departed_functions(
-    repo_path: Any, file_diffs: Iterable[Any], *, log: LogFn | None = None
-) -> list[Any]:
-    """The stored functions (``lineage.FunctionBody``) of the files this range deleted or
-    renamed away. The prune takes their rows, and one may live on elsewhere."""
-    log = log or _noop_log
-    paths = {
-        fd.old_path if fd.status == "renamed" else fd.path
-        for fd in file_diffs
-        if fd.status in ("renamed", "deleted")
-    } - {None}
-    if not paths or not _has_store(repo_path):
-        return []
-    try:
-        from repowise.core.persistence import create_engine, create_session_factory, get_session
-        from repowise.core.persistence.crud import get_repository_by_path
-        from repowise.core.persistence.crud.analysis.function_facts import stored_bodies
-        from repowise.core.persistence.database import resolve_db_url
-
-        engine = create_engine(resolve_db_url(repo_path))
-        try:
-            async with get_session(create_session_factory(engine)) as session:
-                repo = await get_repository_by_path(session, str(repo_path))
-                return await stored_bodies(session, repo.id, sorted(paths)) if repo else []
-        finally:
-            await engine.dispose()
-    except Exception as exc:
-        log(f"[yellow]Functions of removed files unavailable: {exc}[/yellow]")
-        return []
-
-
 async def load_stored_file_signals(
     repo_path: Any, *, log: LogFn | None = None
 ) -> dict[str, Any] | None:
@@ -343,11 +342,17 @@ async def load_stored_file_signals(
             StoredFile,
         )
         from repowise.core.analysis.health.perf.ranking import RANKED_MARKERS
+        from repowise.core.analysis.health.refactoring.extract_class import CLASS_MARKERS
+        from repowise.core.analysis.health.refactoring.graph_reads import GRAPH_PLANS
         from repowise.core.analysis.health.rows import detail_map
         from repowise.core.persistence import create_engine, create_session_factory, get_session
         from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.database import resolve_db_url
-        from repowise.core.persistence.models import HealthFileMetric, HealthFinding
+        from repowise.core.persistence.models import (
+            HealthFileMetric,
+            HealthFinding,
+            RefactoringSuggestion,
+        )
 
         engine = create_engine(resolve_db_url(repo_path))
         try:
@@ -412,6 +417,23 @@ async def load_stored_file_signals(
                     lines = {"line_start": row.line_start, "line_end": row.line_end}
                     dry[row.file_path] = ({**details, **lines}, row.status != "open")
                 nearest, unmapped = await _stored_nearest_tests(session, repo.id)
+                planned = set(
+                    await session.scalars(
+                        select(RefactoringSuggestion.file_path).where(
+                            RefactoringSuggestion.repository_id == repo.id,
+                            RefactoringSuggestion.refactoring_type.in_(GRAPH_PLANS),
+                            RefactoringSuggestion.status.in_(("open", "acknowledged")),
+                        )
+                    )
+                )
+                planned |= set(
+                    await session.scalars(
+                        select(HealthFinding.file_path).where(
+                            HealthFinding.repository_id == repo.id,
+                            HealthFinding.biomarker_type.in_(CLASS_MARKERS),
+                        )
+                    )
+                )
                 files = await session.execute(
                     select(
                         HealthFileMetric.file_path,
@@ -419,6 +441,7 @@ async def load_stored_file_signals(
                         HealthFileMetric.duplication_pct,
                         HealthFileMetric.line_coverage_pct,
                         HealthFileMetric.branch_coverage_pct,
+                        HealthFileMetric.nloc,
                     ).where(HealthFileMetric.repository_id == repo.id)
                 )
                 return {
@@ -434,8 +457,10 @@ async def load_stored_file_signals(
                         (lines, branches),
                         named.get(path, {}),
                         path in silent,
+                        nloc=nloc or 0,
+                        graph_planned=path in planned,
                     )
-                    for path, tested, pct, lines, branches in files
+                    for path, tested, pct, lines, branches, nloc in files
                 }
         finally:
             await engine.dispose()
@@ -467,6 +492,46 @@ async def load_stored_model_reads(
     except Exception as exc:
         (log or _noop_log)(f"[yellow]Stored model reads unavailable: {exc}[/yellow]")
         return None
+
+
+async def load_unanswered_doc_names(
+    repo_path: Any, *, log: LogFn | None = None
+) -> dict[str, int] | None:
+    """The names in documents the last run could not look up, for this one to ask
+    again (``crud.unanswered_doc_names``). ``None`` when the store cannot be read."""
+    if not _has_store(repo_path):
+        return {}
+    try:
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.crud import get_repository_by_path
+        from repowise.core.persistence.crud.repository import unanswered_doc_names
+        from repowise.core.persistence.database import resolve_db_url
+
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                return unanswered_doc_names(await get_repository_by_path(session, str(repo_path)))
+        finally:
+            await engine.dispose()
+    except Exception as exc:
+        (log or _noop_log)(f"[yellow]Stored document names unavailable: {exc}[/yellow]")
+        return None
+
+
+async def load_function_commits(repo_path: Any, paths: list[str]) -> dict[str, list]:
+    """The stored commit sets of each function of *paths* (``crud.get_function_commit_shas``).
+    Raises when the store cannot be read: no commits would read as no shared history."""
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_function_commit_shas, get_repository_by_path
+    from repowise.core.persistence.database import resolve_db_url
+
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            return await get_function_commit_shas(session, repo.id, file_paths=paths)
+    finally:
+        await engine.dispose()
 
 
 async def load_stored_function_mod_p80(repo_path: Any, *, log: LogFn | None = None) -> int | None:

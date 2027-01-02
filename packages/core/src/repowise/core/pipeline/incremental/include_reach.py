@@ -57,6 +57,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 from repowise.core.ingestion.cpp_namespace_bodies import declared_keys
@@ -83,15 +84,26 @@ class ReachVerdict:
 
 
 @dataclass
+class _Uses:
+    """One graph's heritage edges, and symbol uses across files."""
+
+    bases: dict[str, set[tuple[str, str, str]]]
+    users: dict[str, set[str]]
+    key_users: dict[tuple[str | None, str | None], set[str]]
+
+
+@dataclass
 class _Scan:
-    """One graph's reach edges, heritage edges, and symbol uses across files."""
+    """One graph's reach edges, and its uses, read when a moved reach first asks for them."""
 
     reach: dict[str, set[str]]
     #: The part of :attr:`reach` that is written as an ``#include``.
     written: dict[str, set[str]]
-    bases: dict[str, set[tuple[str, str, str]]]
-    users: dict[str, set[str]]
-    key_users: dict[tuple[str | None, str | None], set[str]]
+    read_uses: Callable[[], _Uses]
+
+    @cached_property
+    def uses(self) -> _Uses:
+        return self.read_uses()
 
 
 def _carries_reach(attrs: Mapping[str, Any]) -> bool:
@@ -123,30 +135,42 @@ def _file_of(node: str) -> str:
 
 
 def _scan(
-    edges: Iterable[tuple[str, str, Mapping[str, Any]]],
+    edges: Collection[tuple[str, str, Mapping[str, Any]]],
     attrs_of: Callable[[str], Mapping[str, Any]],
 ) -> _Scan:
-    scan = _Scan({}, {}, {}, {}, {})
+    scan = _Scan({}, {}, lambda: _uses(edges, attrs_of))
     reach_types = _reach_edge_types()
-    derived_types = _derived_edge_types()
     for source, target, attrs in edges:
         edge_type = attrs.get("edge_type")
         if edge_type in reach_types and source != target and _carries_reach(attrs):
             scan.reach.setdefault(source, set()).add(target)
             if edge_type != "type_use":
                 scan.written.setdefault(source, set()).add(target)
-            continue
+    return scan
+
+
+def _uses(
+    edges: Collection[tuple[str, str, Mapping[str, Any]]],
+    attrs_of: Callable[[str], Mapping[str, Any]],
+) -> _Uses:
+    found = _Uses({}, {}, {})
+    reach_types = _reach_edge_types()
+    derived_types = _derived_edge_types()
+    for source, target, attrs in edges:
+        edge_type = attrs.get("edge_type")
         if edge_type in CONTAINMENT_EDGE_TYPES or "::" not in target:
+            continue
+        if edge_type in reach_types and source != target and _carries_reach(attrs):
             continue
         owner, user = _file_of(target), _file_of(source)
         if edge_type in _HERITAGE_EDGE_TYPES:
-            scan.bases.setdefault(user, set()).add((source, target, edge_type))
+            found.bases.setdefault(user, set()).add((source, target, edge_type))
         if owner != user and edge_type not in derived_types:
-            scan.users.setdefault(owner, set()).add(user)
+            found.users.setdefault(owner, set()).add(user)
             node = attrs_of(target)
             key = (node.get("parent_name"), node.get("name"))
-            scan.key_users.setdefault(key, set()).add(user)
-    return scan
+            found.key_users.setdefault(key, set()).add(user)
+    return found
 
 
 def _was_a_file(node: str) -> bool:
@@ -188,7 +212,7 @@ def _pairing_moves(parsed: Any, moved: Collection[str], parsed_files: Mapping[st
 
 
 def _bases_move(path: str, moved: Collection[str], before: _Scan, after: _Scan) -> bool:
-    old, new = before.bases.get(path, set()), after.bases.get(path, set())
+    old, new = before.uses.bases.get(path, set()), after.uses.bases.get(path, set())
     return old != new or any(_file_of(target) in moved for _source, target, _kind in old)
 
 
@@ -218,11 +242,12 @@ def _verdict_for(
 
 def _users_of(path: str, parsed_files: Mapping[str, Any], before: _Scan, after: _Scan) -> set[str]:
     """Files with an edge into *path*'s symbols, or into a ``(parent, name)`` it defines."""
-    users = before.users.get(path, set()) | after.users.get(path, set())
+    old, new = before.uses, after.uses
+    users = old.users.get(path, set()) | new.users.get(path, set())
     for symbol in parsed_files[path].symbols:
         if symbol.kind in _FUNCTION_KINDS and not symbol.is_declaration:
             for key in declared_keys(symbol):
-                users |= before.key_users.get(key, set()) | after.key_users.get(key, set())
+                users |= old.key_users.get(key, set()) | new.key_users.get(key, set())
     return users
 
 
@@ -321,15 +346,13 @@ def _context_candidates(
     """The headers reached by a unit whose reach moved: a unit reaching a moved file, or one itself."""
     from repowise.core.ingestion.call_resolver import is_cpp_header
 
-    units = set(moved)
-    for path in moved:
-        units |= {u for contexts in graphs for u in _reach(path, contexts.includers)}
+    units = set(moved).union(*(_reach_of(moved, contexts.includers) for contexts in graphs))
+    # One walk for all: a moved import can have most of the repository above it.
     return sorted(
         {
             header
-            for unit in units
             for contexts in graphs
-            for header in _reach(unit, contexts.scan.reach)
+            for header in _reach_of(units, contexts.scan.reach)
             if header in parsed_files
             and is_cpp_header(header, parsed_files[header].file_info.language)
         }
@@ -374,8 +397,7 @@ def _sharing_headers(
 
     candidates = {
         header
-        for unit in reaching
-        for header in _reach(unit, contexts.scan.reach)
+        for header in _reach_of(reaching, contexts.scan.reach)
         if header != node
         and header in parsed_files
         and is_cpp_header(header, parsed_files[header].file_info.language)

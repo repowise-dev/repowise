@@ -28,7 +28,7 @@ from .yaml_docs import MAVEN_RE, load_maven_docs
 _KEYS = frozenset({"server.servlet.contextpath", "server.contextpath", "spring.webflux.basepath"})
 # Cheap check before a YAML parse: most gated files say none of these.
 _HINT_RE = re.compile(r"context[-_]?path|base[-_]?path", re.IGNORECASE)
-_PROPERTY_RE = re.compile(r"^\s*([A-Za-z][\w.\-]*)\s*[=:][ \t]*(\S*)\s*$", re.MULTILINE)
+_PROPERTY_RE = re.compile(r"^[^\S\n]*([A-Za-z][\w.\-]*)\s*[=:][ \t]*(\S*)\s*$", re.MULTILINE)
 _OWN_NAMES = frozenset({"application", "bootstrap"})
 # A document scoped to a profile (Boot 2.4+ and the legacy spelling).
 _PROFILE_KEYS = frozenset({"spring.config.activate.onprofile", "spring.profiles"})

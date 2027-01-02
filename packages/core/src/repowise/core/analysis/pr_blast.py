@@ -26,6 +26,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.risk_semantics import structural_impact_contract
+from repowise.core.author_identity import same_person_on_screen
 from repowise.core.co_change import parse_partners
 from repowise.core.exclusion import build_exclude_spec, is_excluded
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
@@ -308,6 +309,18 @@ async def run_commands(
         return []
     runs = await _test_runs(session, repo_id, tests)
     return commands_for_tests(tests, total=total, runs=runs)
+
+
+def _by_person(emails: list[str], names: Mapping[str, str]) -> list[list[str]]:
+    """*emails* grouped by the person a reader sees, each group in the given order."""
+    groups = same_person_on_screen((names.get(e), e) for e in emails)
+    return [[emails[i] for i in group] for group in groups]
+
+
+def _addresses(emails: list[str]) -> dict[str, Any]:
+    """One person's address fields: the first as ``email``, the rest when there are any."""
+    first, *others = emails
+    return {"email": first, **({"other_emails": others} if others else {})}
 
 
 class PRBlastRadiusAnalyzer:
@@ -687,8 +700,12 @@ class PRBlastRadiusAnalyzer:
                 files[email] += 1
                 if name:
                     names.setdefault(email, name)
-        ranked = sorted(files.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
-        return [{"email": e, "name": names.get(e), "files": n} for e, n in ranked]
+        ranked = sorted(files, key=lambda e: (-files[e], e))
+        people = [
+            {**_addresses(emails), "name": names.get(emails[0]), "files": sum(files[e] for e in emails)}
+            for emails in _by_person(ranked, names)
+        ]
+        return sorted(people, key=lambda p: (-p["files"], p["email"]))[:limit]
 
     async def _test_commands(self, test_impact: dict) -> list[str]:
         """The commands that run the recommended tests, one per runner."""
@@ -760,15 +777,18 @@ class PRBlastRadiusAnalyzer:
                 if meta.primary_owner_name:
                     names.setdefault(email, meta.primary_owner_name)
 
-        reviewers: list[dict[str, Any]] = [
-            {
-                "email": email,
-                "files": len(pcts),
-                "ownership_pct": round(sum(pcts) / len(pcts), 3) if pcts else 0.0,
-                **({"name": names.get(email)} if with_names else {}),
-            }
-            for email, pcts in owner_files.items()
-        ]
+        reviewers: list[dict[str, Any]] = []
+        ranked = sorted(owner_files, key=lambda e: -len(owner_files[e]))
+        for emails in _by_person(ranked, names):
+            pcts = [pct for e in emails for pct in owner_files[e]]
+            reviewers.append(
+                {
+                    **_addresses(emails),
+                    "files": len(pcts),
+                    "ownership_pct": round(sum(pcts) / len(pcts), 3),
+                    **({"name": names.get(emails[0])} if with_names else {}),
+                }
+            )
         reviewers.sort(key=lambda x: (-int(x["files"]), -float(x["ownership_pct"])))
         return reviewers[:5]
 

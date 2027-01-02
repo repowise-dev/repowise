@@ -20,8 +20,8 @@ _DEFINE_METHOD_RE = re.compile(r"define_method\s*\(\s*[:\"']([A-Za-z_]\w*)")
 _DELEGATE_RE = re.compile(r"delegate\s+:([A-Za-z_]\w*)\s*,\s*to:\s*:([A-Za-z_]\w*)")
 
 # Constant/class declarations: class Foo / module Foo / Foo = Class.new
-_CLASS_DECL_RE = re.compile(r"^\s*(?:class|module)\s+([A-Z]\w*)", re.MULTILINE)
-_METHOD_DECL_RE = re.compile(r"^\s*def\s+(?:self\.)?([A-Za-z_]\w*)", re.MULTILINE)
+_CLASS_DECL_RE = re.compile(r"^[^\S\n]*(?:class|module)\s+([A-Z]\w*)", re.MULTILINE)
+_METHOD_DECL_RE = re.compile(r"^[^\S\n]*def\s+(?:self\.)?([A-Za-z_]\w*)", re.MULTILINE)
 
 
 class RubyDynamicHints(DynamicHintExtractor):

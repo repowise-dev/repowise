@@ -18,6 +18,7 @@ from repowise.core.analysis.change_health import (
     MappingRevisionSource,
     RevisionPair,
 )
+from repowise.core.analysis.change_health.analyzer import RevisionAnalysis, RevisionHealthAnalyzer
 
 from .conftest import Repo, python_complex
 
@@ -337,3 +338,23 @@ def test_health_check_judges_the_same_through_a_supplied_source_with_no_checkout
 
     assert via_supplied.result.verdict == via_git.result.verdict
     assert via_supplied.as_json()["gate"] == via_git.as_json()["gate"]
+
+
+def test_the_graph_reads_the_supplied_revision_not_the_checkout(tmp_path, monkeypatch) -> None:
+    """The base side is scored on its own bytes while the checkout already holds the edit."""
+    base = (
+        "package shop\n\ntype Loader interface{ Load() int }\n\ntype Store struct{}\n\n"
+        "func (s Store) Load() int { return 1 }\n\ntype Other struct{}\n\n"
+        "func (o Other) Load() int { return 2 }\n\nfunc run() int {\n\ts := Store{}\n\treturn s.Load()\n}\n"
+    )
+    edited = base.replace("s := Store{}", "s := Other{}").replace("(s Store) Load", "(s Store) Fetch")
+    (tmp_path / "shop.go").write_text(edited, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    analyzer = RevisionHealthAnalyzer()
+    sources = {"shop.go": base.encode()}
+    parsed, usable = analyzer._parse(sources, RevisionAnalysis(), None)
+
+    graph = analyzer._graph(parsed, usable)
+
+    assert graph["shop.go::Store"]["shop.go::Loader"]["edge_type"] == "method_implements"
+    assert graph.has_edge("shop.go::run", "shop.go::Store::Load")

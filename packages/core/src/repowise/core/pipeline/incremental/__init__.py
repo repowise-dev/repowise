@@ -73,7 +73,6 @@ from .knowledge_graph import (
 )
 from .loaders import (
     as_full_index_git_rows,
-    load_departed_functions,
     load_stored_coverage_map,
     load_stored_file_signals,
     load_stored_function_mod_p80,
@@ -81,6 +80,8 @@ from .loaders import (
     load_stored_git_rows,
     load_stored_model_reads,
     load_stored_performance_callers,
+    load_unanswered_doc_names,
+    request_folder_rewalk,
 )
 from .persist_index import (
     persist_incremental_index,
@@ -111,7 +112,6 @@ __all__ = [
     "as_full_index_git_rows",
     "build_filtered_changed_paths",
     "build_repo_graph",
-    "load_departed_functions",
     "load_stored_coverage_map",
     "load_stored_file_signals",
     "load_stored_function_mod_p80",
@@ -119,6 +119,7 @@ __all__ = [
     "load_stored_git_rows",
     "load_stored_model_reads",
     "load_stored_performance_callers",
+    "load_unanswered_doc_names",
     "logger",
     "persist_incremental_commits",
     "persist_incremental_fix_events",
@@ -134,6 +135,7 @@ __all__ = [
     "refresh_routes",
     "refresh_sites",
     "refresh_unchanged_history",
+    "request_folder_rewalk",
     "run_doc_drift_partial",
     "run_partial_analysis",
 ]

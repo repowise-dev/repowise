@@ -3,6 +3,7 @@
 import * as React from "react";
 import * as HoverCardPrimitive from "@radix-ui/react-hover-card";
 import { cn } from "../../lib/cn";
+import { ordinal } from "../../lib/format";
 import type { EntityMeta, EntityRef } from "./types";
 import { ENTITY_KIND_LABEL } from "./routes";
 
@@ -104,7 +105,7 @@ function FileMeta({ data }: { data?: import("./types").FileEntityMeta | undefine
         label="Churn"
         value={
           data.churnPercentile != null
-            ? `${Math.round(data.churnPercentile)}th %ile`
+            ? `${ordinal(Math.round(data.churnPercentile))} percentile`
             : null
         }
       />

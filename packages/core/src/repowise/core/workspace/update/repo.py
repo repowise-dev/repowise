@@ -134,6 +134,8 @@ class RepoUpdateResult:
     symbol_count: int = 0
     error: str | None = None
     first_time_indexed: bool = False  # True if this run was a first-time index
+    # Why an earlier update's repair was given up, with the re-index command.
+    repair_dropped: str | None = None
     # state.json "knowledge_graph" summary block when this run refreshed the
     # KG; None means the persisted block is still current. State-file writes
     # stay with the caller, so the block rides on the result.
@@ -152,6 +154,8 @@ class RepoUpdateResult:
     # ``run`` for the whole update and the CLI update's phase names below it.
     # None on every other path.
     phase_timings: dict[str, float] | None = None
+    # CPU seconds beside them (``PhaseTimings.cpu_totals``).
+    phase_cpu_seconds: dict[str, float] | None = None
     # True when this run walked the whole git history and persisted every row,
     # so the caller stamps ``git_history_version``.
     git_history_refreshed: bool = False
@@ -237,7 +241,6 @@ async def _incremental_repo_update(
     Raises on failure — the caller falls back to the full pipeline.
     """
     from ...pipeline.incremental import (
-        load_departed_functions,
         persist_incremental_index,
         rebuild_graph_and_git,
     )
@@ -340,7 +343,6 @@ async def _incremental_repo_update(
             base_ref,
             transient_git_signals(git_meta_map),
             measured,
-            await load_departed_functions(repo_path, file_diffs, log=_log.info),
             changed_health,
         )
         if rescore_health
@@ -366,6 +368,8 @@ async def _incremental_repo_update(
             exclude_patterns=merged_excludes,
             log=_log.info,
         )
+
+    await _leave_moved_links_stale(repo_path, graph_builder, parsed_files)
 
     # A full walk is stamped only when its rows reached the store.
     from ...pipeline.incremental.graph import persisted_paths
@@ -440,7 +444,7 @@ async def _incremental_repo_update(
 
     report = None if rescore_health or rescan_security else partial_health_report
     kg_state = _export_kg_state(repo_path, alias, kg)
-    marker: dict[str, Any] = {}
+    marker: dict[str, Any] = {"last_sync_commit": get_head_commit(repo_path)}
     record_repair_marker(marker, state, failed_steps)
     timings.stop("run")
     return RepoUpdateResult(
@@ -450,6 +454,7 @@ async def _incremental_repo_update(
         symbol_count=sum(pf.symbol_count for pf in parsed_files),
         kg_state=kg_state,
         phase_timings=timings.totals,
+        phase_cpu_seconds=timings.cpu_totals,
         working_tree_paths=working_tree_paths,
         redone_paths=redone_paths(file_diffs, graph_builder, parsed_files, report),
         git_history_refreshed=bool(full_git_summaries) and "Git persist" not in failed_steps,
@@ -462,6 +467,16 @@ async def _incremental_repo_update(
         graph_update=getattr(graph_builder, "incremental_graph_decision", None),
         pending_repair=marker.get("pending_repair"),
     )
+
+
+async def _leave_moved_links_stale(repo_path: Path, graph_builder: Any, parsed_files: list) -> None:
+    """Mark the pages whose "Used by" this change moved: no page is rendered here."""
+    from ...pipeline.incremental.moved_links import leave_moved_links_stale
+
+    try:
+        await leave_moved_links_stale(repo_path, graph_builder, parsed_files)
+    except Exception:
+        _log.warning("Pages of moved imports not marked for %s", repo_path, exc_info=True)
 
 
 async def _rescore_repo_health(
@@ -633,6 +648,7 @@ async def _partial_analysis(
         load_stored_git_meta,
         load_stored_model_reads,
         load_stored_performance_callers,
+        load_unanswered_doc_names,
         run_doc_drift_partial,
         run_partial_analysis,
     )
@@ -660,6 +676,7 @@ async def _partial_analysis(
             added=any(diff.status in ("added", "renamed") for diff in file_diffs),
             log=_log.info,
         )
+        unanswered_names = await load_unanswered_doc_names(repo_path, log=_log.info)
 
     analyze = functools.partial(
         run_partial_analysis,
@@ -690,7 +707,7 @@ async def _partial_analysis(
         repo_path=repo_path,
         log=_log.info,
         timings=timings,
-        update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs),
+        update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs, unanswered_names),
     )
     # The caller strips the blame from the rows before it stores them.
     rows = {} if health else {path: dict(row) for path, row in git_meta_map.items()}
@@ -818,7 +835,11 @@ async def update_single_repo_index(
     if reason is None:
         # Re-cover a range an earlier update failed to persist, as the
         # single-repo update does.
-        from ...pipeline.incremental.repair import resolve_repair_base, unchecked_repair_marker
+        from ...pipeline.incremental.repair import (
+            dropped_repair_line,
+            resolve_repair_base,
+            unchecked_repair_marker,
+        )
 
         base_ref, give_up = resolve_repair_base(repo_path, state, str(base_ref), None)
         if give_up is not None:
@@ -839,6 +860,8 @@ async def update_single_repo_index(
         if incremental_result is not None:
             if unrepaired is not None and incremental_result.pending_repair is None:
                 incremental_result.pending_repair = unrepaired
+            if give_up is not None and incremental_result.updated:
+                incremental_result.repair_dropped = dropped_repair_line(give_up, repo_path)
             return incremental_result
         reason = "update_failed"
 
@@ -950,7 +973,9 @@ async def _try_incremental_update(
 ) -> tuple[RepoUpdateResult | None, str | None]:
     """The incremental update's result, or ``None`` and the error to fall back on."""
     from ...ingestion.document_extractors import DocumentExtractionError
+    from ...pipeline.incremental import request_folder_rewalk
 
+    await request_folder_rewalk(repo_path, state)
     try:
         with full_gc_spaced():
             result = await _incremental_repo_update(

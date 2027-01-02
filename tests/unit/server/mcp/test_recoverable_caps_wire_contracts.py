@@ -284,7 +284,9 @@ async def test_context_used_by_and_relations_recover_in_one_bounded_query_shape(
     # two-line forwarder, so the wrapper hop adds its fixed three reads.
     # The relation call also pays the measured line's one keyed hotness read
     # and the errors line's one read of the stored error runs, constant per call.
-    assert relation_statements <= 27 and used_by_statements <= 20
+    # A callers list with rows reads the index's undecided calls: four reads, once per
+    # index commit.
+    assert relation_statements <= 31 and used_by_statements <= 20
 
 
 @pytest.mark.asyncio

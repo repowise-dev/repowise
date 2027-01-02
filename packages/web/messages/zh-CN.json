@@ -667,6 +667,7 @@
         "areaEyebrow": "区域",
         "files": "{count} 个文件",
         "deltaWindow": "{days} 天内 {delta}",
+        "unchanged": "{days} 天内没有变化",
         "improved": "过去 {days} 天上升了 {delta}。这里的工作正在见效。",
         "noDelta": "还没有更早的快照可供比较。",
         "needsAttention": "需要关注",
@@ -2200,7 +2201,7 @@
         "toggleCommunity": "显示/隐藏社区「{label}」",
         "viewCaptions": {
           "dead": "显示不可达的文件",
-          "hotfiles": "近 30 天提交最多的文件",
+          "hotfiles": "近 30 天提交最多的文件及其依赖",
           "unified": "死代码与高频变更文件"
         }
       }
@@ -2535,14 +2536,14 @@
       "filePairs": "{count, plural, other {# 个文件对}}",
       "coChanges": "{count, plural, other {# 次共同变更}}",
       "lastTogether": "最近一次 {date}",
-      "unexplained": "{count, number} 个文件对没有直接导入（{pct}%）",
+      "unexplained": "{count, number} 对源代码文件之间未发现导入（{pct}%）",
       "allExplained": "全部可解释",
       "promptLabel": "复制提示词",
       "bulkPromptLabel": "为这 {count, number} 组复制提示词",
       "promptTitle": "解耦提示词",
       "promptDescription": "一段可直接粘贴的提示词，让你的智能体找出这些区域在彼此没有依赖的情况下为何一起变更，并对偶然产生的耦合进行解耦。",
       "backToAreas": "全部区域对",
-      "pairHeadline": "{pairs, plural, other {# 个文件对}}中有 {unexplained, number} 个没有直接导入。",
+      "pairHeadline": "{pairs, plural, other {# 个文件对}}中有 {unexplained, number} 个是源代码文件，且两者之间未发现导入。",
       "allFilePairs": "全部文件对",
       "browseFilePairs": "浏览全部文件对",
       "workspaceLink": "跨仓库耦合",
@@ -2666,6 +2667,7 @@
     },
     "issue": {
       "auth": "{provider} 拒绝了 API 密钥。请在设置中更新。",
+      "account": "{provider} 账户余额不足或已超出用量上限。请充值或提高上限后再运行。",
       "rate_limit": "{provider} 正在限制请求频率。请等待几分钟后再运行。",
       "model_not_found": "在 {provider} 上找不到模型 {model}。请在设置中选择其他模型。",
       "not_found": "在 {provider} 上找不到模型 {model} 或基础 URL 路径。请在设置中检查这两项。",
@@ -3059,7 +3061,7 @@
   },
   "risk": {
     "releaseNoticeTitle": "本次发布中此列表可能变短。",
-    "releaseNoticeLine": "这里只列出 repowise 有足够把握的发现项，其余计为“需要确认”。文件的新旧不再影响结果。",
+    "releaseNoticeLine": "这里只列出 repowise 有足够把握的发现项，把握较低的另行计数。文件的新旧不再影响结果。",
     "posture": {
       "figure": "交付代码中",
       "figureHint": "位于 test、spec、fixture、mock、example 和 docs 路径之外的模式匹配。应优先确认这些。",
@@ -3082,22 +3084,22 @@
       "clearTitleScoped": "{files} 个文件中没有安全发现项"
     },
     "deadCodeLede": {
-      "label": "可删除",
-      "labelHint": "可删除指置信度高，且不在配置、引导和环境路径中，这些路径未经审查我们从不删除。置信度描述的是语言本身，而不是含糊其辞：按名称注册的 Python 入口点，或通过 barrel 文件重新导出的 TypeScript 符号，调用图遍历都看不到。",
+      "label": "可安全删除",
+      "labelHint": "未使用的导出在以下情况下可安全删除：把握不低于 70%，我们能可靠地解析该语言的导入，没有发现任何使用，也没有发现可能在暗中使用它的途径，例如运行时加载、注册、文件加载时的调用或已发布的包。其余发现都待审查，并附有原因。",
       "unit": "行",
       "findingsUnit": "项发现",
       "separator": "",
       "clean": "没有待处理的发现。",
-      "ready": "{count, number} 项发现可删除。",
-      "readyUncounted": "这些行可删除。",
-      "moreFlagged": "另有 {count, number} 项已标记，待审查。",
+      "ready": "{count, number} 项发现可安全删除。",
+      "readyUncounted": "这些行可安全删除。",
+      "moreFlagged": "另有 {count, number} 项待审查。",
       "flaggedInAll": "共有 {findings, number} 项发现、{lines, number} 行被标记。",
-      "noneReady": "目前没有可删除的代码。",
-      "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）已标记，待审查。",
+      "noneReady": "目前没有可安全删除的代码。",
+      "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）待审查。",
       "notJudged": "未判定：{languages}。",
       "notJudgedTitle": "未判定",
       "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。",
-      "needALook": "另有 {count, number} 项需要确认。",
+      "needALook": "另有 {count, number} 项把握较低，待审查。",
       "needALookHint": "有迹象表明这些代码可能仍在使用，请先确认。",
       "showNeedALook": "显示",
       "hideNeedALook": "隐藏",
@@ -3133,7 +3135,7 @@
     "ledeLabel": "架构评分",
     "ledeUnit": "满分 10",
     "ledeSeeSystemMap": "查看系统地图",
-    "ledeSentence": "这里的改动可经 {services} 个服务之间的 {links} 条结构链接触达全系统的 {pct}%。评分会把这一触达范围与相互依赖的核心规模以及循环依赖一起权衡；它每次请求都从系统图重新计算，因此不依赖下方检查是否运行过。",
+    "ledeSentence": "平均而言，改动一个服务可能波及其他服务的 {pct}%。这一比例、循环依赖组和违反规则的依赖都会拉低评分。评分取自 {services} 个服务之间的 {links} 条结构链接，因此无需声明规则。",
     "notDetermined": "无法确定",
     "ledeCoverage": "评分的覆盖范围：{coverage}。",
     "ledeCoveragePartial": "评分基于部分证据：{coverage}。未检测到的依赖可能会拉低评分。",
@@ -3186,11 +3188,11 @@
       "servicesSub": "仓库及其子包",
       "structuralLinks": "结构链接",
       "structuralLinksSub": "契约与导入，不含共同变更",
-      "propagationCost": "影响范围",
-      "propagationCostSub": "一次改动可触达的系统比例",
-      "coreSize": "核心规模",
-      "coreSizeSubPct": "占全部服务的 {pct}%",
-      "coreSizeSub": "相互依赖的中心",
+      "propagationCost": "改动波及范围",
+      "propagationCostSub": "平均占其他服务的比例",
+      "coreSize": "最大循环依赖组",
+      "coreSizeSubPct": "占全部服务的 {pct}%，彼此相互依赖",
+      "coreSizeSub": "彼此相互依赖的服务数",
       "cycles": "循环",
       "cyclesSub": "服务间的循环依赖",
       "cyclesAtLeast": "{count}+"
@@ -3301,7 +3303,7 @@
       },
       "symbolNone": "未记录",
       "howFound": "是如何被找到的",
-      "howFoundDescription": "提取器记录的关于该契约的信息。其中 layer 最值得一读：index 契约来自解析后的符号表，regex 契约来自文本方言，而后者是召回最不确定的地方。",
+      "howFoundDescription": "发现该契约时记录的信息。Layer 表示读取方式：来自符号索引（Symbol index），或来自文本模式匹配（Text pattern），后者可能漏掉写法特殊的调用。",
       "extractorNone": "提取器没有记录任何内容。",
       "noCallerFound": "未找到调用方",
       "callers": "调用方",
@@ -3402,7 +3404,7 @@
     "pairs": {
       "title": "仓库对",
       "descriptionRanked": "按各自最强的文件对排序。",
-      "descriptionCapped": "按各自最强的文件对排序。每个仓库对的文件对数量止于 {cap} 个，因为挖掘器不再保留更多。"
+      "descriptionCapped": "按各自最强的文件对排序。每个仓库对最多保留 {cap} 个文件对。"
     },
     "files": {
       "titleAll": "一起改动的文件",
@@ -3411,18 +3413,18 @@
       "searchPlaceholder": "这个文件会和什么一起改动？输入一个路径",
       "clearPair": "显示全部仓库对",
       "emptyTitle": "没有匹配的文件对",
-      "emptyDescription": "列表中没有文件对涉及包含「{query}」的路径。这里只列出最强的 {count} 个文件对，因此可能存在未显示的较弱配对。"
+      "emptyDescription": "列表中没有文件对涉及包含「{query}」的路径。这里只列出 {count} 个文件对，共同会话最多的优先，因此可能存在未显示的配对。"
     },
     "scope": {
-      "filteredInPair": "{repo1} 与 {repo2} 中的 {scope} 个文件对里，有 {rows} 个涉及匹配「{query}」的路径，最强的排在前面。",
-      "filtered": "{scope} 个文件对中有 {rows} 个涉及匹配「{query}」的路径，最强的排在前面。",
-      "selected": "{repo1} 与 {repo2} 中有 {rows} 个文件对，最强的排在前面。",
-      "all": "{total} 个文件对中的 {rows} 个，最强的排在前面。",
-      "capped": "（{rule}），因此工作区中还有 {dropped} 个较弱的文件对未列出。",
-      "rulePerPair": "每个仓库对只保留最强的 {cap} 个",
-      "ruleTotal": "整个工作区只保留最强的 {cap} 对",
-      "ruleTotalWithPerPair": "整个工作区只保留最强的 {cap} 对，且任一仓库对最多 {perPair} 个",
-      "ruleUnknown": "挖掘器只保留最强的那些"
+      "filteredInPair": "{repo1} 与 {repo2} 中的 {scope} 个文件对里，有 {rows} 个涉及匹配「{query}」的路径，共同会话最多的排在前面，测试和文档排在最后。",
+      "filtered": "{scope} 个文件对中有 {rows} 个涉及匹配「{query}」的路径，共同会话最多的排在前面，测试和文档排在最后。",
+      "selected": "{repo1} 与 {repo2} 中有 {rows} 个文件对，共同会话最多的排在前面，测试和文档排在最后。",
+      "all": "{total} 个文件对中的 {rows} 个，共同会话最多的排在前面，测试和文档排在最后。",
+      "capped": "（{rule}），因此工作区中还有 {dropped} 个文件对未列出。",
+      "rulePerPair": "每个仓库对只保留共同会话最多的 {cap} 个",
+      "ruleTotal": "整个工作区只保留共同会话最多的 {cap} 对",
+      "ruleTotalWithPerPair": "整个工作区只保留共同会话最多的 {cap} 对，且任一仓库对最多 {perPair} 个",
+      "ruleUnknown": "只保留共同会话最多的那些"
     },
     "reason": {
       "repoNotIndexed": "仓库未索引，因此没有历史记录",

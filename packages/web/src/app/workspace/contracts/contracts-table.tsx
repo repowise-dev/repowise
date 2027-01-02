@@ -5,7 +5,7 @@ import { ResponsiveTable, type ResponsiveColumn } from "@repowise-dev/ui/shared/
 import { ContractTypeBadge, RoleBadge } from "@repowise-dev/ui/workspace/contract-type-badge";
 import { ContractIdentity, distinctService } from "@repowise-dev/ui/workspace/contract-identity";
 import { FilePath } from "@repowise-dev/ui/shared/file-path";
-import { contractMetaString } from "@repowise-dev/ui/workspace/contract-facts";
+import { contractMetaString, contractMetaText } from "@repowise-dev/ui/workspace/contract-facts";
 import type { WorkspaceContractEntry } from "@/lib/api/types";
 import { useOpenContract } from "./contract-drawer-host";
 import { contractDetailHref } from "./contract-href";
@@ -14,7 +14,8 @@ type ContractRow = WorkspaceContractEntry & { _key: string };
 
 /** How extraction found the contract, as the word a developer would recognise. */
 function foundBy(c: WorkspaceContractEntry): string | null {
-  return contractMetaString(c.meta, "framework") ?? contractMetaString(c.meta, "client");
+  const name = contractMetaString(c.meta, "framework") ?? contractMetaString(c.meta, "client");
+  return name && contractMetaText("framework", name);
 }
 
 const TYPE_COLUMN: ResponsiveColumn<ContractRow> = {

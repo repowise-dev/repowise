@@ -335,7 +335,7 @@ def _plan_write(existing_text: str | None) -> tuple[str, dict, dict | None]:
         base_doc: dict = {}
         text = ""
     else:
-        existing_doc = yaml_merge.load_mapping(existing_text)
+        existing_doc = yaml_merge.load_mapping(existing_text, config_path())
         base_doc = existing_doc
         text = existing_text
 
@@ -525,7 +525,7 @@ def _remove_server_entry() -> tuple[Path, FileAction, str | None]:
         return path, FileAction.NOT_FOUND, None
     bom, newline, existing_text = _prepare(raw)
     try:
-        existing_doc = yaml_merge.load_mapping(existing_text or "")
+        existing_doc = yaml_merge.load_mapping(existing_text or "", path)
     except (OSError, ValueError):
         # Same reason install declines: rewriting a file we could not read
         # destroys whatever we failed to read.
@@ -732,7 +732,7 @@ def _load_config() -> dict:
     from ..formats import yaml_merge
 
     raw = _read_text(config_path())
-    return yaml_merge.load_mapping("" if raw is None else raw)
+    return yaml_merge.load_mapping("" if raw is None else raw, config_path())
 
 
 def _has_managed_block(repo_path: Path) -> bool:
@@ -1070,7 +1070,7 @@ def _parses(path: Path) -> bool:
 
     try:
         raw = _read_text(path)
-        yaml_merge.load_mapping("" if raw is None else raw)
+        yaml_merge.load_mapping("" if raw is None else raw, path)
     except (OSError, ValueError):
         return False
     return True

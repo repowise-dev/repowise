@@ -8,6 +8,7 @@ once in :data:`INCREMENTAL_STEPS` (inside the session) and
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,8 +27,8 @@ from repowise.core.pipeline.step_runner import PersistRun, Step, run_steps
 from ._common import LogFn, _noop_log
 from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
-from .health import persist_partial_health
-from .loaders import gone_git_paths
+from .health import compose_refactoring_queue, persist_partial_health
+from .loaders import gone_files, gone_git_paths
 from .prune import (
     PRUNE_FAILURE_STEP,
     REQUIRED_PRUNE_RETRY_STEPS,
@@ -40,6 +41,8 @@ from .routes import refresh_routes, refresh_sites
 if TYPE_CHECKING:
     from .rescore import LeftOutPass
 
+ABSENT_ROWS_STEP = "Absent graph rows"
+
 #: The steps that write or delete ``graph_nodes`` and ``graph_edges`` rows.
 GRAPH_ROW_STEPS = frozenset({
     "Config scope reconciliation",
@@ -47,6 +50,7 @@ GRAPH_ROW_STEPS = frozenset({
     "Graph edges persist",
     PRUNE_FAILURE_STEP,
     SYNTHETIC_PRUNE_STEP,
+    ABSENT_ROWS_STEP,
 })
 
 
@@ -99,6 +103,9 @@ class IncrementalPersist(PersistRun):
     vector_cleanup_ids: set[str] = field(default_factory=set)
     new_doc_pages: list[Any] = field(default_factory=list)
     health_written: bool = False
+    #: The refactoring queue describes the plans from before this run:
+    #: :data:`REFACTORING_QUEUE_STEP` composes it once, after the last step it reads.
+    queue_owed: bool = False
     symbols_written: bool = False
     # Set when the cleanup steps opened the store for deletes alone.
     vector_store_delete_only: bool = False
@@ -165,7 +172,9 @@ async def restore_complexity(ctx: IncrementalPersist) -> None:
     measured = ctx.left_out.measured if ctx.left_out else []
     if ctx.partial_health_report:
         measured = [fd.path for fd in ctx.file_diffs or []]
-    await restore_stored_complexity(ctx.session, ctx.repo_id, ctx.parsed_files, measured)
+    await restore_stored_complexity(
+        ctx.session, ctx.repo_id, ctx.parsed_files, measured, repo_path=ctx.repo_path
+    )
 
 
 async def sweep_retired(ctx: IncrementalPersist) -> None:
@@ -355,13 +364,15 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
 
 async def persist_health(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.health"):
-        await persist_partial_health(
+        owed = await persist_partial_health(
             ctx.session,
             ctx.repo_id,
             ctx.partial_health_report,
             ctx.repo_path,
             timings=ctx.timings,
+            compose_queue=False,
         )
+    ctx.queue_owed |= bool(owed)
     ctx.health_written = True
 
 
@@ -561,7 +572,14 @@ async def refresh_governance(ctx: IncrementalPersist) -> None:
     from repowise.core.pipeline.persist import refresh_governance_findings
 
     with timed(ctx.timings, "persist.governance"):
-        await refresh_governance_findings(ctx.session, ctx.repo_id)
+        await refresh_governance_findings(
+            ctx.session, ctx.repo_id, recompose_queue=not ctx.queue_owed
+        )
+
+
+async def compose_queue(ctx: IncrementalPersist) -> None:
+    with timed(ctx.timings, "persist.health.finalize_refactoring"):
+        await compose_refactoring_queue(ctx.session, ctx.repo_id)
 
 
 def _files_came_or_went(ctx: IncrementalPersist) -> bool:
@@ -593,9 +611,16 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     # After every step that upserts rows by path on purpose: the git step
     # indexes the changed *paths*, deleted ones included, so the prune has to
     # have the final say on what the store claims.
-    from ..persist import HeldPrune
+    from repowise.core.persistence.crud.analysis.function_facts import settle_gone_rows
+
+    from ..persist import HeldPrune, _FileLiveness
 
     held = HeldPrune()
+    gone = gone_files(ctx.file_diffs, ctx.parsed_files)
+    # A report that could not read a file may have missed where a function went.
+    paired = ctx.health_written and not getattr(ctx.partial_health_report, "incomplete", None)
+    # A deletion not committed yet may be half of a move: its commit pairs them again.
+    waiting = _FileLiveness(ctx.repo_path).named_again(gone, owed=False) if paired else gone
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -611,14 +636,35 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         left_index=_left_index(ctx),
         outside_links=_outside_links(ctx),
         held=held,
+        unpaired=waiting,
         skip=ctx.skip,
         log=ctx.log,
         degraded=ctx.degraded,
         prune_refusals=ctx.prune_refusals,
         timings=ctx.timings,
+        compose_queue=False,
     )
+    ctx.queue_owed |= bool(ctx.pruned_paths)
+    if paired:
+        # Also those an earlier run left waiting: their graph nodes went then, so the
+        # prune does not see them.
+        await settle_gone_rows(ctx.session, ctx.repo_id, gone, waiting)
     if ctx.prune_refusals:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
+
+
+async def prune_absent_rows(ctx: IncrementalPersist) -> None:
+    from repowise.core.ingestion import ChangeDetector
+    from repowise.core.pipeline.persist import prune_graph_rows_without_snapshot
+
+    with timed(ctx.timings, "persist.prune"):
+        detector = ChangeDetector(Path(ctx.repo_path))
+        uncommitted = await asyncio.to_thread(detector.uncommitted_paths)
+        if uncommitted is None:  # git cannot say
+            return
+        await prune_graph_rows_without_snapshot(
+            ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files or [], uncommitted
+        )
 
 
 def _health_rows_moved(ctx: IncrementalPersist) -> bool:
@@ -799,6 +845,13 @@ INDEX_STEPS: tuple[Step, ...] = (
     ),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
+    # After that prune, which stops the update when too many files are missing.
+    Step(
+        ABSENT_ROWS_STEP,
+        prune_absent_rows,
+        when=lambda ctx: getattr(ctx.graph_builder, "rebuilt_without_snapshot", False) is True
+        and not ctx.graph_rows_skipped,
+    ),
     # After the prune, or the trend would count files that are gone.
     Step("Health snapshot", snapshot_health, when=_health_rows_moved),
     # After the prune, so a handler never binds to a deleted file's symbol.
@@ -806,6 +859,12 @@ INDEX_STEPS: tuple[Step, ...] = (
     Step("Entry list", refresh_entry_list),
     Step("Statement site refresh", refresh_statement_site_index),
     Step("Git rollups", refresh_git_rollups, when=_has_git_input),
+)
+
+#: After all the queue reads: plans, findings, decisions. A failure leaves the old queue,
+#: and the next update scores every file, as it does when the health step fails.
+REFACTORING_QUEUE_STEP = Step(
+    "Refactoring queue", compose_queue, when=lambda ctx: ctx.queue_owed, range_scoped=True
 )
 
 #: What an update that writes no page still owes the stored ones.
@@ -829,6 +888,7 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
     # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
     Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
     Step("Governance findings", refresh_governance),
+    REFACTORING_QUEUE_STEP,
     Step(
         "Deferred page staleness",
         defer_pages,
@@ -1123,6 +1183,10 @@ async def save_graph_snapshot(ctx: IncrementalPersist) -> None:
             ctx.repo_path,
             ctx.graph_builder,
             health_report=ctx.partial_health_report if ctx.health_written else None,
+            # With the pass left out, the re-score that follows says what it judged by.
+            health_kept=ctx.partial_health_report is None
+            and not ctx.health_failed
+            and ctx.left_out is None,
         )
 
 

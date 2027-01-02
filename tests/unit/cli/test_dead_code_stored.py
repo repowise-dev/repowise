@@ -90,6 +90,32 @@ def _json(root: Path, *args: str) -> list[dict]:
     return json.loads(result.output[result.output.index("[") :])
 
 
+def test_the_cross_repo_notice_counts_the_rows_of_the_list():
+    from repowise.core.analysis.dead_code.models import DeadCodeFindingData
+
+    class _CoChanged:
+        def has_cross_repo_consumers(self, _alias, _path):
+            return [{"repo": "web"}]
+
+        def get_package_consumers(self, _alias):
+            return []
+
+        def get_contract_links_as_provider(self, _alias, _path):
+            return []
+
+    row = {**_STORED_ONLY, "last_commit_at": None, "primary_owner": None, "age_days": None}
+    dead_file = {**row, "kind": "unreachable_file", "symbol_name": None, "safe_to_delete": False}
+    findings = [
+        DeadCodeFindingData(**dead_file),
+        DeadCodeFindingData(**{**row, "symbol_name": "one"}),
+        DeadCodeFindingData(**{**row, "symbol_name": "two"}),
+    ]
+
+    served, touched = dead_code_cmd._cut_cross_repo(findings, _CoChanged(), "api")
+
+    assert touched == len(dead_code_cmd.fold_dead_files(served)) == 1
+
+
 def test_default_flags_read_the_store_without_parsing(indexed_repo, monkeypatch):
     def _no_parse(*_a, **_k):
         raise AssertionError("the live analysis ran for a request the store answers")
@@ -161,7 +187,7 @@ def test_json_marks_an_export_its_own_file_uses_as_export_only(indexed_repo):
     _git(indexed_repo, "add", "links.ts")
     _git(indexed_repo, "commit", "-q", "-m", "links")
 
-    findings = _json(indexed_repo, "--min-confidence", "0.0")
+    findings = _json(indexed_repo, "--min-confidence", "0.0", "--no-unreachable")
 
     assert all(isinstance(f["export_only"], bool) for f in findings)
     (site,) = [f for f in findings if f["symbol_name"] == "SITE_URL"]
@@ -181,13 +207,13 @@ def _md(root: Path, *args: str) -> str:
 
 def test_safe_only_says_why_it_is_empty(indexed_repo, monkeypatch):
     monkeypatch.setattr(dead_code_cmd, "_analyze_live", None)
-    assert "none deletion-ready" not in _md(indexed_repo, "--safe-only")
+    assert "none safe to delete" not in _md(indexed_repo, "--safe-only")
 
     unproven = {**_STORED_ONLY, "confidence": 0.6, "safe_to_delete": False}
     run_async(_store(indexed_repo, [unproven]))
     out = _md(indexed_repo, "--safe-only")
-    assert "1 finding(s), none deletion-ready" in out
-    assert "none deletion-ready" not in _md(indexed_repo)
+    assert "1 finding(s), none safe to delete" in out
+    assert "none safe to delete" not in _md(indexed_repo)
 
 
 def test_untracked_text_scratch_file_is_not_noted_as_unindexed_changes(indexed_repo, monkeypatch):
@@ -208,7 +234,7 @@ def test_safe_only_rereads_a_stored_safe_flag_through_the_gate(indexed_repo, mon
 
     out = _md(indexed_repo, "--safe-only")
     assert "gone/settings.py" not in out
-    assert "1 finding(s), none deletion-ready" in out
+    assert "1 finding(s), none safe to delete" in out
 
 
 def test_footer_names_the_tier_counts_as_findings(indexed_repo, monkeypatch):
@@ -217,7 +243,7 @@ def test_footer_names_the_tier_counts_as_findings(indexed_repo, monkeypatch):
     result = CliRunner().invoke(dead_code_command, [str(indexed_repo), "--no-workspace"])
 
     assert result.exit_code == 0, result.output
-    assert "Cleanup-candidate lines:" in result.output
+    assert "Lines safe to delete:" in result.output
     assert "findings by confidence: high 1" in result.output
     assert "confidence)" not in result.output
 
@@ -247,7 +273,7 @@ def test_a_workspace_consumer_lowers_the_stored_finding(indexed_repo, monkeypatc
     # 0.9 * 0.3 = 0.27, off the default list the other surfaces show too, and
     # listed by the command the count names although it is under 0.4 now.
     assert _json(indexed_repo) == []
-    assert "1 more needs a look: repowise dead-code --min-confidence 0.4" in _md(indexed_repo)
+    assert "1 less certain, for review: repowise dead-code --min-confidence 0.4" in _md(indexed_repo)
     [cut] = _json(indexed_repo, "--min-confidence", "0.4")
     assert cut["confidence"] == pytest.approx(0.27)
     # The live path takes the same cut.
@@ -312,12 +338,62 @@ def test_code_no_pass_judges_reads_not_judged_not_zero(indexed_repo, monkeypatch
     md = _md(indexed_repo)
     assert "**Total findings:** not judged" in md
     assert "> Not judged for COBOL (3 files" in md
-    assert "Cleanup-candidate lines" not in md
+    assert "Lines safe to delete" not in md
     table = CliRunner().invoke(dead_code_command, [str(indexed_repo), "--no-workspace"])
     assert table.exit_code == 0, table.output
     assert "Dead Code (not judged)" in table.output
     assert "0 findings" not in table.output
-    assert "Cleanup-candidate lines" not in table.output
+    assert "Lines safe to delete" not in table.output
     # One pass switched off: the line still names what no pass judges.
     one = _md(indexed_repo, "--kind", "unused_export")
     assert "> Not judged for COBOL (3 files" in one
+
+
+# One dead file with one unused export in it, as ``init`` stores them: every row,
+# unfolded. The reader folds, after the kind filter.
+_DEAD_FILE = {
+    **_STORED_ONLY,
+    "kind": "unreachable_file",
+    "file_path": "gone/dead.py",
+    "symbol_name": None,
+    "symbol_kind": None,
+    "reason": "File has no importers",
+    "evidence": ["no importers"],
+    "safe_to_delete": False,
+}
+_DEAD_FILE_SYMBOL = {
+    **_STORED_ONLY,
+    "file_path": "gone/dead.py",
+    "symbol_name": "dead_fn",
+    "safe_to_delete": False,
+}
+
+
+def _dead_file_rows(findings: list[dict]) -> list[tuple[str, str | None]]:
+    return [(f["kind"], f["symbol_name"]) for f in findings if f["file_path"] == "gone/dead.py"]
+
+
+@pytest.fixture
+def stored_dead_file(indexed_repo, monkeypatch) -> Path:
+    monkeypatch.setattr(dead_code_cmd, "_analyze_live", None)
+    run_async(_store(indexed_repo, [_STORED_ONLY, _DEAD_FILE, _DEAD_FILE_SYMBOL]))
+    return indexed_repo
+
+
+def test_stored_default_folds_the_symbols_of_an_unreachable_file(stored_dead_file):
+    findings = _json(stored_dead_file)
+    assert _dead_file_rows(findings) == [("unreachable_file", None)]
+    [dead_file] = [f for f in findings if f["file_path"] == "gone/dead.py"]
+    assert dead_file["reason"] == "File has no importers. Unused in it: dead_fn"
+
+
+def test_stored_kind_filter_keeps_the_symbols_it_asked_for(stored_dead_file):
+    findings = _json(stored_dead_file, "--kind", "unused_export")
+
+    assert ("unused_export", "dead_fn") in _dead_file_rows(findings)
+
+
+def test_stored_no_unreachable_keeps_the_symbols_of_the_file_it_hides(stored_dead_file):
+    findings = _json(stored_dead_file, "--no-unreachable")
+
+    assert _dead_file_rows(findings) == [("unused_export", "dead_fn")]

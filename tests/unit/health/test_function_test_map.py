@@ -255,10 +255,15 @@ async def test_tests_are_stamped_on_every_row_and_read_back_nearest_first(store)
     from sqlalchemy import event
 
     from repowise.core.persistence.crud import tests_for_functions, write_function_facts
+    from repowise.core.persistence.models import GraphNode
 
     session, repo = store
     near = (MappedTest(f"{T}::test_a", 1), MappedTest(f"{T}::test_b", 2))
     rows = [{"symbol_id": "a.py::f"}, {"symbol_id": "a.py::g"}, {"symbol_id": "b.py::h"}]
+    session.add_all(
+        GraphNode(repository_id=repo, node_id=symbol, node_type="symbol", file_path=symbol[:4])
+        for symbol in ("a.py::f", "a.py::g", "b.py::h")
+    )
     await write_function_facts(session, repo, rows)
     assert await tests_for_functions(session, repo, ["a.py::f"]) == {}
     await write_function_facts(session, repo, rows, tests={"a.py::f": near, "a.py::g": ()})
@@ -292,14 +297,7 @@ async def test_tests_are_stamped_on_every_row_and_read_back_nearest_first(store)
     assert (await tests_for_functions(session, repo, ["a.py::g"]))["a.py::g"] == near[1:]
 
     from repowise.core.persistence.crud.analysis.function_facts import tests_in_files
-    from repowise.core.persistence.models import GraphNode
 
-    for symbol in ("a.py::f", "a.py::g", "b.py::h"):
-        path = symbol.split("::", 1)[0]
-        session.add(
-            GraphNode(repository_id=repo, node_id=symbol, node_type="symbol", file_path=path)
-        )
-    await session.flush()
     assert await tests_in_files(session, repo, ["a.py"]) == {"a.py::f": near, "a.py::g": near[1:]}
 
 

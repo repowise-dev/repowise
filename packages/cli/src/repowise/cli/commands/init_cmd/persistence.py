@@ -48,6 +48,8 @@ from repowise.core.pipeline.index_persistence import (
     apply_index_persistence,
     publish_index_persistence,
 )
+from repowise.core.pipeline.phase_timing import stamp_timings
+from repowise.core.pipeline.uncommitted_reads import store_index_reads
 from repowise.core.repo_config import config_dependency_fingerprints
 
 if TYPE_CHECKING:
@@ -824,6 +826,7 @@ def save_full_state_and_config(
     result: Any,
     provider: Any,
     phase_timings: dict[str, float],
+    phase_cpu_seconds: dict[str, float] | None = None,
     degraded: list[str] | None = None,
     embedder_name_resolved: str,
     exclude_patterns: list[str],
@@ -874,8 +877,8 @@ def save_full_state_and_config(
     state["run_mode"] = "standard"
     state["git_tier"] = "full"
     apply_git_history_coverage_state(state, result)
-    # The docs model ran every decision lane, so none is left for a later run.
-    record_decision_lanes(state, repo_path, ran_with_model=True)
+    # The docs model ran every decision lane, so only a failed one is left.
+    record_decision_lanes(state, repo_path, getattr(result, "decision_report", None), ran_with_model=True)
     # Same ledger write the index-only path makes, so a model-backed init also
     # reads "ran" from the first status page (#6031).
     mining_state.record_extraction_report(
@@ -895,8 +898,7 @@ def save_full_state_and_config(
     state["include_submodules"] = include_submodules
     total_tokens = sum(p.total_tokens for p in (result.generated_pages or []))
     state["total_tokens"] = total_tokens
-    if phase_timings:
-        state["phase_timings"] = phase_timings
+    stamp_timings(state, phase_timings, phase_cpu_seconds)
     # What this run degraded on. A scripted run exits 0 either way, so without
     # this an agent records a clean index for a run that skipped, say, execution
     # flow tracing entirely.
@@ -985,6 +987,8 @@ def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> No
 
     state["config_fingerprint"] = config_fingerprint(repo_path)
     state["config_dependency_fingerprints"] = config_dependency_fingerprints(repo_path)
+    # Every row was just written, also those an earlier update failed to store.
+    state.pop("pending_repair", None)
     # This init records only a provider the repo chose, so there is no
     # inherited one for a later review to find.
     state[PIN_REVIEWED_KEY] = True
@@ -1004,6 +1008,8 @@ def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> No
     from repowise.cli.commands.update_cmd.command import _current_renderer_fingerprint
 
     state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
+    state.pop("wiki_refresh", None)  # every page was just written
+    store_index_reads(state, repo_path, result)
     # This run just scored every file, so the periodic re-score cadence starts
     # now. Without the stamp the gate reads "never re-scored" and the very next
     # update re-scores the whole repo that init had only just finished scoring.

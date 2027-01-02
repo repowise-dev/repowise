@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.cli._helpers.paths import ensure_repowise_dir
 from repowise.cli.errors import reasoned_error
@@ -15,6 +15,9 @@ from repowise.core.reasoning import (
     resolve_reasoning as resolve_core_reasoning,
 )
 from repowise.core.repo_config import RepoConfigError, load_repo_config
+
+if TYPE_CHECKING:
+    from repowise.core.workspace.config import WorkspaceConfig
 
 # Suppresses mirroring the provider key into `.repowise/.env`. The env
 # spelling of `init --no-save-key`, mirroring REPOWISE_SKIP_EDITOR_SETUP: CI
@@ -65,6 +68,20 @@ def load_config_for_write(repo_path: Path) -> dict[str, Any]:
             f"{exc}. Nothing was saved, so the file keeps what it has. "
             "Fix it, then run this again.",
             reason="config_unreadable",
+        ) from exc
+
+
+def load_workspace_config(ws_root: Path) -> WorkspaceConfig:
+    """The workspace's config. A file that does not parse stops the command and is named."""
+    import yaml
+
+    from repowise.core.workspace.config import WorkspaceConfig
+
+    try:
+        return WorkspaceConfig.load(ws_root)
+    except yaml.YAMLError as exc:
+        raise reasoned_error(
+            str(exc), reason="config_unreadable", next_step="fix the file, then run this again"
         ) from exc
 
 

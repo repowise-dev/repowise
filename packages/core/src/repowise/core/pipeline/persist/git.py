@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import structlog
@@ -33,10 +34,10 @@ async def persist_git(
     )
     from repowise.core.pipeline.phase_timing import timed
 
+    summary = getattr(result, "git_summary", None)
+    await drop_rows_keyed_by_root(session, repo_id, result.git_metadata_list, summary)
     if result.git_metadata_list:
         await upsert_git_metadata_bulk(session, repo_id, result.git_metadata_list)
-
-    summary = getattr(result, "git_summary", None)
 
     # Per-commit rows + change-risk ride on the git summary.
     commit_rows = getattr(summary, "commit_rows", None)
@@ -122,6 +123,56 @@ async def _rebuild_changes(session: Any, repo_id: str, commit_limit: int | None)
         await refresh_changes(
             session, repo_id, repo.local_path, rebuild=True, commit_limit=commit_limit
         )
+
+
+async def git_rows_keyed_by_root(session: Any, repo_id: str, repo_path: Any) -> bool:
+    """Whether an index of a subfolder stored its history under the repository's paths.
+
+    The file rows say so; a store that has none left is judged by its commits, then fixes.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.ingestion.git_indexer.index_paths import folder_prefix, keyed_by_git_root
+    from repowise.core.persistence.models import FixEvent, GitCommitFile, GitMetadata
+
+    if not folder_prefix(repo_path):
+        return False
+    for model in (GitMetadata, GitCommitFile, FixEvent):
+        stored = select(model.file_path).where(model.repository_id == repo_id).distinct()
+        if paths := (await session.scalars(stored)).all():
+            return keyed_by_git_root(repo_path, paths)
+    return False
+
+
+async def drop_rows_keyed_by_root(
+    session: Any, repo_id: str, rows: Sequence[Any], summary: Any
+) -> bool:
+    """Delete the history an index of a subfolder stored under the repository's paths.
+
+    For a caller about to write a whole walk, its *rows* and *summary*: beside the
+    old rows it would leave every commit file and fix twice. A walk that read nothing
+    deletes nothing. Returns whether any went.
+    """
+    if not rows and not getattr(summary, "commit_rows", None):
+        return False
+    from sqlalchemy import delete
+
+    from repowise.core.persistence.models import (
+        FixEvent,
+        GitCommit,
+        GitCommitFile,
+        GitMetadata,
+        Repository,
+    )
+
+    repo = await session.get(Repository, repo_id)
+    if repo is None or not repo.local_path:
+        return False
+    if not await git_rows_keyed_by_root(session, repo_id, repo.local_path):
+        return False
+    for model in (FixEvent, GitCommit, GitCommitFile, GitMetadata):
+        await session.execute(delete(model).where(model.repository_id == repo_id))
+    return True
 
 
 async def replace_git_history(

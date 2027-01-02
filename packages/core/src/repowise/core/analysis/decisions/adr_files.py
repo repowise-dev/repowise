@@ -58,7 +58,7 @@ _PATH_KINDS = (DriftKind.PATH, DriftKind.LINK)
 #: subsection heading ("### Rejected alternatives"), which the section keeps.
 _REJECTED_LABEL_RE = re.compile(
     r"^(?:#{1,6}[ \t]+\W*(?:options?\s+)?(?:rejected|considered|alternatives)\b"
-    r"|\W*(?:options?\s+)?(?:rejected|considered|alternatives)\b[^:\n]{0,40}:)",
+    r"|[^\w\n]*(?:options?\s+)?(?:rejected|considered|alternatives)\b[^:\n]{0,40}:)",
     re.IGNORECASE | re.MULTILINE,
 )
 #: A code span, kept whole, or a sentence boundary outside one. A sentence and

@@ -31,7 +31,7 @@ from repowise.core.update_lock import (
     update_workspace_lock as _try_acquire_workspace_lock,
 )
 
-from ...analysis.health.rescore_due import full_rescore_due
+from ...analysis.health.rescore_due import coverage_unread, full_rescore_due
 from ...analysis.security.patterns import security_scanner_changed
 from ...docs_mode import docs_mode_state_fields
 from ...ingestion.change_detector import ChangeDetector, has_working_tree_changes
@@ -47,6 +47,7 @@ from ...pipeline.incremental.prune import (
     save_hold_evidence,
 )
 from ...pipeline.persist import HeldPrune, graph_outdated
+from ...pipeline.phase_timing import stamp_timings
 from ...pipeline.uncommitted_reads import store_reads, uncommitted_reads, undone_reads
 from ..config import RepoEntry, WorkspaceConfig
 from .phases import analysis_config_changed, run_cross_repo_hooks
@@ -55,6 +56,7 @@ from .state import (
     check_repo_staleness,
     clear_stale_update_pending,
     commit_ts,
+    get_head_commit,
     member_error,
     owe_rescore,
     read_repo_state,
@@ -289,6 +291,9 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
         is_stale = True
     if not is_stale and await asyncio.to_thread(undone_reads, state, ChangeDetector(abs_path)):
         is_stale = True
+    # Not in check_repo_staleness: its readers call an index stale, and this one is current.
+    if not is_stale and current_head and await asyncio.to_thread(coverage_unread, abs_path):
+        is_stale = True
     # A held prune re-tries every pass until a clean prune or a fresh init clears it.
     return is_stale or PRUNE_REFUSED_AT in state, current_head
 
@@ -347,12 +352,23 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
 
             try:
                 update_started = time.monotonic()
+                # Another update may have indexed a newer commit since this repo was selected.
+                new_head = get_head_commit(path) or new_head
                 repo_state = read_repo_state(path)
                 # A graph other code built is rebuilt, and moves every score.
                 rebuild = graph_outdated(path)
+                # With a changed file the update judges those files itself.
+                nothing_new = new_head == repo_state.get("last_sync_commit") and not (
+                    update_pass.include_working_tree and has_working_tree_changes(path)
+                )
+                unread = nothing_new and await asyncio.to_thread(coverage_unread, path)
                 if rebuild:
                     owe_rescore(path)
-                rescore = rebuild or _full_rescore_due(update_pass, path, repo_state, new_head)
+                rescore = (
+                    rebuild
+                    or unread
+                    or _full_rescore_due(update_pass, path, repo_state, new_head)
+                )
                 # Rebuilt before, short of a file that did not parse: scored
                 # again once it is whole, not on every commit until then.
                 short = not rescore and graph_outdated(path, tried_counts=False)
@@ -370,31 +386,31 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                     result.phase_timings = {"run": time.monotonic() - update_started}
                 if result.prune_refused:
                     _save_prune_hold(path, result.failed_steps, result.prune_held)
+                result.alias = alias
+                result.first_time_indexed = first_time and result.updated
+
+                if result.updated and new_head:
+                    if result.redone_paths is not None:
+                        result.uncommitted_reads = await asyncio.to_thread(
+                            uncommitted_reads,
+                            read_repo_state(path),
+                            ChangeDetector(path),
+                            result.redone_paths,
+                            failed=result.pending_repair is not None,
+                        )
+                    _write_repo_state(path, alias, new_head, first_time, result)
+                    if short and not graph_outdated(path, tried_counts=False):
+                        owe_rescore(path)
+                    # Keep the DB freshness stamp in lockstep with last_sync_commit.
+                    # The no-relevant-changes incremental path returns updated=True
+                    # without re-running DB persistence, so the row would otherwise
+                    # lag HEAD; a no-op when persistence already stamped it.
+                    await reconcile_repo_head_commit(path, new_head)
+                    # Drop any stale pending marker now that we've advanced to
+                    # new_head (a bailed sibling update may have written one).
+                    clear_stale_update_pending(path, new_head)
             finally:
                 _release_lock(path)
-            result.alias = alias
-            result.first_time_indexed = first_time and result.updated
-
-            if result.updated and new_head:
-                if result.redone_paths is not None:
-                    result.uncommitted_reads = await asyncio.to_thread(
-                        uncommitted_reads,
-                        read_repo_state(path),
-                        ChangeDetector(path),
-                        result.redone_paths,
-                        failed=result.pending_repair is not None,
-                    )
-                _write_repo_state(path, alias, new_head, first_time, result)
-                if short and not graph_outdated(path, tried_counts=False):
-                    owe_rescore(path)
-                # Keep the DB freshness stamp in lockstep with last_sync_commit.
-                # The no-relevant-changes incremental path returns updated=True
-                # without re-running DB persistence, so the row would otherwise
-                # lag HEAD; a no-op when persistence already stamped it.
-                await reconcile_repo_head_commit(path, new_head)
-                # Drop any stale pending marker now that we've advanced to
-                # new_head (a bailed sibling update may have written one).
-                clear_stale_update_pending(path, new_head)
 
             # Update workspace config entry
             if result.updated:
@@ -502,8 +518,7 @@ def _write_repo_state(
         state["working_tree_paths"] = result.working_tree_paths
     if result.uncommitted_reads is not None:
         store_reads(state, result.uncommitted_reads)
-    if result.phase_timings is not None:
-        state["phase_timings"] = result.phase_timings
+    stamp_timings(state, result.phase_timings, result.phase_cpu_seconds)
     if result.git_history_refreshed:
         state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
     if result.health_rescored:

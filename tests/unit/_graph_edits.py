@@ -391,6 +391,106 @@ export function use(target: Element) {
     ),
 )
 
+_ASTRO = Language(
+    _files("""
+=== package.json
+{"name": "site", "dependencies": {"astro": "5"}}
+=== src/types.ts
+export class Foo { run() { return 1; } }
+export class Bar { run() { return 2; } }
+=== src/bases.ts
+export class Base { save() { return 1; } }
+export class Other { save() { return 2; } }
+=== src/Kinds.astro
+---
+import { Base, Other } from './bases';
+import { Bar, Foo } from './types';
+export class Child extends Base {}
+export class Holder { item: Foo = make(); }
+export const root = new Foo();
+export function typed(): Foo { return build(); }
+---
+=== src/Util.astro
+---
+export function clean(s: string) { return s; }
+export function trim(s: string) { return s; }
+---
+<slot />
+=== src/hub.ts
+export { default as Fancy } from './site-card.astro';
+export { tidy } from './Names.astro';
+=== src/Names.astro
+---
+export { clean as tidy } from './Util.astro';
+---
+=== src/site-card.astro
+---
+import { trim } from './Util.astro';
+const title = trim(Astro.props.title);
+---
+<h1>{title}</h1>
+=== src/Extra.astro
+---
+export function ping() { return 0; }
+---
+=== src/use.ts
+import Card from './site-card.astro';
+import { Fancy, tidy } from './hub';
+import { Child, root, typed } from './Kinds.astro';
+import { clean, trim } from './Util.astro';
+export function use() {
+  Card({});
+  Fancy({});
+  root.run();
+  typed().run();
+  new Child().save();
+  tidy(clean(trim('x')));
+}
+=== src/pages/index.astro
+---
+import Card from '../site-card.astro';
+import Extra from '../Extra.astro';
+import { Fancy, tidy } from '../hub';
+import { Child, Holder, root, typed } from '../Kinds.astro';
+import { clean, trim } from '../Util.astro';
+function use() {
+  root.run();
+  new Holder().item.run();
+  const a = typed();
+  a.run();
+  new Child().save();
+  return tidy(clean(trim('x')));
+}
+---
+<Card title={use()} />
+<Fancy />
+{ok && <Extra />}
+<script>
+  import { clean } from '../Util.astro';
+  clean('y');
+</script>
+=== src/Loose.astro
+---
+const loose = ping();
+---
+<Badge />
+"""),
+    (
+        _swap("rename", "src/Util.astro", "function clean(", "function scrub("),
+        _swap("duplicate", "src/site-card.astro", "const title", "export function ping() {}\nconst title"),
+        _swap("delete", "src/Util.astro", "export function trim(s: string) { return s; }\n", ""),
+        _swap("return_type", "src/Kinds.astro", "typed(): Foo", "typed(): Bar"),
+        _swap("field_type", "src/Kinds.astro", "item: Foo", "item: Bar"),
+        _swap("base_class", "src/Kinds.astro", "extends Base", "extends Other"),
+        _swap("imports", "src/Names.astro", "clean as tidy", "trim as tidy"),
+        _swap("initialiser", "src/Kinds.astro", "new Foo()", "new Bar()"),
+        _swap("body", "src/pages/index.astro", "<Card title={use()} />", "<Card />"),
+        Edit("move_file", move=(("src/site-card.astro", "src/site-panel.astro"),)),
+        Edit("add_file", add=(("src/Badge.astro", "<b>new</b>\n"),)),
+        Edit("remove_file", remove=("src/Extra.astro",)),
+    ),
+)
+
 _GO = Language(
     _files("""
 === go.mod
@@ -1147,6 +1247,7 @@ LANGUAGES: Mapping[str, Language] = {
     "typescript": _TYPESCRIPT,
     "javascript": _JAVASCRIPT,
     "svelte": _SVELTE,
+    "astro": _ASTRO,
     "go": _GO,
     "rust": _RUST,
     "c": _C,
