@@ -71,6 +71,7 @@ class ClientCallMatch:
 # ---------------------------------------------------------------------------
 
 _QUOTED_WORD_RE = re.compile(r"""^['"]([A-Za-z]+)['"]$""")
+_CHOICE_RE = re.compile(r"[?|&]")
 _LAST_SEGMENT_RE = re.compile(r"(?:\.|::|->)")
 
 
@@ -84,6 +85,8 @@ def method_from_argument(text: str) -> str | None:
     """
     t = text.strip()
     m = _QUOTED_WORD_RE.match(t)
+    if m is None and _CHOICE_RE.search(t):
+        return None  # `given ?? HttpMethod.POST`: its last name is not its value
     if m is None:
         # A bare name is a verb only as a constant (`GET`), never as a
         # lower-case variable that happens to be called `get`.

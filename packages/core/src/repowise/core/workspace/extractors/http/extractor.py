@@ -326,7 +326,7 @@ class HttpExtractor:
                 # duplicates the index already produced are removed.
                 found = [c for c in found if c.contract_id not in index_ids]
             called.extend(found)
-        return from_parse, called, unresolved
+        return from_parse, called, unresolved + ctx.unread_verbs
 
 
 class HttpRouteExtractor(HttpExtractor):

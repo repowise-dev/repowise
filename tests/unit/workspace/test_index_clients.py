@@ -971,6 +971,16 @@ class TestBoundClientReceiver:
         )
         assert _ids(_run_py(source)[0]) == {"http::PATCH::/things/1"}
 
+    def test_a_wrapper_named_after_what_it_fetches_keeps_get(self):
+        source = (
+            "import requests\n"
+            "def fetch_post(path):\n"
+            "    return requests.get('https://example.com' + path).json()\n"
+            "def latest():\n"
+            "    return fetch_post('/posts/12')\n"
+        )
+        assert _ids(_run_py(source)[0]) == {"http::GET::/posts/12"}
+
     def test_request_is_not_read_as_a_path(self):
         """``client.request(method, url)`` puts the verb first, so it is skipped."""
         source = (

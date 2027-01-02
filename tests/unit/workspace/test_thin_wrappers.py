@@ -382,7 +382,7 @@ _SPREADS = "const request = (url, options) => fetch(url, %s);\n"
         ("{ ...options, headers }", "", ["GET"]),
         ("{ ...options, headers }", ", undefined", ["GET"]),
         ("{ ...options, headers }", ", { body }", ["GET"]),
-        ("{ ...options, headers }", ", { method: isNew ? 'POST' : 'PUT' }", []),
+        ("{ ...options, headers }", ", { method: isNew ? 'POST' : 'PUT' }", ["POST", "PUT"]),
         ("{ ...options, headers }", ", options", []),
         ("{ method: 'PUT', ...options }", "", ["PUT"]),
         ("{ method: 'PUT', ...options }", ", { method: 'PATCH' }", ["PATCH"]),
