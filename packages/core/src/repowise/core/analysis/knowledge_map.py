@@ -12,7 +12,8 @@ from typing import Any
 
 from repowise.core.analysis.health.rows import field
 
-#: A file is a silo when its primary owner holds more than this share of commits.
+#: A file (primary owner's share of commits) or a module (primary owner's
+#: share of files) is a silo when its share is strictly above this threshold.
 SILO_OWNER_PCT = 0.8
 
 #: Onboarding targets returned per repository.
