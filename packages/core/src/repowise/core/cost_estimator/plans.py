@@ -153,7 +153,7 @@ def _written_module_sizes(
     graph = graph_builder.graph()
     has_material = {
         p.file_info.path: bool(p.symbols)
-        or bool(file_dependency_neighbors(graph, p.file_info.path, incoming=False))
+        or bool(file_dependency_neighbors(graph, p.file_info.path, incoming=False, uses_only=True))
         for p in code_files
     }
     size_bytes = {p.file_info.path: p.file_info.size_bytes for p in code_files}

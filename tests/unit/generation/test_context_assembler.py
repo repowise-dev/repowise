@@ -6,6 +6,7 @@ import dataclasses
 import json
 
 import networkx as nx
+import pytest
 
 from repowise.core.generation.context_assembler import (
     ContextAssembler,
@@ -256,6 +257,44 @@ def test_assemble_file_page_filters_dependency_edges_by_semantics(
 
     assert ctx.dependencies == ["imported.py", "type_provider.py"]
     assert ctx.dependents == ["framework_entrypoint.py", "importer.py"]
+
+
+@pytest.mark.parametrize(
+    ("path", "language", "dependencies", "dependents"),
+    [
+        ("src/shape.cpp", "cpp", ["src/shape.h"], []),
+        ("src/shape.h", "cpp", [], ["src/main.cpp", "src/shape.cpp"]),
+        ("src/Shape.java", "java", ["src/Area.java"], []),
+    ],
+)
+def test_assemble_file_page_lists_only_edges_that_record_a_use(
+    sample_config, path, language, dependencies, dependents
+):
+    """The edge from a header to its source file is not a use; a same-package type is."""
+    graph = nx.DiGraph()
+    graph.add_edge("src/shape.cpp", "src/shape.h", edge_type="imports")
+    graph.add_edge("src/main.cpp", "src/shape.h", edge_type="imports")
+    graph.add_edge(
+        "src/shape.h", "src/shape.cpp", edge_type="imports", hint_source="header_source_pair"
+    )
+    graph.add_edge(
+        "src/Shape.java", "src/Area.java", edge_type="imports", hint_source="same_package"
+    )
+    parsed = ParsedFile(
+        file_info=_make_file_info(path, language=language),
+        symbols=[],
+        imports=[],
+        exports=[],
+        docstring=None,
+        parse_errors=[],
+        content_hash="",
+    )
+
+    ctx = ContextAssembler(sample_config).assemble_file_page(parsed, graph, {}, {}, {}, b"")
+
+    assert ctx.dependencies == dependencies
+    assert ctx.dependents == dependents
+    assert graph.has_edge("src/shape.h", "src/shape.cpp")
 
 
 def test_assemble_file_page_token_budget_respected(
