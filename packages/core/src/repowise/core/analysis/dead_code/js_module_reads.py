@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from .load_time_calls import _parse
@@ -53,14 +54,7 @@ _SHOWN_IN = {
 def js_handed_on(importer: Any, source: bytes | None) -> set[str]:
     """The files *importer* uses other than by a written name, all it binds as a
     module when it cannot be read."""
-    loads: dict[str, str] = {}
-    modules: dict[str, set[str]] = defaultdict(set)
-    for imported in importer.imports:
-        if imported.resolved_file:
-            loads[imported.module_path] = imported.resolved_file
-        for binding in imported.bindings:
-            if binding.source_file and binding.is_module_alias:
-                modules[binding.local_name].add(binding.source_file)
+    modules = _bound_modules(importer)
     if not modules and b"require" not in (source or b""):
         return set()
     path = importer.file_info.path
@@ -68,20 +62,41 @@ def js_handed_on(importer: Any, source: bytes | None) -> set[str]:
     if root is None:
         return set().union(*modules.values())
 
+    loads = {i.module_path: i.resolved_file for i in importer.imports if i.resolved_file}
     found: set[str] = set()
-    names = b"|".join(re.escape(name.encode()) for name in ("require", *modules))
-    for match in re.finditer(rb"(?<![\w$])(?:%s)(?![\w$])" % names, root.text or b""):
-        start, end = (root.start_byte + at for at in match.span())
-        node = root.descendant_for_byte_range(start, end)
-        if node is None or node.type not in ("identifier", "shorthand_property_identifier"):
-            continue
-        name = match[0].decode()
-        loaded = loads.get(_required(node)) if name == "require" else None
-        if loaded and _is_handed_on(node.parent, modules):
-            found.add(loaded)
-        elif name in modules and _is_handed_on(node, modules):
+    for node in _written_names(root, ("require", *modules)):
+        name = node.text.decode()
+        if name == "require":
+            loaded = loads.get(_required(node))
+            if loaded and _is_handed_on(node.parent, modules):
+                found.add(loaded)
+        elif _is_handed_on(node, modules):
             found |= modules[name]
     return found
+
+
+def _bound_modules(importer: Any) -> dict[str, set[str]]:
+    """The files each name of *importer* stands for as a whole."""
+    modules: dict[str, set[str]] = defaultdict(set)
+    for imported in importer.imports:
+        for binding in imported.bindings:
+            if binding.source_file and binding.is_module_alias:
+                modules[binding.local_name].add(binding.source_file)
+    return modules
+
+
+def _written_names(root: Node, names: Iterable[str]) -> Iterator[Node]:
+    """Each place the code of *root* writes one of *names* as a name of its own."""
+    any_of = b"|".join(re.escape(name.encode()) for name in names)
+    for match in re.finditer(rb"(?<![\w$])(?:%s)(?![\w$])" % any_of, root.text or b""):
+        start, end = (root.start_byte + at for at in match.span())
+        node = root.descendant_for_byte_range(start, end)
+        if (
+            node is not None
+            and node.type in ("identifier", "shorthand_property_identifier")
+            and node.text == match[0]
+        ):
+            yield node
 
 
 def _required(name: Node) -> str:
