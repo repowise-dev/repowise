@@ -273,7 +273,7 @@ def serve_command(
     frontend_proc: subprocess.Popen | None = None
     if not no_ui:
         ui_host = _ui_host(host)
-        ui_port = _ports._find_free_port(ui_host, ui_port, "web UI")
+        ui_port = _ports._find_free_port(ui_host, ui_port, "web UI", exclude=port)
         frontend_proc = _frontend._launch_web_ui(ui_host, port, ui_port, refresh_ui=refresh_ui)
     _maybe_open_browser(frontend_proc, ui_port, no_open=no_open)
 
