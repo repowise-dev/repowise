@@ -53,6 +53,10 @@ def _spare(root: Path, use: str, at: str = "index.ts"):
         "const lib = require('./lib/lost'); lib[name]();",
         "const lib = require('./lib/lost'); run({ lib });",
         "const lib = require('./lib/lost'); const other = lib;",
+        "export const lib = require('./lib/lost');",
+        "const lib = require('./lib/lost'); run(ready && lib);",
+        "const lib = require('./lib/lost'); run(lib || other);",
+        "const lib = require('./lib/lost'); if (name in lib) start();",
         "import * as lib from './lib/lost'; lib[name]();",
         "import * as lib from './lib/lost'; export { lib };",
     ],
@@ -76,6 +80,9 @@ def test_a_module_handed_on_keeps_its_exports_for_review(tmp_path: Path, use: st
         "const go = require('./lib/lost').start;",
         "const lib = require('./lib/lost'); lib.start(); new lib.start(); lib(app);",
         "const lib = require('./lib/lost'); const { start: go } = lib;",
+        "const lib = require('./lib/lost'); lib && lib.start(); if (lib) lib.start();",
+        "const lib = require('./lib/lost'); if ('start' in lib) lib.start();",
+        "const lib = require('./lib/lost'); const go = lib ? lib.start : typeof lib;",
         "import * as lib from './lib/lost'; lib.start(); let a: lib.Kind;",
         "import * as lib from './lib/lost'; lib.start(); function f(lib: string) {}",
         "const lib = require('./lib/lost'); lib.start(); // lib[name]",
@@ -89,6 +96,20 @@ def test_an_importer_that_writes_the_names_it_uses_withholds_nothing(
     assert _spare(tmp_path, use + "\n").safe_to_delete is True
 
 
-def test_a_component_that_uses_the_whole_module_is_read_too(tmp_path: Path) -> None:
-    script = "<script>\nimport * as lib from './lib/lost';\nlib[{}]();\n</script>\n"
-    assert _spare(tmp_path, script.format("name"), at="App.vue").safe_to_delete is False
+@pytest.mark.parametrize(
+    ("script", "markup", "is_safe"),
+    [
+        ("lib.start();", "<p>{{ lib.start() }}</p>", True),
+        ("lib[name]();", "<p />", False),
+        ("", "<p>{{ lib[name]() }}</p>", False),
+        ("", '<Child :api="lib" />', False),
+    ],
+)
+def test_a_component_is_read_with_its_markup(
+    tmp_path: Path, script: str, markup: str, is_safe: bool
+) -> None:
+    source = (
+        f"<template>{markup}</template>\n"
+        f"<script setup>\nimport * as lib from './lib/lost';\n{script}\n</script>\n"
+    )
+    assert _spare(tmp_path, source, at="App.vue").safe_to_delete is is_safe

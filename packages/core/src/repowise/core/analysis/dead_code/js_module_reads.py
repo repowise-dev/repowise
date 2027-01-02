@@ -16,10 +16,13 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 
+from ...ingestion.sfc_source import prepare_source
 from .load_time_calls import _parse
 
 if TYPE_CHECKING:
     from tree_sitter import Node
+
+_NAME_RE = re.compile(rb"[\w$\x80-\xff]+")
 
 #: Around an expression, these leave its value as it is.
 _WRAPPERS = frozenset(
@@ -33,7 +36,8 @@ _SHOWN_BY = frozenset(
         "member_expression",
         "nested_identifier",
         "nested_type_identifier",
-        "expression_statement",
+        "if_statement",
+        "unary_expression",
         "namespace_import",
         "import_require_clause",
         "formal_parameters",
@@ -48,6 +52,7 @@ _SHOWN_IN = {
     "required_parameter": "pattern",
     "optional_parameter": "pattern",
     "arrow_function": "parameter",
+    "ternary_expression": "condition",
 }
 
 
@@ -58,7 +63,11 @@ def js_handed_on(importer: Any, source: bytes | None) -> set[str]:
     if not modules and b"require" not in (source or b""):
         return set()
     path = importer.file_info.path
-    root = _parse(path, {path: source}, None) if source is not None else None
+    root = None
+    if source is not None:
+        # A component's script and markup expressions, at the same offsets.
+        code = prepare_source(importer.file_info.language, source, path=path)
+        root = _parse(path, {path: code}, None)
     if root is None:
         return set().union(*modules.values())
 
@@ -87,8 +96,10 @@ def _bound_modules(importer: Any) -> dict[str, set[str]]:
 
 def _written_names(root: Node, names: Iterable[str]) -> Iterator[Node]:
     """Each place the code of *root* writes one of *names* as a name of its own."""
-    any_of = b"|".join(re.escape(name.encode()) for name in names)
-    for match in re.finditer(rb"(?<![\w$])(?:%s)(?![\w$])" % any_of, root.text or b""):
+    wanted = {name.encode() for name in names}
+    for match in _NAME_RE.finditer(root.text or b""):
+        if match[0] not in wanted:
+            continue
         start, end = (root.start_byte + at for at in match.span())
         node = root.descendant_for_byte_range(start, end)
         if (
@@ -118,13 +129,36 @@ def _is_handed_on(module: Node, modules: dict[str, set[str]]) -> bool:
         return False
     if user.type in _SHOWN_IN:
         return user.child_by_field_name(_SHOWN_IN[user.type]) != node
+    if user.type == "expression_statement":
+        # A name alone is an expression of a component's markup: ``:api="acts"``.
+        return module.type == "identifier"
+    if user.type == "binary_expression":
+        return _operator_gives(user, node)
     if user.type == "subscript_expression":
         index = user.child_by_field_name("index")
         return index is None or index.type != "string"
     if user.type == "variable_declarator":
         given = user.child_by_field_name("name")
-        return given != node and not _takes_written_names(given, modules)
+        return given != node and not (
+            _takes_written_names(given, modules) and not _is_exported(user)
+        )
     return True
+
+
+def _is_exported(declarator: Node) -> bool:
+    statement = declarator.parent.parent if declarator.parent is not None else None
+    return statement is not None and statement.type == "export_statement"
+
+
+def _operator_gives(expression: Node, module: Node) -> bool:
+    """Whether *expression* may have *module* as its value, or look in it for any name."""
+    operator = expression.child_by_field_name("operator")
+    left = expression.child_by_field_name("left")
+    if operator is None or left is None or operator.type in ("||", "??"):
+        return True
+    if operator.type == "&&":
+        return left != module
+    return operator.type == "in" and left.type != "string"
 
 
 def _takes_written_names(given: Node | None, modules: dict[str, set[str]]) -> bool:
