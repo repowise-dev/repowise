@@ -287,7 +287,8 @@ class ContractLink:
     consumer_contract_id: str | None = None
     #: The matching rule that made this link, a :class:`.origins.LinkStrategy`.
     strategy: str | None = None
-    #: The other functions of ``consumer_file`` that make the same call. A file has one
+    #: The other functions of ``consumer_file`` that make the same call, or use the same
+    #: table, each with a verb of its own (``consumer_symbol`` has the first). A file has one
     #: link per contract, and ``consumer_symbol_id`` names the first function only.
     more_consumer_symbol_ids: list[str] = field(default_factory=list)
     #: The lines of those calls. Another line of the file may hold the same path on a

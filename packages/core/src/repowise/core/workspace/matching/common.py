@@ -191,7 +191,8 @@ class MatchState:
         if known is not None:
             # The same call written twice in one file: already linked, so later
             # passes must not place it again.
-            if (known.contract_id, known.match_type) == (
+            # A table two models declare is joined too: a declaration, which calls nothing.
+            if strategy != LinkStrategy.SHARED_TABLE and (known.contract_id, known.match_type) == (
                 provider.contract_id,
                 match_type_for(strategy),
             ):
