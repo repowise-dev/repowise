@@ -449,3 +449,80 @@ def test_fix_first_verify_line_discloses_capped_test_count() -> None:
     full_out = console_full.file.getvalue()
     assert f"verify: {full_cmd}" in full_out
     assert "tests that reach it" not in full_out
+
+
+def test_health_unknown_file_or_module_exits_one() -> None:
+    """Unknown ``--file`` or ``--module`` prints to stderr and exits 1; a known file exits 0."""
+    from repowise.core.analysis.health.models import HealthFileMetricData
+    from repowise.core.analysis.health.scoring import compute_kpis
+
+    metrics = [
+        HealthFileMetricData(
+            file_path="app.py",
+            score=9.5,
+            max_ccn=1,
+            max_nesting=1,
+            nloc=10,
+            has_test_file=True,
+            defect_score=9.5,
+        )
+    ]
+    report = SimpleNamespace(metrics=metrics, findings=[], kpis=compute_kpis(metrics, set()))
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        Path(".repowise").mkdir()
+        err_buf = io.StringIO()
+        with (
+            patch.object(health_module, "resolve_command_target") as resolve,
+            patch.object(health_module, "_load_stored_report", return_value=(report, set(), {})),
+            patch.object(health_module, "_render_defect_accuracy_line"),
+            patch.object(health_module, "err_console", Console(file=err_buf, force_terminal=False)),
+        ):
+            resolve.return_value = SimpleNamespace(
+                is_workspace=False,
+                repo_path=Path("."),
+                narrow=lambda *a, **k: Path("."),
+            )
+            bad_file = runner.invoke(health_command, ["--file", "nope.py"])
+            assert bad_file.exit_code == 1
+            assert "nope.py" in err_buf.getvalue()
+
+            err_buf.seek(0)
+            err_buf.truncate(0)
+            bad_mod = runner.invoke(health_command, ["--module", "nope"])
+            assert bad_mod.exit_code == 1
+            assert "nope" in err_buf.getvalue()
+
+            good_file = runner.invoke(health_command, ["--file", "app.py"])
+            assert good_file.exit_code == 0, good_file.output
+
+            # Combined filters: app.py exists, module 'nope' does not -> blame --module.
+            err_buf.seek(0)
+            err_buf.truncate(0)
+            combo_bad = runner.invoke(health_command, ["--file", "app.py", "--module", "nope"])
+            assert combo_bad.exit_code == 1
+            assert "--module 'nope'" in err_buf.getvalue()
+            assert "--file" not in err_buf.getvalue()
+
+            # Valid --file excluded by --scope production should not exit 1 as unmatched.
+            test_metric = HealthFileMetricData(
+                file_path="tests/test_app.py",
+                score=9.0,
+                max_ccn=1,
+                max_nesting=1,
+                nloc=10,
+                has_test_file=False,
+                defect_score=9.0,
+            )
+            scoped_report = SimpleNamespace(
+                metrics=[*metrics, test_metric],
+                findings=[],
+                kpis=compute_kpis([*metrics, test_metric], set()),
+            )
+            with patch.object(
+                health_module, "_load_stored_report", return_value=(scoped_report, set(), {})
+            ):
+                scoped_out = runner.invoke(
+                    health_command, ["--file", "tests/test_app.py", "--scope", "production"]
+                )
+                assert scoped_out.exit_code == 0, scoped_out.output

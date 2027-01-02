@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,7 @@ import click
 from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
-from repowise.cli.errors import no_index_error, reasoned_error
+from repowise.cli.errors import failed_exit, no_index_error, reasoned_error
 from repowise.cli.helpers import (
     console,
     err_console,
@@ -302,6 +303,7 @@ def health_command(
         return
 
     report, hotspots, languages = _load_report(repo_path, opts)
+    _ensure_filter_matched(report.metrics, opts)
     metrics, scored, unanalysed = _scope_report(report, hotspots, opts)
     metrics_sorted = sorted(metrics, key=lambda m: m.score)
     # JSON explains the score with every finding it counted; the rest list
@@ -488,6 +490,33 @@ def _load_report(repo_path: Path, opts: _Options) -> tuple[Any, set[str], dict[s
             repo_path, otherwise="pass --recompute to analyze without an index"
         )
     return stored
+
+
+def _format_no_match_message(report_metrics: Sequence[Any], opts: _Options) -> str:
+    """Build the stderr message when ``--file`` or ``--module`` matches no stored row."""
+    if not opts.file_filter:
+        return f"[red]No file matched --module '{opts.module_filter}'.[/red]"
+    if not opts.module_filter:
+        return f"[red]No file matched --file '{opts.file_filter}'.[/red]"
+    file_ok = any(m.file_path == opts.file_filter for m in report_metrics)
+    mod_ok = any(m.file_path.startswith(opts.module_filter) for m in report_metrics)
+    if file_ok and not mod_ok:
+        return f"[red]No file matched --module '{opts.module_filter}'.[/red]"
+    if mod_ok and not file_ok:
+        return f"[red]No file matched --file '{opts.file_filter}'.[/red]"
+    return (
+        f"[red]No file matched --file '{opts.file_filter}' and --module '{opts.module_filter}'.[/red]"
+    )
+
+
+def _ensure_filter_matched(report_metrics: Sequence[Any], opts: _Options) -> None:
+    """Exit 1 on stderr when ``--file`` or ``--module`` matches no stored row."""
+    if not opts.file_filter and not opts.module_filter:
+        return
+    if any(opts.keeps(m.file_path) for m in report_metrics):
+        return
+    err_console.print(_format_no_match_message(report_metrics, opts))
+    raise failed_exit("not_found")
 
 
 def _scope_report(
