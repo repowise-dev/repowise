@@ -164,7 +164,7 @@ def _merge_recommendations(
         contract_types=sorted(set(first.contract_types) | set(second.contract_types)),
         confidence=max(first.confidence, second.confidence),
         source_files=sorted(set(first.source_files) | set(second.source_files)),
-        evidence=[*strongest.evidence, *weaker.evidence],
+        evidence=[*strongest.evidence, *(e for e in weaker.evidence if e not in strongest.evidence)],
     )
 
 

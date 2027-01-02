@@ -41,13 +41,14 @@ def _cross_repo_consumers(enricher: Any, alias: str, changed_files: list[str]) -
                 link.get("contract_id") or "",
                 path,
             )
-            callers = link_callers(link)
+            callers, origin = link_callers(link), enricher.link_provenance(link, "consumer")
+            evidence = link.get("match_type"), origin
             if key in seen:
-                match_type, named = seen[key]
-                if link.get("match_type") == match_type:  # the row states one
+                stated, named = seen[key]
+                if evidence == stated:  # the row states one
                     named += [c for c in callers if c not in named]
                 continue
-            seen[key] = link.get("match_type"), callers
+            seen[key] = evidence, callers
             consumers.append(
                 {
                     "provider_file": path,
@@ -56,7 +57,7 @@ def _cross_repo_consumers(enricher: Any, alias: str, changed_files: list[str]) -
                     "contract_id": link.get("contract_id"),
                     "contract_type": link.get("contract_type"),
                     "match_type": link.get("match_type"),
-                    **enricher.link_provenance(link, "consumer"),
+                    **origin,
                     **_present("provider_symbol_id", link.get("provider_symbol_id")),
                 }
             )

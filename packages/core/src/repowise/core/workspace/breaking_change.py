@@ -966,7 +966,8 @@ def _resolve_impacted(
         # The first link speaks for the file, unless it only names a table
         # alike and a later one shows use.
         if key in seen and (same_name or not seen[key].same_name):
-            if (seen[key].same_name, seen[key].match_type) == (same_name, lk.match_type):
+            same = (seen[key].same_name, seen[key].match_type) == (same_name, lk.match_type)
+            if same and lk.confidence >= seen[key].confidence:
                 _add_callers(seen[key], lk)
             continue
         seen[key] = ImpactedConsumer(

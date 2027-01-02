@@ -112,5 +112,6 @@ def test_a_model_that_declares_the_table_is_no_caller() -> None:
 def test_a_caller_on_weaker_evidence_is_not_joined_to_an_exact_one() -> None:
     exact, candidate = (_link(_contract("consumer", name)) for name in ("save", "reset"))
     candidate.match_type = "candidate"
-    (consumer,) = _resolve_impacted(ROUTE, {ROUTE: [exact, candidate]}, {})
+    weaker = replace(exact, consumer_symbol_id="client.ts::undo", confidence=exact.confidence - 0.1)
+    (consumer,) = _resolve_impacted(ROUTE, {ROUTE: [exact, candidate, weaker]}, {})
     assert consumer.more_symbol_ids == []
