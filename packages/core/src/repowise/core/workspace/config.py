@@ -188,7 +188,8 @@ class ContractConfig:
         default=DEFAULT_CONTRACT_PROJECT_PATTERN, metadata=_EXTRACTION
     )
     # Globs over ``groupId:artifactId`` (``com.acme:*-client``): Maven modules
-    # that are published although no pom says so, such as by a CI pipeline.
+    # that are published although no pom and no CI file Repowise reads shows it,
+    # such as one a pipeline kept outside the repo uploads.
     published_maven_modules: list[str] = field(default_factory=list, metadata=_EXTRACTION)
 
     def stage_dict(self, stage: str) -> dict[str, Any]:

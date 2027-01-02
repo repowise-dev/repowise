@@ -778,8 +778,8 @@ Contracts are named by the full Java name (`com.acme.client.Order.Builder.build`
 
 When a module counts as published:
 
-- A module deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent.
-- `contracts.published_maven_modules` in the workspace file lists modules that are published although no pom says so, as patterns over the whole `groupId:artifactId`. A listed module is published also where its poms skip deploy, unless it is a war, an ear, a `pom` parent or a Spring Boot module. A module that gets the Spring Boot plugin only from its parent counts as a library. A pattern that matches no module is ignored.
+- A module deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent. A Maven build CI runs `deploy` or `release:perform` on publishes the modules that do not skip it ([which CI files are read](dead-code.md)).
+- `contracts.published_maven_modules` in the workspace file lists modules that are published although no pom and no CI file Repowise reads shows it, such as one a pipeline kept outside the repo uploads, as patterns over the whole `groupId:artifactId`. A listed module is published also where its poms skip deploy, unless it is a war, an ear, a `pom` parent or a Spring Boot module. A module that gets the Spring Boot plugin only from its parent counts as a library. A pattern that matches no module is ignored.
 - A module whose poms skip `maven-deploy-plugin` is not published unless the list names it. It stays published where a profile, an `<execution>`, a `combine` attribute, nexus-staging or central-publishing can undo the skip, unless its own pom sets `maven.deploy.skip` to true.
 - A module that skips deploy and is uploaded by any other plugin counts as not published unless the list names it.
 - A parent pom outside the repo and `.mvn/maven.config` are not read: a module that skips deploy only there is published, and a module whose skip is undone only there is not.
