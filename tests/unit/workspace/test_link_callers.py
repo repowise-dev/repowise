@@ -10,6 +10,7 @@ from repowise.core.workspace.contracts import Contract, ContractLink
 from repowise.core.workspace.matching import annotate_consumer_targets, match_contracts
 from repowise.core.workspace.matching.common import MatchState
 from repowise.core.workspace.origins import LinkStrategy
+from repowise.server.mcp_server._enrichment import CrossRepoEnricher
 
 ROUTE = "http::PATCH::/settings"
 
@@ -87,6 +88,17 @@ def test_a_call_that_reaches_another_route_of_the_file_is_no_caller() -> None:
         )
     (link,) = state.links
     assert link.more_consumer_symbol_ids == []
+
+
+def test_two_spellings_of_a_route_keep_their_own_functions() -> None:
+    save = replace(_contract("consumer", "save"), line=4)
+    reset = replace(_contract("consumer", "reset", "http::PATCH::/Settings/"), line=9)
+    contracts = [_contract("provider", "patch"), save, reset]
+    annotate_consumer_targets(contracts, None)
+    (link,) = (lk.to_dict() for lk in match_contracts(contracts))
+    stored = {"contracts": [c.to_dict() for c in contracts], "contract_links": [link]}
+    sites = CrossRepoEnricher.from_data(contracts=stored).link_sites(link, "consumer")
+    assert sites == {4: "client.ts::save", 9: "client.ts::reset"}
 
 
 def test_a_call_read_with_less_confidence_is_no_caller_of_a_surer_link() -> None:

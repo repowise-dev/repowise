@@ -11,6 +11,7 @@ from repowise.core.workspace.breaking_change import (
     ImpactedConsumer,
 )
 from repowise.core.workspace.contracts import Contract, ContractLink
+from repowise.core.workspace.matching import match_contracts
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._enrichment import CrossRepoEnricher
 from repowise.server.mcp_server.tool_change_risk import _cross_repo_block
@@ -134,15 +135,34 @@ def test_names_the_consumers_of_a_touched_provider_file(tmp_path: Path):
     assert block["breaking_changes"] == []
 
 
-def test_names_each_function_that_makes_the_call(tmp_path: Path):
-    get, post = _link(), _link()
-    get.consumer_symbol_id, get.more_consumer_symbol_ids = "src/api.ts::list", ["src/api.ts::first"]
-    post.consumer_symbol_id, post.consumer_contract_id = "src/api.ts::add", "http::POST::/orders"
-    weaker = _link()
-    weaker.consumer_symbol_id, weaker.match_type = "src/api.ts::guess", "candidate"
-    (row,) = _block(_enricher(tmp_path, [get, post, weaker]), [PROVIDER_FILE])["consumers"]
-    assert row["symbol_id"] == "src/api.ts::list"
-    assert row["more_symbol_ids"] == ["src/api.ts::first", "src/api.ts::add"]
+def _http(role: str, contract_id: str, symbol: str, confidence: float = 0.9) -> Contract:
+    repo, file = ("api", PROVIDER_FILE) if role == "provider" else ("frontend", "src/api.ts")
+    return Contract(
+        repo=repo,
+        contract_id=contract_id,
+        contract_type="http",
+        role=role,
+        file_path=file,
+        symbol_name=symbol,
+        confidence=confidence,
+        symbol_id=f"{file}::{symbol}",
+    )
+
+
+def test_names_each_function_whose_call_is_read_as_surely(tmp_path: Path):
+    contracts = [
+        _http("provider", "http::*::/settings", "settings"),
+        _http("consumer", "http::PATCH::/settings", "save"),
+        _http("consumer", "http::PATCH::/settings", "undo"),
+        _http("consumer", "http::POST::/settings", "add"),
+        _http("consumer", "http::GET::/settings", "guess", 0.6),
+    ]
+    links = match_contracts(contracts)
+    assert len(links) == 3  # one for each method, all by the same rule
+    assert len({lk.strategy for lk in links}) == 1
+    (row,) = _block(_enricher(tmp_path, links), [PROVIDER_FILE])["consumers"]
+    assert row["symbol_id"] == "src/api.ts::save"
+    assert row["more_symbol_ids"] == ["src/api.ts::undo", "src/api.ts::add"]
 
 
 def test_no_report_is_reported_as_silence_not_as_an_all_clear(tmp_path: Path):

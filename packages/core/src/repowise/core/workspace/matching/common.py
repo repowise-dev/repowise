@@ -160,7 +160,7 @@ class MatchState:
 
         A call the file already has a link for adds its function to that link, unless it
         reaches another contract of the provider's file or was matched by another rule or
-        with less confidence (an exact link names no caller that is only a candidate).
+        with another confidence (an exact link names no caller that is only a candidate).
 
         Its confidence is the weakest of the two ends (and *via*, the binding a
         queue was reached through) scaled by the strategy's, and its
@@ -199,7 +199,7 @@ class MatchState:
             # The same call written twice in one file: already linked, so later
             # passes must not place it again.
             same = (known.contract_id, known.strategy) == (provider.contract_id, strategy)
-            if calls and same and confidence >= known.confidence:
+            if calls and same and confidence == known.confidence:
                 known.add_callers(consumer)
             self.matched.add(id(consumer))
             return False

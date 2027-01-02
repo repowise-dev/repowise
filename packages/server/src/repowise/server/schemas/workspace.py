@@ -162,6 +162,11 @@ class WorkspaceContractLinkEntry(BaseModel):
     #: which names the provider's (a queue bound to that exchange, or a path
     #: matched across case, a wildcard method or a mount prefix); None otherwise.
     consumer_contract_id: str | None = None
+    #: The other functions of ``consumer_file`` that make the same call; ``consumer_symbol_id``
+    #: is the first. Empty on a link stored before they were kept.
+    more_consumer_symbol_ids: list[str] = []
+    #: The lines of those calls.
+    consumer_lines: list[int] = []
 
 
 class WorkspaceContractsResponse(BaseModel):

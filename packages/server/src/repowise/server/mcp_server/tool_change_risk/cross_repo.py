@@ -42,7 +42,7 @@ def _cross_repo_consumers(enricher: Any, alias: str, changed_files: list[str]) -
                 path,
             )
             callers, origin = link_callers(link), enricher.link_provenance(link, "consumer")
-            evidence = link.get("match_type"), origin
+            evidence = link.get("match_type"), link.get("confidence"), origin
             if key in seen:
                 stated, named = seen[key]
                 if evidence == stated:  # the row states one

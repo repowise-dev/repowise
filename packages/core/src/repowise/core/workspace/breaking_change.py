@@ -967,7 +967,7 @@ def _resolve_impacted(
         # alike and a later one shows use.
         if key in seen and (same_name or not seen[key].same_name):
             same = (seen[key].same_name, seen[key].match_type) == (same_name, lk.match_type)
-            if same and lk.confidence >= seen[key].confidence:
+            if same and lk.confidence == seen[key].confidence:
                 _add_callers(seen[key], lk)
             continue
         seen[key] = ImpactedConsumer(

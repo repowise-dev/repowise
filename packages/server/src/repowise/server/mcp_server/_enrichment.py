@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.workspace.contract_places import rows_by_function
+from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.package_reach import package_link_reaches
 
 _log = logging.getLogger("repowise.mcp.enrichment")
@@ -82,6 +83,12 @@ def _strongest_first(partner: dict) -> Any:
     return -partner["strength"]
 
 
+def _matched_id(contract_id: Any) -> Any:
+    """*contract_id* as matching compares it: one link joins `/settings` and `/Settings/`."""
+    text = str(contract_id)
+    return normalize_contract_id(text) if text.startswith("http::") else contract_id
+
+
 def _provider_end(row: dict, prefix: str = "") -> tuple[str, str, str]:
     """``(repo, file, contract id)`` of a provider contract, or of a link's provider end."""
     file = row.get("provider_file") if prefix else row.get("file_path")
@@ -141,7 +148,7 @@ class CrossRepoEnricher:
         # (repo, file, contract_id, role) -> origin, so a link row can name how
         # each of its ends was read.
         self._contract_origin_index: dict[tuple[Any, Any, Any, Any], str] = {}
-        # Same key -> every line it was read at, with its function, so a link row can name call sites.
+        # Same key, its id as matching reads it -> every line with its function, so a link row can name call sites.
         self._contract_lines_index: dict[tuple[Any, Any, Any, Any], dict[int, str | None]] = (
             defaultdict(dict)
         )
@@ -446,7 +453,8 @@ class CrossRepoEnricher:
                 self._contract_origin_index[key] = origin
             line = contract.get("line")
             if isinstance(line, int) and line > 0:
-                self._contract_lines_index[key].setdefault(line, contract.get("symbol_id"))
+                sites = self._contract_lines_index[*key[:2], _matched_id(key[2]), key[3]]
+                sites.setdefault(line, contract.get("symbol_id"))
 
         self._index_registrars()
 
@@ -813,7 +821,7 @@ class CrossRepoEnricher:
             if side == "consumer"
             else link.get("contract_id")
         )
-        key = (link.get(f"{side}_repo"), link.get(f"{side}_file"), contract_id, side)
+        key = (link.get(f"{side}_repo"), link.get(f"{side}_file"), _matched_id(contract_id), side)
         sites = self._contract_lines_index.get(key, {})
         if side == "provider":
             return sites
