@@ -56,27 +56,6 @@ def _heads_not_compared() -> dict:
     return {"status": "unavailable", "reason": "live_repository_heads_not_compared"}
 
 
-def _is_co_change(cc: object) -> bool:
-    """Whether a stored row is a whole co-change pair.
-
-    Every overlay version stores both files, the sessions and the strength, so a row
-    without one of them is malformed and not merely old.
-    """
-    whole = (
-        isinstance(cc, dict)
-        and all(
-            isinstance(cc.get(key), str)
-            for key in ("source_repo", "source_file", "target_repo", "target_file")
-        )
-        and isinstance(cc.get("frequency"), int)
-        and isinstance(cc.get("strength"), (int, float))
-        and isinstance(cc.get("last_date", ""), str)
-    )
-    if not whole:
-        _log.debug("Skipping malformed co-change entry: %s", cc)
-    return whole
-
-
 def _co_change_partner(cc: dict, end: str) -> dict:
     """The *end* (``source``/``target``) of a co-change pair, as a partner row."""
     return {
@@ -311,13 +290,10 @@ class CrossRepoEnricher:
             }
             return
 
-        stored = data.get("co_changes", [])
-        # Every reader takes its pairs from here, so a malformed one goes before any sees it.
-        self._co_changes = [cc for cc in stored if _is_co_change(cc)]
-        malformed_co_changes = len(stored) - len(self._co_changes)
+        self._co_changes = data.get("co_changes", [])
         # How many pairs the miner found before its own caps trimmed the list
         # above. Equal to len(self._co_changes) when nothing was dropped.
-        self._total_co_changes = data.get("total_co_changes", len(stored)) - malformed_co_changes
+        self._total_co_changes = data.get("total_co_changes", len(self._co_changes))
         self._package_deps = data.get("package_deps", [])
         self._package_diagnostics = data.get("package_diagnostics", [])
         self._total_package_diagnostics = data.get(
@@ -327,7 +303,7 @@ class CrossRepoEnricher:
         self._repo_summaries = data.get("repo_summaries", {})
         self._cross_repo_analysis = self._overlay_analysis(data)
 
-        self._index_co_changes()
+        malformed_co_changes = self._index_co_changes()
         malformed_package_deps = self._index_package_deps()
         if malformed_co_changes or malformed_package_deps:
             self._cross_repo_analysis.update(
@@ -362,11 +338,20 @@ class CrossRepoEnricher:
             "package_diagnostics_truncated": diagnostics_truncated,
         }
 
-    def _index_co_changes(self) -> None:
-        """Index each pair from both of its ends."""
+    def _index_co_changes(self) -> int:
+        """Index each pair from both of its ends; return how many were malformed."""
+        malformed = 0
         for cc in self._co_changes:
-            src_key = (cc["source_repo"], cc["source_file"])
-            tgt_key = (cc["target_repo"], cc["target_file"])
+            try:
+                src_key = (cc["source_repo"], cc["source_file"])
+                tgt_key = (cc["target_repo"], cc["target_file"])
+                # The partners are sorted on these two, and a null would stop the load.
+                co_change_order((), cc.get("frequency", 0), cc.get("strength", 0))
+            except (KeyError, TypeError):
+                malformed += 1
+                _log.debug("Skipping malformed co-change entry: %s", cc)
+                continue
+
             partner_for_src = _co_change_partner(cc, "target")
             partner_for_tgt = _co_change_partner(cc, "source")
             self._co_change_index[src_key].append(partner_for_src)
@@ -377,6 +362,7 @@ class CrossRepoEnricher:
 
         _sort_partners(self._co_change_index)
         _sort_partners(self._consumer_index)
+        return malformed
 
     def _index_package_deps(self) -> int:
         """Index manifest deps both ways; return how many were malformed."""

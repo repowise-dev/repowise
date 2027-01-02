@@ -254,7 +254,7 @@ def _generate_workspace(
         ranked = sorted(
             overlay.co_changes,
             key=lambda c: co_change_order(
-                (c.source_file, c.target_file), c.frequency or 0, c.strength or 0.0
+                (c.source_file or "", c.target_file or ""), c.frequency, c.strength
             ),
         )
         co_changes = [asdict(c) for c in ranked]

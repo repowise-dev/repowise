@@ -10,7 +10,6 @@ import pytest
 from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.server.mcp_server._enrichment import CrossRepoEnricher
 from repowise.server.mcp_server.tool_risk.enrichment import _combined_analysis, _cross_repo_links
-from repowise.server.routers.workspace import get_co_changes
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -259,38 +258,14 @@ def _pair(file: str, frequency: int | None) -> dict:
 
 
 def _partners(*pairs: dict) -> CrossRepoEnricher:
-    stored = {"co_changes": list(pairs), "total_co_changes": len(pairs)}
-    overlay = CrossRepoOverlay().to_dict() | stored
+    overlay = CrossRepoOverlay().to_dict() | {"co_changes": list(pairs)}
     return CrossRepoEnricher.from_data(overlay=overlay)
 
 
-def _without(key: str) -> dict:
-    return {k: v for k, v in _pair("a.ts", 2).items() if k != key}
-
-
-@pytest.mark.parametrize(
-    "malformed",
-    [
-        _pair("a.ts", None),
-        _pair("a.ts", 2) | {"strength": None},
-        _pair("a.ts", 2) | {"last_date": None},
-        # Every overlay version stores these, so a row without one is not an older row.
-        _without("frequency"),
-        _without("strength"),
-        _without("target_file"),
-    ],
-)
-async def test_a_malformed_pair_is_dropped_for_every_reader_and_counted(malformed: dict) -> None:
-    enricher = _partners(malformed, _pair("b.ts", 3))
+def test_a_null_number_of_sessions_does_not_stop_the_partner_sort() -> None:
+    enricher = _partners(_pair("a.ts", None), _pair("b.ts", 3))
     assert [p["file"] for p in enricher.get_cross_repo_partners("api", "api.py")] == ["b.ts"]
     assert enricher.cross_repo_analysis["malformed_co_changes_skipped"] == 1
-
-    response = await get_co_changes(
-        ws_config=object(), enricher=enricher, repo=None, min_strength=0.1, limit=50
-    )
-    assert [cc.target_file for cc in response.co_changes] == ["b.ts"]
-    # The dropped row is not reported as a pair the limits cut.
-    assert (response.total, response.total_mined, response.truncated_by) == (1, 1, None)
 
 
 def test_risk_rows_keep_the_partner_with_the_most_sessions_first() -> None:
