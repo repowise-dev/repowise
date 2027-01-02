@@ -777,7 +777,7 @@ def test_the_shared_instruction_body_has_one_home() -> None:
     from repowise.cli.agent_targets import instructions
     from repowise.cli.editor_integrations import codex_config
 
-    assert codex_config._DISTILL_SECTION is instructions.DISTILL_SECTION
+    assert codex_config._project_distill_section is instructions.project_distill_section
     assert codex_config._DISTILL_MARKER_START is instructions.DISTILL_MARKER_START
 
 
@@ -2930,6 +2930,34 @@ def test_hermes_project_scope_manages_the_agents_md_block(
 
     target.uninstall(Scope.PROJECT, repo_path=repo)
     assert (repo / "AGENTS.md").read_bytes() == b"# House rules\n\nBe nice.\n"
+
+
+def test_call_first_opt_out_survives_shared_project_writers(tmp_path, monkeypatch) -> None:
+    from repowise.cli.agent_targets.targets import hermes, opencode
+    from repowise.cli.editor_integrations import codex_config
+    from repowise.core.agent_steer import AGENT_STEER
+
+    path = tmp_path / "AGENTS.md"
+    # Even identical wording outside the markers belongs to the user.
+    user = f"# House rules\n\n{AGENT_STEER}\n"
+    path.write_text(user, encoding="utf-8")
+    hermes.write_instructions(tmp_path)
+    original = path.read_text(encoding="utf-8")
+    assert original.count(AGENT_STEER) == 2
+    assert "repowise distill" in original and "repowise expand" in original
+
+    monkeypatch.setenv("REPOWISE_NO_CALL_FIRST", "1")
+    assert hermes.write_instructions(tmp_path).action == FileAction.UPDATED
+    expected = user + original[len(user):].replace(AGENT_STEER + "\n\n", "")
+    assert path.read_text(encoding="utf-8") == expected
+    assert hermes.write_instructions(tmp_path).action == FileAction.UNCHANGED
+    assert opencode.write_instructions(Scope.PROJECT, tmp_path).action == FileAction.UNCHANGED
+    assert codex_config.install_agents_md_distill_section(tmp_path) == path
+    assert path.read_text(encoding="utf-8") == expected
+
+    monkeypatch.setenv("REPOWISE_NO_CALL_FIRST", "0")
+    hermes.write_instructions(tmp_path)
+    assert path.read_text(encoding="utf-8") == original
 
 
 def test_hermes_does_not_write_the_file_the_host_prefers(

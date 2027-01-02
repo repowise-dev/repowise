@@ -80,6 +80,28 @@ def test_current_index_without_agent_block_gives_only_the_call_first_line(
     assert _INDEXED[:8] not in out
 
 
+def test_call_first_opt_out_keeps_the_rest_of_session_start(repo, monkeypatch) -> None:
+    monkeypatch.setattr(session_start, "_git_head", lambda p: _LIVE)
+    monkeypatch.setattr(session_start, "_changed_file_count", lambda *a: 2)
+    monkeypatch.setattr(session_start, "_setup_line", lambda p: "Finish setup")
+    monkeypatch.setattr(session_start, "_session_decision_block", lambda *a: "Standing decision")
+    original = _handle(repo)
+    assert original and "stale_warning" in original
+    assert original.endswith("Finish setup\nStanding decision")
+
+    monkeypatch.setenv("REPOWISE_NO_CALL_FIRST", "yes")
+    assert _handle(repo) == original.replace(session_start.AGENT_STEER_DEFERRED + "\n", "")
+
+
+@pytest.mark.parametrize("handler", [_handle, session_start._handle_claude_subagent_start])
+def test_call_first_opt_out_is_silent_for_steer_only_startup(repo, monkeypatch, handler) -> None:
+    monkeypatch.setattr(session_start, "_git_head", lambda p: _INDEXED)
+    monkeypatch.setenv("REPOWISE_NO_CALL_FIRST", "1")
+    assert handler(repo) is None
+    monkeypatch.delenv("REPOWISE_NO_CALL_FIRST")
+    assert handler(repo).endswith(session_start.AGENT_STEER_DEFERRED)
+
+
 def test_locked_index_skips_the_decision_queries(repo, monkeypatch) -> None:
     """Each decision query would wait out its own busy timeout and fail."""
     monkeypatch.setattr(session_start, "_git_head", lambda p: _INDEXED)

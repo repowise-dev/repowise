@@ -76,6 +76,7 @@ def member_fingerprint(repo_path: Path) -> str | None:
     """
     import os
 
+    from repowise.core.agent_steer import call_first_enabled
     from repowise.core.git_head import read_head_commit
 
     # Same variables as persistence.database.DB_ENV_VARS, read without importing
@@ -83,6 +84,7 @@ def member_fingerprint(repo_path: Path) -> str | None:
     if os.environ.get("REPOWISE_DB_URL") or os.environ.get("REPOWISE_DATABASE_URL"):
         return None
     parts = [_code_stamp(), datetime.now(UTC).date().isoformat(), read_head_commit(repo_path) or ""]
+    parts.append(f"call_first:{call_first_enabled()}")
     for name in _MEMBER_FILES:
         try:
             st = (repo_path / name).stat()

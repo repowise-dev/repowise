@@ -3,8 +3,8 @@
 The block is re-billed for the whole session, so it says only what is both
 true and new, and is silent otherwise:
 
-  * no generated ``CLAUDE.md`` block → the call-first line (a plugin-only
-    install has no other place that says it);
+  * no generated ``CLAUDE.md`` block → the call-first line unless opted out
+    (a plugin-only install has no other place that says it);
   * update running → positive "catching up" notice (never a stale scare);
   * index behind   → indexed vs HEAD with a changed-file count, and the
     target-scoped trust rule (stale_warning only when a served file changed);
@@ -29,7 +29,7 @@ from pathlib import Path
 # The leaf module, not the ``helpers`` facade: the facade imports rich and
 # asyncio, which every hook call would pay at import.
 from repowise.cli._helpers.git import as_commit_id
-from repowise.core.agent_steer import AGENT_STEER_DEFERRED
+from repowise.core.agent_steer import AGENT_STEER_DEFERRED, call_first_enabled
 
 from ._shared import _checkout_root, _find_repo_root, emitting_build
 from .bash_staleness import _read_in_flight_marker
@@ -96,7 +96,7 @@ def _handle_claude_session_start(cwd: str, session_id: str = "") -> str | None:
     # Every line here is paid for the whole session, so each one is said only
     # when it is true and not already in the agent's context.
     lines = [line for line in (freshness, _distill_off_path_note(), _setup_line(repo_path)) if line]
-    if not _has_agent_block(checkout):
+    if call_first_enabled() and not _has_agent_block(checkout):
         lines.insert(0, AGENT_STEER_DEFERRED)
 
     # Relevance-ranked standing decisions for this session's working set;
@@ -116,7 +116,7 @@ def _handle_claude_session_start(cwd: str, session_id: str = "") -> str | None:
 
 
 def _handle_claude_subagent_start(cwd: str) -> str | None:
-    """Return the steer for a subagent, or None outside indexed repos.
+    """Return the steer for a subagent, or None outside indexed repos or on opt-out.
 
     The built-in Explore, Plan and web-fetch agents never see the CLAUDE.md
     block, nor does any agent defined with ``omitClaudeMd``, and a parent's
@@ -124,7 +124,7 @@ def _handle_claude_subagent_start(cwd: str) -> str | None:
     ``_has_agent_block``. Freshness, decisions and setup lines are
     omitted: the parent already has them, and every line costs subagent tokens.
     """
-    if _indexed_repo(cwd) is None:
+    if not call_first_enabled() or _indexed_repo(cwd) is None:
         return None
     return f"[repowise {emitting_build()}] {AGENT_STEER_DEFERRED}"
 

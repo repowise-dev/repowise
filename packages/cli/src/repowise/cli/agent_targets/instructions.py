@@ -18,7 +18,7 @@ The framing stays with each target and only the body is shared.
 
 from __future__ import annotations
 
-from repowise.core.agent_steer import AGENT_STEER
+from repowise.core.agent_steer import AGENT_STEER, call_first_enabled
 
 #: Markers delimiting the section repowise owns. Everything outside them is the
 #: user's and round-trips byte for byte.
@@ -32,14 +32,18 @@ DISTILL_MARKER_END = "<!-- REPOWISE_DISTILL:END -->"
 #: inlined into the section text.
 DISTILL_SECTION_HEADING = "### Output Distillation"
 
-#: Leads with the call-first line: Cursor, Copilot and Kiro get no generated
-#: agent block, so this is where they read it. An ``AGENTS.md`` carrying both
-#: blocks repeats the one line, which costs less than a per-host variant.
-DISTILL_SECTION = f"""{AGENT_STEER}
-
-{DISTILL_SECTION_HEADING}
+_DISTILL_BODY = f"""{DISTILL_SECTION_HEADING}
 
 - Prefer `repowise distill <cmd>` for noisy commands: test runs, builds, `git status`/`log`/`diff`, searches, file listings. It runs the command unchanged (exit code preserved) and prints a compact, errors-first rendering; every error line survives.
 - Output may contain a marker like `[repowise#a1b2c3d4e5f6: 230 lines omitted (~6.1k tokens); restore: repowise expand a1b2c3d4e5f6]`. The omitted content is fully preserved: run `repowise expand <ref>` to retrieve it, or `repowise expand <ref> -q <regex>` for just the matching lines.
 - Never re-run a command to see omitted output; expand the marker instead.
 - For structure-level questions about a large indexed file ("what's in here", "which function handles X"), `get_context(["path"], include=["skeleton"])` returns the file with bodies elided (every signature plus the bodies of the most central symbols) at a fraction of the cost of a full Read."""
+
+#: Cursor, Copilot and Kiro get no generated agent block, so this is where
+#: they read the call-first line. Only project AGENTS.md writers can omit it.
+DISTILL_SECTION = f"{AGENT_STEER}\n\n{_DISTILL_BODY}"
+
+
+def project_distill_section() -> str:
+    """Render the shared AGENTS.md block at write time, not when the CLI imports it."""
+    return DISTILL_SECTION if call_first_enabled() else _DISTILL_BODY

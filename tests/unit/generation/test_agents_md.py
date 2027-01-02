@@ -32,6 +32,24 @@ def test_agents_md_routes_tasks_to_tools() -> None:
     assert "| Tool | When and why |" not in rendered
 
 
+def test_call_first_opt_out_removes_only_the_agents_md_line(tmp_path, monkeypatch) -> None:
+    from repowise.core.agent_steer import AGENT_STEER
+    from repowise.core.generation.editor_files.claude_md import ClaudeMdGenerator
+
+    gen = AgentsMdGenerator()
+    data = _data()
+    path = gen.write(tmp_path, data)
+    original = path.read_text(encoding="utf-8")
+    claude = ClaudeMdGenerator().render(data)
+    monkeypatch.setenv("REPOWISE_NO_CALL_FIRST", "1")
+    gen.write(tmp_path, data)
+    assert path.read_text(encoding="utf-8") == original.replace(AGENT_STEER + "\n", "")
+    assert ClaudeMdGenerator().render(data) == claude
+    monkeypatch.delenv("REPOWISE_NO_CALL_FIRST")
+    gen.write(tmp_path, data)
+    assert path.read_text(encoding="utf-8") == original
+
+
 def test_agents_md_renders_the_full_shared_tool_table() -> None:
     # With every default tool listed, AGENTS.md reaches the same tool surface as
     # CLAUDE.md: both render the single shared table from tool_table.py.

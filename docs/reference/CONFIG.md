@@ -1738,9 +1738,30 @@ check, so upgrade notices still show with telemetry off.
 <!-- BEGIN GENERATED settings:env-editor (python scripts/gen_config_docs.py) -->
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
+| `REPOWISE_NO_CALL_FIRST` | off | `1`, `on`, `true`, `yes` | Omit the call-first instruction from project AGENTS.md blocks and startup hooks. |
 | `REPOWISE_SKIP_EDITOR_SETUP` | off | on when set, unless `0`, `false`, `no` | Do not register repowise in editors' and agents' global config. |
 | `REPOWISE_CLAUDE_PLUGIN_INSTALLED` | off | on when set, unless `0`, `false`, `no` | Treat the Claude Code plugin as installed when repowise cannot see it. |
 <!-- END GENERATED settings:env-editor -->
+
+By default, Repowise tells agents to call a Repowise tool first. If your
+integration chooses its own tools, pass `REPOWISE_NO_CALL_FIRST=1` to its
+project file writers and to each `repowise-augment` invocation. For example,
+to refresh the Hermes block in an indexed project:
+
+```sh
+REPOWISE_NO_CALL_FIRST=1 repowise agents add --target hermes --scope project -y
+```
+
+If `AGENTS.md` also has a generated “Codebase Intelligence” section, refresh
+it with `REPOWISE_NO_CALL_FIRST=1 repowise update --agents --index-only`.
+The file is shared by all its readers. Both blocks keep their other guidance,
+including `distill` and `expand`. `SessionStart` keeps freshness, setup and
+decision context. `SubagentStart` has nothing else to say and emits no output.
+This does not change `CLAUDE.md`, other editors' rules or the Codex startup hook.
+
+The switch is process-only, not read from `.repowise/.env`. Pass it on
+later refreshes too. To restore the
+instruction, unset it for the hooks and rerun the same file commands without it.
 
 `REPOWISE_SKIP_EDITOR_SETUP` makes `init` skip machine-wide editor config
 (the Claude Code and Claude Desktop MCP entry, Claude Code hooks, the distill

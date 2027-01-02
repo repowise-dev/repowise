@@ -1,7 +1,6 @@
-"""The one line every generated agent file leads with.
+"""The line generated agent files lead with by default.
 
-Text only, no imports: the CLI's instruction block imports it on the path that
-runs on every invocation.
+Keep imports lazy: the CLI imports this module on every invocation.
 
 A block that listed the tools without saying to call one first moved almost
 no agent, and MCP server instructions carrying the same text were not
@@ -38,3 +37,15 @@ AGENT_STEER_DEFERRED = (
     "not show, and skip Grep when it marks a list complete. To edit a file you already "
     "know, go straight to it."
 )
+
+
+def call_first_enabled() -> bool:
+    """Whether to steer project AGENTS.md readers and startup hooks in this process."""
+    import os
+
+    value = os.environ.get("REPOWISE_NO_CALL_FIRST")
+    if not value:
+        return True
+    from repowise.core.settings import TRUTHY
+
+    return value.strip().lower() not in TRUTHY

@@ -18,7 +18,10 @@
 {% set checks = '- **Before an edit:** `get_risk(targets=["<file>"])`, plus `get_why(query="why ...", targets=["<file>"])` before changing a pattern. **Before finishing:** `get_change_risk(revspec="<base>..HEAD")` once for the whole range, then `get_health(targets=["<each file you touched>"])`.' %}
 ## Codebase Intelligence for {{ data.repo_name }} (Repowise)
 
-{{ data.steer(client) }}
+{% set steer = data.steer(client) %}
+{% if steer %}
+{{ steer }}
+{% endif %}
 {% if lean %}
 {% if context %}
 - Before a rename: `get_context(targets=["<symbol>"], include=["references"])`.
