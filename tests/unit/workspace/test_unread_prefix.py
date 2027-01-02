@@ -75,6 +75,8 @@ def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
         "const teamBase = (id) => `/teams/${id}`;\nconst other = () => {\n  const id = 'me';\n  return id;\n};",
         "const teamBase = (id = 'acme/web') => `/teams/${id}`;",
         "const teamBase = id => id ? '/teams' : '/orgs';",
+        "const teamBase = (a, b) => on ? a : b;",
+        "const x = 1; const teamBase = () => x ? '/orgs' : '/teams';",
         "const teamBase: (id: string) => string =\n  id => id ? '/orgs' : '/teams';",
         "const API = on ? '/v1' : '/v2';\nconst teamBase = () => API;",
         "const teamBase = id => {\n  const root = '/orgs';\n  return id ? '/teams' : root;\n};",
@@ -120,6 +122,7 @@ def test_an_argument_that_is_a_path_is_not_one_segment(tmp_path: Path) -> None:
         ("const team = 'acme/web';", "team"),
         ("const slug = 'acme/web';\nconst team = slug;", "team"),
         ("const slug = 'acme/web';\nconst team = slug as string;", "team"),
+        ("const slug = 'acme/web';\nconst cfg = { team: slug };", "cfg.team"),
         ("const cfg = {};\ncfg.team = 'acme/web';", "cfg.team"),
         ("", "'me'"),
     ],
@@ -137,6 +140,7 @@ def test_an_argument_with_a_written_value_is_not_any_segment(
     [
         "function teamBase() {\n  if (typeof window !== 'undefined') return '';\n"
         "  return process.env.API_URL ?? 'http://localhost:80';\n}",
+        "const teamBase = () => location.pathname === '/dev' ? 'http://localhost:80' : location.origin;",
         "const isDev = process.env.MODE === 'dev';\n"
         "const teamBase = () => isDev ? 'http://localhost:80' : window.location.origin;",
         "const API = process.env.API_URL;\nconst teamBase = (env) => env === 'dev' ? 'http://localhost:80' : API;",

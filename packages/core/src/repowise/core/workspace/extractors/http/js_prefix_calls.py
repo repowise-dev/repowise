@@ -37,7 +37,11 @@ _HOST_VALUE_RE = re.compile(rf"{_SETTING}(?:\s*(?:\|\||\?\?)\s*{_SETTING})*")
 _TYPE = r"(?::(?:[^=;\n]|=>)*?)?"  # of a declared name, a function type too
 _LOCAL_NAME_RE = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
 _STRING_RE = re.compile(r"""(['"])[^'"\n]*\1""")
-_CONDITION_RE = re.compile(r"(?<![\w$.])[\w$.]+\s*\?(?![.?])")  # `isDev ?`
+# `isDev ?`, `env === 'dev' ?`, `if (isDev)`
+_CONDITION_RE = re.compile(
+    r"""(?<![\w$.])[\w$.]+(?:\s*[!=]==?\s*(?:['"][^'"\n]*['"]|[\w$.]+))?\s*\?(?![.?])|\bif\s*\([^()]*\)"""
+)
+_COMPUTED_RE = re.compile(r"(?:await\s+)?[A-Za-z_$][\w$]*\s*\??[.(]")  # `team.id`, `useId()`
 _WRITES_A_PATH_RE = re.compile(r"""[`'"](?:\$\{[^{}]*\}|https?://[^/'"`]+)?/[\w$]""")
 
 
@@ -69,7 +73,7 @@ def _heads(content: str, name: str) -> list[re.Match[str]]:
     """Where *content* declares *name*, each up to the parameters it opens, if it does."""
     declared = rf"function\s+{re.escape(name)}\s*(?:<[^<>()]*>\s*)?(?P<paren>\()"
     held = rf"(?:const|let|var)\s+{re.escape(name)}\s*{_TYPE}=(?![=>])\s*(?P<arrow>\()?"
-    head = rf"^(?P<inner>[ \t]*)(?P<words>(?:\w+[ \t]+)*?)(?:{declared}|{held})"
+    head = rf"(?:^|(?<=;))(?P<inner>[ \t]*)(?P<words>(?:\w+[ \t]+)*?)(?:{declared}|{held})"
     return list(re.finditer(head, content, re.MULTILINE))
 
 
@@ -87,14 +91,19 @@ def _is_the_one_called(ctx: ScanContext, name: str, heads: list[re.Match[str]]) 
 
 def _writes_a_path(content: str, head: re.Match[str]) -> bool:
     """Whether what *head* declares writes a path, or uses a name that may hold one."""
-    body = _function_body(content, head) if head["paren"] or head["arrow"] else None
-    if body is None:  # `id => ...`: up to the next line that starts no further in
+    opens = head["paren"] or head["arrow"]
+    body = _function_body(content, head) if opens else None
+    if body is not None:
+        params, text = content[head.end() : match_paren(content, head.end() - 1)], body[0]
+    else:  # `id => ...`: up to the next line that starts no further in
         end = re.compile(rf"\n(?={head['inner']}[\w$@}}])").search(content, head.end())
-        body = content[head.end() : end.start() if end else len(content)], False
-    if _WRITES_A_PATH_RE.search(body[0]):
+        params, _, text = content[head.end() : end.start() if end else len(content)].partition("=>")
+        text = text or params
+    text = _CONDITION_RE.sub("", text)
+    if _WRITES_A_PATH_RE.search(text):
         return True
-    names = set(_LOCAL_NAME_RE.findall(_CONDITION_RE.sub("", _STRING_RE.sub("", body[0]))))
-    return not all(_is_host(content, name) for name in names)
+    names = set(_LOCAL_NAME_RE.findall(_STRING_RE.sub("", text)))
+    return any(_names(params, name) or not _is_host(content, name) for name in names)
 
 
 def _is_open(content: str, arguments: str) -> bool:
@@ -102,7 +111,7 @@ def _is_open(content: str, arguments: str) -> bool:
     (``'acme/web'``) or a segment with a route of its own (``'me'``)."""
     names = {n for m in _NAME_RE.findall(arguments) for n in (m, m.split(".")[0])}
     values = [re.split(r"\s(?:as|satisfies)\s", v)[0].strip("() ") for n in names for v in _values(content, n)]
-    written = (_LOCAL_NAME_RE.fullmatch(v) or re.search("['\"`]", v) for v in values)
+    written = (not _COMPUTED_RE.match(v) or re.search("['\"`]", v) for v in values)
     return not re.search("['\"`/]", arguments) and not any(written)
 
 
