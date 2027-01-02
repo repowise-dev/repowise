@@ -221,10 +221,11 @@ def _git(repo: Path, *args: str) -> str:
     return out.stdout.strip()
 
 
-def test_bodies_are_compared_at_the_base_commit_and_on_disk(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-q")
+@pytest.mark.parametrize("folder", ["", "packages/shop"])
+def test_bodies_are_compared_at_the_base_commit_and_on_disk(tmp_path: Path, folder: str) -> None:
+    repo = tmp_path / "repo" / folder
+    repo.mkdir(parents=True)
+    _git(tmp_path / "repo", "init", "-q")
     _git(repo, "config", "user.email", "t@example.com")
     _git(repo, "config", "user.name", "T")
     (repo / "a.py").write_text(_BODY.format(name="tally"))

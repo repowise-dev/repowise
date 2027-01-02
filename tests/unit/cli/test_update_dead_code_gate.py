@@ -15,7 +15,11 @@ def _last_index(monkeypatch) -> dict[str, bytes]:
     stored: dict[str, bytes] = {}
     monkeypatch.setattr(
         "repowise.core.analysis.change_health.sources.read_blobs",
-        lambda _root, specs: {spec: stored[spec[1]] for spec in specs if spec[1] in stored},
+        lambda _root, specs: {
+            (rev, path): stored[name]
+            for rev, path in specs
+            if (name := path.removeprefix("./")) in stored
+        },
     )
     return stored
 
