@@ -1,4 +1,4 @@
-"""Where a C# method's name is written, and which of those places could run it.
+"""Where a method's name is written, and which of those places could run it.
 
 A call is read by the resolver: it is an edge, an open call, or a call that leaves the
 repository. What is left are the places no call explains: a method handed over by name,
@@ -24,8 +24,8 @@ from ..git_cli import untracked_paths
 from .constants import VIEW_SUFFIXES
 from .mentions import words
 
-#: Files whose text names no C# member: prose, styles, artwork, translations, data tables, and
-#: browser code, which reaches C# through attributes and hubs that hold on their own.
+#: Files whose text names no member: prose, styles, artwork, translations, data tables, and
+#: browser code, which reaches the server through marks and hubs that hold on their own.
 _NO_MEMBERS = (
     ".ai", ".css", ".csv", ".editorconfig", ".gitignore", ".jsx", ".less", ".license", ".lock", ".map",
     ".min.js", ".pdf", ".po", ".pot", ".resw", ".resx", ".rtf", ".scss", ".sln", ".slnx", ".sql",
@@ -40,7 +40,7 @@ _MARKUP = (
 #: Read this much of a file outside the index. One that is larger is read in part.
 _READ_BYTES = 4 << 20
 
-#: C# comments, then strings: raw, verbatim (where a quote is doubled), ordinary, and a character.
+#: Comments, then strings: raw, verbatim (where a quote is doubled), ordinary, and a character.
 _COMMENT_OR_STRING = re.compile(
     rb"(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z))"
     rb'|"""+.*?"""+|(?:@\$?|\$@)"(?:[^"]|"")*"|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])\'',
@@ -69,6 +69,8 @@ class Mention(NamedTuple):
     #: Written without an object before it, so only code inside the type, or a
     #: static import of it, can mean the member.
     bare: bool
+    #: Followed by parameters or arguments, so it may declare a method no parser read.
+    called: bool = False
 
 
 class Written(NamedTuple):
@@ -115,9 +117,13 @@ def _names_no_member(path: str) -> bool:
 
 
 class NameSearch:
-    """Finds the names of methods in the texts of a repository."""
+    """Finds the names of methods in the texts of a repository. *suffix* ends the files of
+    their language, whose comments, declarations and calls are told apart."""
 
-    def __init__(self, texts: Iterable[tuple[str, bytes]], graph: Any, parsed: Mapping[str, Any]) -> None:
+    def __init__(
+        self, texts: Iterable[tuple[str, bytes]], graph: Any, parsed: Mapping[str, Any], suffix: str
+    ) -> None:
+        self._suffix = suffix
         self._texts = dict(texts)
         self._graph = graph
         self._parsed = parsed
@@ -142,7 +148,7 @@ class NameSearch:
         return {
             path
             for path, blob in self._texts.items()
-            if path.endswith(".cs") and not regions.isdisjoint(_REGION.findall(blob))
+            if path.endswith(self._suffix) and not regions.isdisjoint(_REGION.findall(blob))
         }
 
     def written(self, names: AbstractSet[str]) -> dict[str, Written]:
@@ -153,7 +159,7 @@ class NameSearch:
         for path, blob, found in self.files_with(names):
             low = path.lower()
             prose = low.endswith(tuple(DOC_EXTENSIONS))
-            code = _Code(path, blob, self._declared(path), self._calls(path)) if low.endswith(".cs") else None
+            code = _Code(path, blob, self._declared(path), self._calls(path)) if low.endswith(self._suffix) else None
             for name in found:
                 spots = list(_places(blob, name))
                 counts[name] += len(spots)
@@ -197,7 +203,7 @@ class NameSearch:
 
 
 class _Code:
-    """One C# file, asked which places of a name nothing explains."""
+    """One file of the language, asked which places of a name nothing explains."""
 
     def __init__(
         self,
@@ -230,7 +236,7 @@ class _Code:
         for at, line in code:
             before = self._blob[max(0, at - 40) : at]
             tied = _ON_OBJECT.search(before) or _SUBSCRIBED.search(before)
-            out.append(Mention(self._path, line, bare=not tied))
+            out.append(Mention(self._path, line, bare=not tied, called=self._is_called(name, at)))
         return out
 
     def _is_called(self, name: bytes, at: int) -> bool:
@@ -257,7 +263,7 @@ def _take(places: list[tuple[int, int]], fits: Callable[[int, int], bool]) -> No
 
 
 def _in_text(path: str, blob: bytes, name: bytes, spots: list[int]) -> list[Mention]:
-    """The places of a name in a file that is not C#: any in markup, a path or a whole value elsewhere."""
+    """The places of a name in a file of another kind: any in markup, a path or a whole value elsewhere."""
     markup = path.lower().endswith(_MARKUP)
     compound = _LOOKS_COMPOUND.search(name.strip(b"_")) is not None
     out: list[Mention] = []

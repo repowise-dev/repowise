@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -47,6 +48,7 @@ from .constants import (
     _PREPROCESSED_LANGUAGES,
     never_flag_path,
 )
+from .csharp_methods import CSharpMethods
 from .csharp_reachability import (
     Discovered,
     build_csharp_named_files,
@@ -90,6 +92,7 @@ from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
 )
 from .go_name_uses import drop_go_package_uses
 from .godot_scripts import computed_loads
+from .java_methods import JavaMethods
 from .jvm_reflections import drop_reflections_findings
 from .kotlin_multiplatform import settle_platform_declarations
 from .load_time_calls import mark_load_time_calls
@@ -417,7 +420,10 @@ class DeadCodeAnalyzer:
             # After the settling, which reads names for the other kinds: this pass
             # searches them itself, member by member.
             if cfg.get("detect_unused_methods", True):
-                findings += UnusedMethodPass(self).run(dynamic_patterns, whitelist)
+                findings += UnusedMethodPass(self, CSharpMethods).run(dynamic_patterns, whitelist)
+                # Off until a hand-read sample on unseen repositories clears the bar.
+                if cfg.get("detect_java_methods", False):
+                    findings += UnusedMethodPass(self, JavaMethods).run(dynamic_patterns, whitelist)
                 if on_step:
                     on_step("unused_methods")
 
@@ -545,13 +551,18 @@ class DeadCodeAnalyzer:
         findings = demote_published_api(
             findings,
             self._published_api_languages(findings, type_names),
-            BuildFacts(repo_root=self._repo_root, dotnet_index=self._dotnet_index),
+            self._build_facts,
         )
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
         findings = apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
         findings = withhold_handed_on_modules(findings, self.graph, self._parsed_files, self._source_map)
         return withhold_hooked_classes(findings, self._parsed_files, self._source_map)
+
+    @cached_property
+    def _build_facts(self) -> BuildFacts:
+        """The build files of the repository, read once for every pass that asks what it publishes."""
+        return BuildFacts(repo_root=self._repo_root, dotnet_index=self._dotnet_index)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges."""

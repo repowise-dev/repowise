@@ -580,3 +580,13 @@ def test_production_language_counts_reads_the_stored_origin_before_the_path():
     out = production_language_counts(rows, origins)
     assert out == {"python": 2, "typescript": 1}
     assert list(out) == ["python", "typescript"]
+
+
+def test_coverage_line_says_java_methods_were_judged_only_when_they_were() -> None:
+    from repowise.core.analysis.dead_code.serving import coverage_line
+
+    usual = coverage_line({"java": 3}, private_listed=False, private_opt_in=None)
+    asked = coverage_line({"java": 3}, private_listed=False, private_opt_in=None, java_methods=True)
+    assert usual is not None and asked is not None
+    assert "Not judged: methods" in usual and "Java methods" not in usual
+    assert "Java methods. Not judged: " in asked and "Not judged: methods" not in asked

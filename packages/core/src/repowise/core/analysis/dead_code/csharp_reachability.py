@@ -53,11 +53,11 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 from ...ingestion.resolvers.dotnet.namespace_map import STRING_OR_COMMENT_PATTERN
-from ...ingestion.type_names import bare_type_name
 from .constants import VIEW_COMMENT, VIEW_SUFFIXES, never_flag_match
 from .csharp_scans import TAG_HELPER_CONTRACT, read_scans
 from .decorator_rules import attribute_names, unknown_mark
 from .file_reachability import CSHARP_SUFFIX, has_dependency_importer
+from .method_families import heritage_names
 
 #: Sources a C# type can be named from. ``.vb`` because a mixed solution can
 #: use a C# project's types; the markup forms because they name types as
@@ -165,7 +165,6 @@ _COM_VISIBLE = re.compile(
 #: to the whole list, so ComVisible in it never marks the type. ``global::`` is a
 #: qualifier, not a target.
 _NON_TYPE_TARGET = re.compile(r"\s*(?!type\b)[A-Za-z_]\w*\s*:(?!:)")
-_HERITAGE_EDGE_TYPES: frozenset[str] = frozenset({"extends", "implements"})
 
 
 def _code_only(blob: bytes) -> bytes:
@@ -539,30 +538,6 @@ def _com_visible(data: dict) -> bool:
     )
 
 
-def _heritage_names(graph: Any, parsed_files: Mapping[str, Any]) -> dict[tuple[str, str], set[str]]:
-    """``{(file, type name): its base type names}`` for C# types.
-
-    Read from the parsed relations as well as the graph's heritage edges: the
-    resolver leaves a generic base (``IRemoteMetadataProvider<Episode,
-    EpisodeInfo>``) unresolved when the name has generic and plain
-    declarations, and that is exactly the plugin interface shape.
-    """
-    out: dict[tuple[str, str], set[str]] = {}
-    for path, parsed in parsed_files.items():
-        if path.endswith(CSHARP_SUFFIX):
-            for rel in getattr(parsed, "heritage", ()) or ():
-                out.setdefault((path, rel.child_name), set()).add(bare_type_name(rel.parent_name))
-    for child, parent, edge in graph.edges(data=True):
-        if edge.get("edge_type") not in _HERITAGE_EDGE_TYPES:
-            continue
-        data = graph.nodes.get(child, {})
-        if data.get("language") == "csharp" and data.get("name"):
-            name = graph.nodes.get(parent, {}).get("name")
-            if name:
-                out.setdefault((data.get("file_path") or "", data["name"]), set()).add(name)
-    return out
-
-
 def _class_key(data: dict) -> tuple[str, str]:
     return (data.get("file_path") or "", data.get("name") or "")
 
@@ -629,7 +604,7 @@ def scanned_implementations(
     the walk meets is followed to its contract (:data:`_LIBRARY_HERITAGE`).
     """
     types = list(_csharp_types(graph))
-    heritage = _heritage_names(graph, parsed_files or {})
+    heritage = heritage_names(graph, parsed_files or {}, "csharp", CSHARP_SUFFIX)
     by_name = _parents_by_name(heritage)
 
     def spellings(attributes: AbstractSet[str]) -> set[str]:

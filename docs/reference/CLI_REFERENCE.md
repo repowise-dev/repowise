@@ -650,6 +650,7 @@ repowise dead-code --safe-only --min-confidence 0.8 --repo backend
 | `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package`. | all |
 | `--format` | `table`, `json`, `md`. | `table` |
 | `--include-internals` / `--no-include-internals` | Private/underscore symbols. | off |
+| `--include-java-methods` / `--no-include-java-methods` | Preview: unused Java methods, for review only. Analyzes the working tree live. | off |
 | `--include-zombie-packages` / `--no-include-zombie-packages` | Unused declared packages. | on |
 | `--no-unreachable` | Skip unreachable files. | off |
 | `--no-unused-exports` | Skip unused exports. | off |

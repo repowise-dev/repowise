@@ -278,6 +278,20 @@ attribute, an outside base class, a delegate, a config value or a Unity scene.
 C# methods are never `safe_to_delete`. Every rule is in
 [Unused methods](../architecture/dead-code.md#unused-methods).
 
+### Java methods (preview)
+
+`repowise dead-code --include-java-methods` also lists unused Java methods. It is
+off by default: the index, `get_dead_code`, the dashboard and every count leave
+them out, so this run analyzes the working tree live. Each one is for review,
+never `safe_to_delete`.
+
+The rules for C# apply, and a few more hold a Java method back: an annotation
+that may have a reader, a type marked for a container, mapper or serializer, a
+getter or setter of a field, a name written in Kotlin, XML, a template or a
+config file, and the open methods of a module that publishes. An unused interface
+or base method is listed once, and its reason names the overrides to remove with
+it. When that set is not certain, none of them is listed.
+
 ### Salesforce Apex
 
 Apex has no imports, so classes and methods are judged by name. A class or method
@@ -306,6 +320,7 @@ and no Apex finding is safe to delete. The rules are in
 | `--kind KIND` | all | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method` or `zombie_package`. Overrides the toggles below. |
 | `--format` | `table` | `table`, `json` or `md`. |
 | `--include-internals` / `--no-include-internals` | off | Report unused private symbols. |
+| `--include-java-methods` / `--no-include-java-methods` | off | Preview: also report [unused Java methods](#java-methods-preview). Runs live. |
 | `--include-zombie-packages` / `--no-include-zombie-packages` | on | Report packages nothing else imports. |
 | `--no-unreachable` | off | Skip unreachable-file findings. |
 | `--no-unused-exports` | off | Skip unused-export findings. |

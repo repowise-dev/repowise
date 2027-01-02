@@ -443,11 +443,11 @@ def _private_clause(judged: list[str], listed: bool, opt_in: str | None) -> str:
     return f"other private symbols unless {opt_in}" + (f" (never {never})" if never else "")
 
 
-def _unjudged_members(judged: list[str]) -> list[str]:
+def _unjudged_members(judged: list[str], methods: Mapping[str, str]) -> list[str]:
     """What no pass judges, each with its languages when only some skip it."""
     groups = []
     for word, kinds in _MEMBER_GROUPS:
-        methods_pass = _JUDGED_METHODS if word == "methods" else ()
+        methods_pass = methods if word == "methods" else ()
         langs = [
             lang
             for lang in judged
@@ -469,33 +469,43 @@ def _group(word: str, langs: list[str], judged: list[str]) -> list[str]:
     return [word if len(langs) == len(judged) else f"{word} ({labels})"]
 
 
-def _judged_sentence(judged: list[str], private_listed: bool, private_opt_in: str | None) -> str:
+def _judged_sentence(
+    judged: list[str],
+    private_listed: bool,
+    private_opt_in: str | None,
+    methods: Mapping[str, str],
+) -> str:
     named = ", ".join(language_label(lang) for lang in judged[:_COVERAGE_LANGUAGES_SHOWN])
     if (extra := len(judged) - _COVERAGE_LANGUAGES_SHOWN) > 0:
         named += f" and {extra} more"
-    groups = _unjudged_members(judged)
+    groups = _unjudged_members(judged, methods)
     members = ", ".join(groups[:-1]) + " and " + groups[-1]
     private = _private_clause(judged, private_listed, private_opt_in)
-    methods = "".join(f", {_JUDGED_METHODS[lang]}" for lang in judged if lang in _JUDGED_METHODS)
+    judged_methods = "".join(f", {methods[lang]}" for lang in judged if lang in methods)
     return (
-        f"Judged for {named}: unreachable files, unused exports, zombie packages{methods}. "
+        f"Judged for {named}: unreachable files, unused exports, zombie packages{judged_methods}. "
         f"Not judged: {members}" + (f"; {private}." if private else ".")
     )
 
 
 def coverage_line(
-    languages: Mapping[str, int], *, private_listed: bool, private_opt_in: str | None
+    languages: Mapping[str, int],
+    *,
+    private_listed: bool,
+    private_opt_in: str | None,
+    java_methods: bool = False,
 ) -> str | None:
     """Which kinds were judged for the repo's *languages* (``{language:
     production files}``, most files first) and what no pass judges, so a short
     or empty list never reads as a clean bill for code the analysis never
     looked at. *private_listed* says whether this reply lists unused private
     symbols, and *private_opt_in* names the switch that would, or ``None`` when
-    the surface never lists them. ``None`` with no language either judged or
-    exempt.
+    the surface never lists them. *java_methods* says the run was asked to judge
+    Java methods too, which a reader of the index never was. ``None`` with no language either judged or exempt.
     """
+    methods = _JUDGED_METHODS | ({"java": "Java methods"} if java_methods else {})
     judged = judged_split(languages)[0]
-    sentences = [_judged_sentence(judged, private_listed, private_opt_in)] if judged else []
+    sentences = [_judged_sentence(judged, private_listed, private_opt_in, methods)] if judged else []
     if line := not_judged_line(languages):
         sentences.append(line)
     return " ".join(sentences) or None

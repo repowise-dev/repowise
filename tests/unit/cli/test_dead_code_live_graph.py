@@ -89,3 +89,23 @@ def test_health_recompute_builds_the_same_graph(tmp_path: Path) -> None:
 
     graph = graph_builder.graph()
     assert graph.has_edge("src/app/main.py", "src/app/commands/status_cmd.py")
+
+
+def test_unused_java_methods_are_listed_only_when_asked_for(tmp_path: Path) -> None:
+    (tmp_path / "Box.java").write_text("class Box {\n  void lost() { }\n}\n")
+
+    def run(*args: str) -> str:
+        args = (str(tmp_path), "--no-workspace", "--min-confidence", "0.0", *args)
+        result = CliRunner().invoke(dead_code_command, list(args))
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    for args in ((), ("--kind", "unused_method")):
+        assert "unused_method" not in run("--format", "md", *args)
+    asked = run("--format", "md", "--kind", "unused_method", "--include-java-methods")
+    assert "- [unused_method] `lost`: Method 'lost' of 'Box' is not used" in asked
+    assert "Dead code on Java: preview, not measured: unused methods" in asked
+    assert "cleanup-ready" not in asked
+    # The option adds to the method list, it never turns that list on.
+    exports = run("--format", "md", "--kind", "unused_export", "--include-java-methods")
+    assert "unused_method" not in exports

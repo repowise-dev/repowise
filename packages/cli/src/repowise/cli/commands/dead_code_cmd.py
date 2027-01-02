@@ -61,13 +61,15 @@ _KIND_SWITCH = {
 }
 
 
-def _live_reason(min_confidence: float) -> str | None:
+def _live_reason(min_confidence: float, java_methods: bool) -> str | None:
     """Why the stored findings cannot answer this request, or ``None`` if they can.
 
     An index behind HEAD still answers, with a note, as ``health`` and
     ``get_dead_code`` do: the live analysis re-parses the whole tree, minutes
     on a large repository, for a read command.
     """
+    if java_methods:
+        return "the index holds no unused Java methods"
     if min_confidence < _STORED_FLOOR:
         return (
             f"--min-confidence {min_confidence:g} is below the {_STORED_FLOOR:g} "
@@ -167,6 +169,7 @@ def _coverage(languages: dict[str, int], config: dict) -> str | None:
         languages,
         private_listed=bool(config["detect_unused_internals"]),
         private_opt_in="--include-internals",
+        java_methods=config["detect_java_methods"],
     )
 
 
@@ -325,6 +328,11 @@ def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen
     help="Detect unused private symbols (higher false-positive rate, off by default).",
 )
 @click.option(
+    "--include-java-methods/--no-include-java-methods",
+    default=False,
+    help="Preview: detect unused Java methods, for review only. Runs the analysis live.",
+)
+@click.option(
     "--include-zombie-packages/--no-include-zombie-packages",
     default=True,
     help="Detect monorepo packages with no external importers (on by default).",
@@ -369,6 +377,7 @@ def dead_code_command(
     kind: str | None,
     fmt: str,
     include_internals: bool,
+    include_java_methods: bool,
     include_zombie_packages: bool,
     no_unreachable: bool,
     no_unused_exports: bool,
@@ -419,8 +428,9 @@ def dead_code_command(
     if kind:
         # --kind overrides the individual detection flags to focus on one type
         config.update({switch: kind == name for name, switch in _KIND_SWITCH.items()})
+    config["detect_java_methods"] = include_java_methods and config["detect_unused_methods"]
 
-    reason = _live_reason(min_confidence)
+    reason = _live_reason(min_confidence, config["detect_java_methods"])
     report = None if reason else run_async(_read_stored(repo_path, config, notices))
     if report is None:
         if reason:
@@ -456,9 +466,17 @@ def dead_code_command(
     # Production code in no judged language: an empty list is no clean bill.
     judged, not_judged = judged_split(languages)
     unjudged = not findings and not judged and bool(not_judged)
+    previews = preview_lines(
+        "dead_code",
+        findings,
+        kind="kind",
+        get=lambda f, k: f.kind.value if k == "kind" else getattr(f, k),
+    )
+    # The other formats name the preview only to a reader who asked for one.
+    asked = previews if config["detect_java_methods"] else []
     if fmt == "json":
         # The output is a bare list, so what it leaves out goes to stderr.
-        for line in [*held_back, *([coverage] if coverage else [])]:
+        for line in [*asked, *held_back, *([coverage] if coverage else [])]:
             notices.print(f"[dim]{line}[/dim]")
 
     if fmt == "json":
@@ -491,7 +509,7 @@ def dead_code_command(
             safe = f", {_verdict_word(f)}"
             name = f"`{f.symbol_name}`" if f.symbol_name else f"`{f.file_path}`"
             click.echo(f"- [{f.kind.value}] {name}: {f.reason} ({f.confidence:.0%}){safe}")
-        for line in held_back:
+        for line in [*asked, *held_back]:
             click.echo(f"\n> {line}")
         if coverage:
             click.echo(f"\n> {coverage}")
@@ -519,12 +537,7 @@ def dead_code_command(
         )
 
     console.print(table)
-    for line in preview_lines(
-        "dead_code",
-        findings,
-        kind="kind",
-        get=lambda f, k: f.kind.value if k == "kind" else getattr(f, k),
-    ):
+    for line in previews:
         console.print(f"[dim]{line}[/dim]")
     tiers = ", ".join(
         f"{tier} {tier_counts[tier]}" for tier in TIER_FLOORS if tier_counts[tier]
