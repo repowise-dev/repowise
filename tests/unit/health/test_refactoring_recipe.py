@@ -101,6 +101,7 @@ def test_break_cycle_is_advisory_and_unaudited_types_say_so() -> None:
     assert build_recipe(_PLANS["extract_method_typed"])["advisory"] is False
     move = build_recipe(_PLANS["move_method_unaudited"])
     assert "kind_unaudited" in _kinds(move)
+    assert "kind_unaudited" in _kinds(build_recipe({"refactoring_type": "extract_helper"}))
     assert "kind_unaudited" not in _kinds(cycle)
 
 

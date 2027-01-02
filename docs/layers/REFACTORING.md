@@ -105,7 +105,7 @@ key, MCP returns `error: "no_provider"`.
 |------|---------------------|
 | **Extract Class** | The groups of methods and fields that leave an incohesive or god class for classes of their own, what stays, and how the new classes are wired in. |
 | **Extract Method** | A line span to lift out of a long or complex function, with the helper's parameters and return value. |
-| **Extract Helper** | Every occurrence of a duplicated block and where the shared helper belongs. When one copy is already a whole function, the other sites get the call that replaces them. |
+| **Extract Helper** | Every occurrence of a duplicated block and where the shared helper belongs. Held back while it is rebuilt: no surface lists or counts these plans. |
 | **Move Method** | A method that works on a parameter's class more than its own, the class it belongs in, and which parameter becomes the instance. |
 | **Break Cycle** | The smallest set of import edges to invert to break a runtime dependency cycle. Advisory: see below. |
 | **Split File** | The files an oversized module splits into, which symbols go where, and the import edits in each dependent. |
@@ -117,7 +117,7 @@ symbols into new files, so it seldom applies where a file holds one type (most
 Java, C# and Apex files), which routes to Extract Class instead, and never to a
 COBOL program, whose paragraphs share one WORKING-STORAGE and run through
 `PERFORM ... THRU`. A COBOL program gets Extract Paragraph (an Extract Method
-plan) and Extract Helper.
+plan).
 
 Each detector reports nothing when a signal it needs is missing, so a gap means
 "no suggestion", never a guessed one. The per-file detectors skip a file whose
@@ -235,6 +235,8 @@ Most plans answer a health finding, so per-path marker rules in
   language, Move Method and Split File have less to work with.
 - Generated code depends on the model you configure. The self-checks catch some
   structural mistakes, not behavior changes. Review and test the diff.
+- **Extract Helper** is held back: its plans could not be applied as written. Duplicated
+  code still counts in the health scores.
 - Refactoring plans have no published accuracy benchmark.
 
 ## Where it shows up

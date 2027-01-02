@@ -24,6 +24,7 @@ from sqlalchemy import Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from ....analysis.finding_registry import excluded_types, plan_withheld
 from ....test_paths import is_test_related_path
 from ...models import (
     HealthFinding,
@@ -564,13 +565,18 @@ async def finalize_refactoring_opportunities(
             "recoverable_health": round(lead.recoverable_health, 3),
             "status": statuses.get(lead.opportunity_id, "open"),
         }
+    withheld = excluded_types()
     await _write_summary(
         session,
         repository_id,
         opportunities,
         statuses=statuses,
         lead_details=lead_details,
-        plan_ids={row.public_id for row in live_plans if row.public_id},
+        plan_ids={
+            row.public_id
+            for row in live_plans
+            if row.public_id and not plan_withheld(row, withheld)
+        },
         design_plan_ids={row.public_id for row in live_plans if needs_design(row)},
         analyzed_commit=analyzed_commit,
     )

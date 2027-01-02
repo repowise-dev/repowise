@@ -72,6 +72,9 @@ TypeScript splits usually need a re-export shim, flagged as `shim_required`.
 - A plan led by Move Method or Extract Class stays in the full list but is kept
   out of Fix first and the default scope until that kind passes a per-language
   review.
+- Extract Helper plans are on no list, count or Fix first item until the detector
+  is rebuilt (`extract_helper` in `finding_registry.py`). They are still stored, and
+  one asked for by id says to confirm it first. Duplication still counts in the scores.
 - A suggested helper or file name is `null` when nothing in the code anchors one,
   and a Split File or Extract Class plan with an unnamed group is held as
   `needs_design`. Code only moves within a language family.
@@ -297,8 +300,11 @@ from the Fix-first builder itself.
 
 Every plan is counted once: the rollup's `plans_total` is the steps as indexed,
 plus `evidence_total`, plus `unattached_plans_total` (plans in no opportunity,
-such as a file whose only plan is a cycle). The opportunity and step totals
-served beside it (`served_refactoring_rollup`) count the open rows the lists
+such as a file whose only plan is a cycle). Plans the finding registry holds back
+(Extract Helper) are stored but left out when the index composes the opportunities and
+writes these counts. An older index shows its old `plans_total` and
+`unattached_plans_total` until its next update with a change to index, and a stored
+opportunity is not filtered again when it is read. The opportunity and step totals served beside it (`served_refactoring_rollup`) count the open rows the lists
 hold, so held-back and triaged files are not in them. The plan list's `structural_total`
 leaves Break Cycle out, matching the opportunities; `by_type` still counts it.
 

@@ -596,8 +596,10 @@ export interface RefactoringRollupAvailable {
   steps_total: number;
   mechanical_steps_total: number;
   judgment_steps_total: number;
-  /** The plan inventory as indexed: every step, held-back ones included, + evidence +
-   *  unattached. Absent on older indexes. */
+  /** The plan inventory as indexed: every step, those on test files or a gated language
+   *  included, + evidence + unattached. Leaves out the kinds the registry hides; an
+   *  index from before a kind was hidden counts it until its next update. Absent on
+   *  older indexes. */
   plans_total?: number;
   /** Plans carried as evidence (demoted clones, advisory cycles, unnamed groups), not steps. */
   evidence_total?: number;

@@ -63,7 +63,7 @@
     <rect x="160" y="460" width="220" height="26" rx="13" fill="#ECFDF5" stroke="#6EE7B7"/>
     <text x="270" y="477" text-anchor="middle" fill="#065F46">Extract Class</text>
     <rect x="392" y="460" width="220" height="26" rx="13" fill="#ECFDF5" stroke="#6EE7B7"/>
-    <text x="502" y="477" text-anchor="middle" fill="#065F46">Extract Helper</text>
+    <text x="502" y="477" text-anchor="middle" fill="#065F46">Extract Method</text>
     <rect x="624" y="460" width="220" height="26" rx="13" fill="#ECFDF5" stroke="#6EE7B7"/>
     <text x="734" y="477" text-anchor="middle" fill="#065F46">Move Method</text>
     <rect x="856" y="460" width="220" height="26" rx="13" fill="#ECFDF5" stroke="#6EE7B7"/>
