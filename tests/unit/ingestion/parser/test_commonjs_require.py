@@ -309,6 +309,7 @@ def test_a_require_parameter_is_nodes_unless_it_has_a_default(
     [
         "const require = createRequire(import.meta.url);\n",
         "const require = createRequire(__filename);\n",
+        "const require = makeRequire(import.meta.url);\n",
         "const require: NodeRequire = module.createRequire(import.meta.url);\n",
         "declare const require: any;\n",
         "const $require = custom;\n",
