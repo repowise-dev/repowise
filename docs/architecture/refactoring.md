@@ -175,8 +175,13 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   Rust helper takes the names a format string captures (`"{name}"`) and the
   outer name a shadowing `let` reads in its own initializer. A C# span is not
   offered when it uses a `ref` or `out` name without returning it
-  (`by_ref_lost`), or when it awaits and its helper would take or return a
-  `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`). A C or C++ span is not
+  (`by_ref_lost`), when it awaits and its helper would take or return a
+  `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`), when its helper would
+  take or return a local whose initializer shows an anonymous type (`new { }`,
+  or a query or LINQ call over one; the result of another method is not read)
+  (`anonymous_type`), or when it uses a local function declared outside it
+  that it does not take as a `Func` or `Action` parameter (`local_function`).
+  That parameter is not checked for `Span<T>` types, which need C# 13. A C or C++ span is not
   offered when it takes `sizeof` of a local array the helper would receive as
   a parameter, where the array is only a pointer (`array_decays`). A Java span
   is not offered when its helper would take or return a name a pattern
