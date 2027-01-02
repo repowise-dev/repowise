@@ -989,7 +989,7 @@ export function DeadCodeRenderer({ data }: { data: DeadCodeArtifactData }) {
           value={formatNumber(data.summary.total_findings)}
         />
         <StatRow
-          label="Candidate lines"
+          label="Lines safe to delete"
           value={formatNumber(data.summary.deletable_lines)}
         />
       </div>
@@ -1049,7 +1049,7 @@ function DeadCodeRow({
         {showLines && typeof finding.lines === "number" && (
           <> · {finding.lines} lines</>
         )}
-        {finding.safe_to_delete && <> · cleanup-ready</>}
+        {finding.safe_to_delete ? " · safe to delete" : " · for review"}
       </div>
       <p className="text-xs text-[var(--color-text-secondary)] mt-1 line-clamp-2">
         {finding.reason}

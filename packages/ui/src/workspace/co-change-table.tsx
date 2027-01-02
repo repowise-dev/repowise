@@ -163,9 +163,7 @@ const CoChangeRow = React.memo(function CoChangeRow({ cc, compact, selected, onS
  * fixed-height scroller left the page empty below it. Rows are memoised
  * instead. If the endpoint ever serves thousands, window it again.
  *
- * No strength bar: in a list sorted by strength, neighbouring rows differ by a
- * point or two, so a bar per row repeats one shape. The figure is exact and
- * aligns.
+ * No strength bar: the figure is exact and aligns, and the list is not sorted by it.
  */
 export function CoChangeTable({ coChanges, compact = false, onSelect, selectedKey }: CoChangeTableProps) {
   if (coChanges.length === 0) {

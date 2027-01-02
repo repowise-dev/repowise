@@ -88,7 +88,7 @@ _EXTENDS_STRING_RE = re.compile(r"""\bextends\s*:\s*["'`]([^"'`\n]+)["'`]""")
 _STR_LITERAL_RE = re.compile(r"""["'`]([^"'`\n]+)["'`]""")
 # Read by ``resolvers/nuxt.py``; kept here so the list below stays complete.
 PATH_PREFIX_OFF_RE = re.compile(r"\bpathPrefix\s*:\s*false\b")
-COMPONENTS_KEY_RE = re.compile(r"(?m)^\s*components\s*:")
+COMPONENTS_KEY_RE = re.compile(r"(?m)^[^\S\n]*components\s*:")
 
 #: Everything a reader looks for in the text of a ``nuxt.config``, beside :func:`_nuxt_dirs`.
 _CONFIG_READS = (

@@ -260,7 +260,7 @@ def _code(text: str) -> str:
 
 # The section ends at the next one, the Next line, the footer or the page's end.
 _SECTION = re.compile(
-    rf"\n*^## {STARTS_HEADING}$.*?(?=\n## |\nNext: \*\*|\n---\n|\Z)", re.MULTILINE | re.DOTALL
+    rf"(?:(?<!\n)\n+)?^## {STARTS_HEADING}$.*?(?=\n## |\nNext: \*\*|\n---\n|\Z)", re.MULTILINE | re.DOTALL
 )
 
 

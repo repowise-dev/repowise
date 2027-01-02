@@ -216,19 +216,19 @@ def _is_listing(path: str) -> bool:
     )
 
 
-def _is_metadata_record(lowered: str) -> bool:
+def is_metadata_record(lowered: str) -> bool:
     # mdapi custom metadata records are ``customMetadata/<Type>.<Record>.md``.
     return lowered.endswith(".md") and "/custommetadata/" in f"/{lowered}"
 
 
 def _is_doc(path: str) -> bool:
     lowered = path.lower()
-    return lowered.endswith(_PROSE_SUFFIXES) and not _is_metadata_record(lowered)
+    return lowered.endswith(_PROSE_SUFFIXES) and not is_metadata_record(lowered)
 
 
 def _is_metadata(path: str) -> bool:
     lowered = path.lower()
-    return lowered.endswith(_METADATA_SUFFIXES) or _is_metadata_record(lowered)
+    return lowered.endswith(_METADATA_SUFFIXES) or is_metadata_record(lowered)
 
 
 def _mentions(blob: bytes, names: frozenset[bytes]) -> set[bytes]:

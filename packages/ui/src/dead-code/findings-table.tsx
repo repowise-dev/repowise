@@ -134,7 +134,7 @@ export function FindingsTable({
   isLoading,
 }: FindingsTableProps) {
   const [activeTab, setActiveTab] = useState<string | null>(null);
-  // "High" is the deletion-ready floor (SAFE_CONFIDENCE_THRESHOLD); "all" is
+  // "High" is the safe-to-delete floor (SAFE_CONFIDENCE_THRESHOLD); "all" is
   // whatever the host fetched.
   const [scope, setScope] = useState<ConfidenceScope>("all");
   const [query, setQuery] = useState("");
@@ -241,12 +241,6 @@ export function FindingsTable({
     setQuery("");
   };
 
-  // Mark whichever safety group is the minority, so the mark stays an exception.
-  const safeMark = useMemo(
-    () => (findings.filter((f) => f.safe_to_delete).length * 2 < findings.length ? "safe" : "review"),
-    [findings],
-  );
-
   // Rows in the active tab that the filters are hiding, for the filtered state.
   const hiddenInTab = useMemo(
     () => (effectiveTab ? findings.filter((f) => f.kind === effectiveTab).length : 0),
@@ -318,7 +312,6 @@ export function FindingsTable({
             finding={f}
             href={fileHref?.(f.file_path)}
             onNavigate={onNavigate}
-            mark={safeMark}
           />
         ),
         mobileRender: (f) => (
@@ -328,7 +321,6 @@ export function FindingsTable({
               finding={f}
               href={fileHref?.(f.file_path)}
               onNavigate={onNavigate}
-              mark={safeMark}
             />
           </span>
         ),
@@ -423,7 +415,6 @@ export function FindingsTable({
     onGeneratePrompt,
     onPatch,
     current,
-    safeMark,
   ]);
 
   const openFile =
@@ -457,7 +448,7 @@ export function FindingsTable({
               {
                 value: "high",
                 label: "High only",
-                hint: `${Math.round(DEAD_CODE_CONFIDENCE.HIGH * 100)}% or higher, the deletion-ready floor`,
+                hint: `${Math.round(DEAD_CODE_CONFIDENCE.HIGH * 100)}% or higher, the least for safe to delete`,
               },
             ]}
           />

@@ -461,7 +461,9 @@ async def _settle_history(
     if repo_path is not None:
         with timed(timings, "persist.health.history"):
             try:
-                await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
+                # Its reads too: on Postgres a failed one would fail the whole health write.
+                async with session.begin_nested():
+                    await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
             except Exception as exc:
                 # Never fails the run: the next update re-derives the whole thing
                 # from the stored git metadata, so nothing is stranded behind.

@@ -95,7 +95,7 @@ def _is_fast_index(repo_path: str) -> bool:
     """
     try:
         state = json.loads((Path(repo_path) / ".repowise" / "state.json").read_text("utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     return isinstance(state, dict) and state.get("git_tier") == "essential"
 

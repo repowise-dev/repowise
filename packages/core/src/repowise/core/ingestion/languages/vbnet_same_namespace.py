@@ -39,12 +39,12 @@ if TYPE_CHECKING:
 # ``Imports Foo.Bar`` / ``Imports Global.Foo.Bar`` (not the aliased form).
 # ``[^\W\d]`` rather than ``[A-Za-z_]``: VB.NET identifiers are Unicode.
 _IMPORTS_NS_RE = re.compile(
-    r"^\s*Imports\s+(?:Global\.)?([^\W\d][\w.]*)\s*$", re.IGNORECASE | re.MULTILINE
+    r"^[^\S\n]*Imports\s+(?:Global\.)?([^\W\d][\w.]*)\s*$", re.IGNORECASE | re.MULTILINE
 )
 
 # ``Imports Alias = Foo.Bar.Baz`` — the alias name shadows bare identifiers.
 _IMPORTS_ALIAS_RE = re.compile(
-    r"^\s*Imports\s+([^\W\d]\w*)\s*=", re.IGNORECASE | re.MULTILINE
+    r"^[^\S\n]*Imports\s+([^\W\d]\w*)\s*=", re.IGNORECASE | re.MULTILINE
 )
 
 # VB intrinsic type names and the ``My`` root, on top of the shared BCL set.

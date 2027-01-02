@@ -77,9 +77,9 @@ def test_distill_runs_a_pipeline_passed_as_one_token(repo_cwd: Path) -> None:
     """
     script = (
         "for i in range(40): "
-        "print('Requirement already satisfied: pkg%d in /venv/site-packages' % i)\n"
+        "print('2026-01-02 10:00:%02d INFO worker: polled queue, nothing to do' % i)\n"
         "print('ZZZDROPME')\n"
-        "print('Successfully installed flask-3.1.0')"
+        "print('2026-01-02 10:01:00 ERROR worker: queue closed')"
     )
     pipeline = f"{shlex.quote(sys.executable)} -c {shlex.quote(script)} | grep -v ZZZDROPME"
 
@@ -89,7 +89,7 @@ def test_distill_runs_a_pipeline_passed_as_one_token(repo_cwd: Path) -> None:
     # Proof the pipe ran: only grep could have dropped this line.
     assert "ZZZDROPME" not in result.output
     # Proof distill still distilled what came back out of it.
-    assert "Successfully installed flask-3.1.0" in result.output
+    assert "ERROR worker: queue closed" in result.output
     refs = parse_marker_refs(result.output)
     assert refs, f"no recoverable marker in:\n{result.output}"
     assert CliRunner().invoke(expand_command, [refs[0]]).exit_code == 0

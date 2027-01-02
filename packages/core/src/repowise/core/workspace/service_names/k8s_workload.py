@@ -24,8 +24,8 @@ from .k8s_service import MANIFEST_FOLDERS
 from .yaml_docs import load_yaml_docs
 
 _KINDS = frozenset({"Deployment", "StatefulSet", "DaemonSet", "CronJob", "Job"})
-_KIND_RE = re.compile(rf"^\s*(?:- )?kind:\s*(?:{'|'.join(sorted(_KINDS))})\b", re.MULTILINE)
-_CONTROL_RE = re.compile(r"^\s*\{\{.*?\}\}\s*$", re.MULTILINE)
+_KIND_RE = re.compile(rf"^[^\S\n]*(?:- )?kind:\s*(?:{'|'.join(sorted(_KINDS))})\b", re.MULTILINE)
+_CONTROL_RE = re.compile(r"^[^\S\n]*\{\{.*?\}\}\s*$", re.MULTILINE)
 # One not closed on its line takes the rest of it, so no line is scanned again from each opening.
 _EXPRESSION_RE = re.compile(r"\{\{.*?(?:\}\}|$)", re.MULTILINE)
 _UNKNOWN = "$value"

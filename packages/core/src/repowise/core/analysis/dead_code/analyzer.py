@@ -14,7 +14,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from pathlib import Path
@@ -116,6 +116,7 @@ from .passes.unused_methods import UnusedMethodPass
 from .passes.zombie_packages import ZombiePackagePass
 from .published_api import BuildFacts, demote_published_api
 from .python_class_hooks import withhold_hooked_classes
+from .python_module_reads import withhold_handed_on_modules
 from .risk_factors import (
     RISK_CAP_CONFIDENCE,
     Doubt,
@@ -173,6 +174,35 @@ _UNINDEXED_SPECIFIER_RE = re.compile(rb"""["'](?:\.{1,2}/|[@~]/)*([\w@-][\w@.-]*
 
 
 logger = structlog.get_logger(__name__)
+
+
+def unread_texts(
+    repo_root: Path | None, files: Iterable[tuple[str, str]], pages_too: bool = False
+) -> Iterator[tuple[str, bytes, bool]]:
+    """``(path, text, is_template)`` of each of the skipped *files*, within the read budget.
+
+    *pages_too* also reads a page skipped as minified (one long inline
+    script line), whose script tags still load files.
+    """
+    if repo_root is None:
+        return
+    budget = _UNINDEXED_SCAN_TOTAL_BYTES
+    for rel_path, reason in files:
+        # A minified bundle is the one skipped file that must NOT be read.
+        # It is machine-packed and carries its whole dependency tree
+        # inlined, so a single 700 KB vendor bundle contributes tens of
+        # thousands of identifiers and would clamp most of the report.
+        if reason == "minified" and not (pages_too and rel_path.lower().endswith(PAGE_SUFFIXES)):
+            continue
+        if budget <= 0:
+            break
+        try:
+            with open(repo_root / rel_path, "rb") as handle:
+                blob = handle.read(min(_UNINDEXED_SCAN_PER_FILE_BYTES, budget))
+        except OSError:
+            continue
+        budget -= len(blob)
+        yield rel_path, blob, reason == TEMPLATE_REASON
 
 
 class DeadCodeAnalyzer:
@@ -520,6 +550,7 @@ class DeadCodeAnalyzer:
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
         findings = apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
+        findings = withhold_handed_on_modules(findings, self.graph, self._parsed_files, self._source_map)
         return withhold_hooked_classes(findings, self._parsed_files, self._source_map)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
@@ -679,30 +710,7 @@ class DeadCodeAnalyzer:
         return texts
 
     def _unread_texts(self, pages_too: bool = False) -> Iterator[tuple[str, bytes, bool]]:
-        """``(path, text, is_template)`` of each skipped file, within the read budget.
-
-        *pages_too* also reads a page skipped as minified (one long inline
-        script line), whose script tags still load files.
-        """
-        if self._repo_root is None:
-            return
-        budget = _UNINDEXED_SCAN_TOTAL_BYTES
-        for rel_path, reason in self._unindexed_source_files:
-            # A minified bundle is the one skipped file that must NOT be read.
-            # It is machine-packed and carries its whole dependency tree
-            # inlined, so a single 700 KB vendor bundle contributes tens of
-            # thousands of identifiers and would clamp most of the report.
-            if reason == "minified" and not (pages_too and rel_path.lower().endswith(PAGE_SUFFIXES)):
-                continue
-            if budget <= 0:
-                break
-            try:
-                with open(self._repo_root / rel_path, "rb") as handle:
-                    blob = handle.read(min(_UNINDEXED_SCAN_PER_FILE_BYTES, budget))
-            except OSError:
-                continue
-            budget -= len(blob)
-            yield rel_path, blob, reason == TEMPLATE_REASON
+        return unread_texts(self._repo_root, self._unindexed_source_files, pages_too)
 
     def _clamp_for_unindexed_importers(
         self, findings: list[DeadCodeFindingData]

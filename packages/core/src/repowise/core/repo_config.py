@@ -137,9 +137,9 @@ def load_repo_config(repo_path: Path | str) -> dict[str, Any]:
     except UnicodeDecodeError as exc:
         raise RepoConfigError(f"Could not parse {config_path}: {exc}") from exc
     try:
-        import yaml  # type: ignore[import-untyped]
+        from repowise.core.config_text import load_yaml
 
-        result = yaml.safe_load(text) or {}
+        result = load_yaml(text, config_path) or {}
         if not isinstance(result, dict):
             raise RepoConfigError(
                 f"Could not parse {config_path}: expected a YAML mapping, "
@@ -356,7 +356,7 @@ def carry_config_fingerprints(repo_path: Path | str, before: tuple[str, dict[str
     state_path = get_repowise_dir(repo_path) / "state.json"
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return
     if isinstance(state, dict) and move_config_fingerprints(state, repo_path, before):
         atomic_write_text(state_path, json.dumps(state, indent=2))

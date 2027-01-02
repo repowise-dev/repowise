@@ -13,7 +13,9 @@ A refusal must be visible to the caller as its own channel, distinct from both
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -51,7 +53,7 @@ async def test_a_refusal_is_its_own_channel_not_a_failed_step(repo):
         skipped: list[str] = []
         refusals: list[str] = []
         await prune_deleted_files(
-            object(),
+            SimpleNamespace(begin_nested=nullcontext),
             "repo-id",
             repo,
             _GraphStub(),

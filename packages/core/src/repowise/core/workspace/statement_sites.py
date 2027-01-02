@@ -586,7 +586,7 @@ def _names_uncalled(text: str, name: str) -> bool:
 def _may_serve(text: str, name: str) -> bool:
     """Whether *text* defines, assigns or imports *name*."""
     word = re.escape(name)
-    serves = rf"(?:class|def)\s+{word}\b|^\s*{word}\s*[:=]|\bimport\b[^\n]*(?:\b{word}\b|\*)"
+    serves = rf"(?:class|def)\s+{word}\b|^[^\S\n]*{word}\s*[:=]|\bimport\b[^\n]*(?:\b{word}\b|\*)"
     return (name in text or "*" in text) and re.search(serves, text, re.M) is not None
 
 

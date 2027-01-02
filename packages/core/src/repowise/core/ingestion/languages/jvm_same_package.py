@@ -58,11 +58,11 @@ _JVM_LANGUAGES = ("java", "kotlin", "scala")
 
 # ``import a.b.C`` / ``import static a.b.C.d`` — collect the simple type
 # name so explicitly-imported names never produce a same-package edge.
-_IMPORT_LINE_RE = re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+)", re.MULTILINE)
+_IMPORT_LINE_RE = re.compile(r"^[^\S\n]*import\s+(?:static\s+)?([\w.]+)", re.MULTILINE)
 
 # Scala brace imports: ``import a.b.{C, D => E}`` — every name inside the
 # braces (sources and rename targets alike) shadows same-package types.
-_IMPORT_BRACES_RE = re.compile(r"^\s*import\s+[\w.]+\.\{([^}]*)\}", re.MULTILINE)
+_IMPORT_BRACES_RE = re.compile(r"^[^\S\n]*import\s+[\w.]+\.\{([^}]*)\}", re.MULTILINE)
 
 # Kotlin default-import types (kotlin.*, kotlin.collections.*, kotlin.io.*,
 # kotlin.text.*, kotlin.ranges.*, kotlin.sequences.*, kotlin.annotation.*,

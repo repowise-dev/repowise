@@ -448,13 +448,13 @@ async def test_what_needs_a_look_is_counted_and_listed_on_request(setup_mcp, ses
     assert result["summary"]["need_a_look"] == 3
     assert all(t["count"] == 0 for t in result["tiers"].values())
     # An empty list is no all-clear.
-    assert "3 more need a look: min_confidence=0.4" in result["headline"]
-    assert "3 more need a look" in result["impact"]["recommendation"]
+    assert "3 less certain, for review: min_confidence=0.4" in result["headline"]
+    assert "3 less certain, for review" in result["impact"]["recommendation"]
 
     for asked in ({"min_confidence": 0.4}, {"tier": "low"}, {"min_confidence": "low"}):
         shown = await get_dead_code(**asked)
         assert shown["tiers"]["low"]["count"] == 3, asked
-        assert "more need a look" not in shown["headline"]
+        assert "less certain" not in shown["headline"]
 
 
 async def test_a_call_for_everything_is_not_told_to_ask_for_it(setup_mcp, session):
@@ -467,4 +467,4 @@ async def test_a_call_for_everything_is_not_told_to_ask_for_it(setup_mcp, sessio
     await session.commit()
     for asked in ({"min_confidence": 0.4}, {"tier": "low"}):
         result = await get_dead_code(directory="tests", **asked)
-        assert "need a look" not in result["impact"]["recommendation"], asked
+        assert "less certain" not in result["impact"]["recommendation"], asked

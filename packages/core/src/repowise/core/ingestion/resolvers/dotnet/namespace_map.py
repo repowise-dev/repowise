@@ -19,7 +19,7 @@ from pathlib import Path
 # `namespace Foo.Bar.Baz {` (block-form)
 # `namespace Foo.Bar.Baz;`  (file-scoped, C# 10+)
 _NAMESPACE_RE = re.compile(
-    r"^\s*namespace\s+([A-Za-z_][\w.]*)\s*[;{]",
+    r"^[^\S\n]*namespace\s+([A-Za-z_][\w.]*)\s*[;{]",
     re.MULTILINE,
 )
 
@@ -37,7 +37,7 @@ _NAMESPACE_RE = re.compile(
 # alternation does not include ``/`` and the modifier-soup group is
 # anchored on whitespace, not arbitrary text.
 _TYPE_DECL_RE = re.compile(
-    r"(?:^|;)\s*((?:(?:public|private|internal|protected|static|sealed|abstract|partial|"
+    r"(?:^[^\S\n]*|;\s*)((?:(?:public|private|internal|protected|static|sealed|abstract|partial|"
     r"readonly|ref|unsafe|new|file)\s+)*)"
     r"(?:class|interface|struct|enum|record(?:\s+(?:class|struct))?)\s+"
     r"([A-Za-z_]\w*)",

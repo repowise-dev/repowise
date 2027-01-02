@@ -164,7 +164,7 @@ def _parse_proto_file(
     code: str,
 ) -> tuple[str, list[_ParsedService], dict[str, list[SchemaField]]]:
     """Parse masked proto source, returning ``(package, services, messages)``."""
-    pkg_match = re.search(r"^\s*package\s+([\w.]+)\s*;", code, re.MULTILINE)
+    pkg_match = re.search(r"^[^\S\n]*package\s+([\w.]+)\s*;", code, re.MULTILINE)
     package = pkg_match.group(1) if pkg_match else ""
 
     messages = _parse_messages(code)

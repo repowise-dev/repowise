@@ -43,7 +43,7 @@ log = structlog.get_logger(__name__)
 # marks a nested type.
 _ANNOTATION = r'@[\w.:]+(?:\((?:[^()"]|"(?:\\.|[^"\\])*"|\([^()]*\))*\))?\s+'
 _TOP_LEVEL_TYPE_RE = re.compile(
-    rf"^\s*(?:{_ANNOTATION}|(?:public|private|protected)(?:\[\w+\])?\s+|internal\s+|abstract\s+"
+    rf"^[^\S\n]*(?:{_ANNOTATION}|(?:public|private|protected)(?:\[\w+\])?\s+|internal\s+|abstract\s+"
     r"|final\s+|strictfp\s+|sealed\s+|non-sealed\s+|open\s+|data\s+|value\s+|inline\s+"
     r"|case\s+|implicit\s+|expect\s+|actual\s+)*"
     r"(?:annotation\s+class|enum\s+class|fun\s+interface|@interface|class|interface|trait|enum"

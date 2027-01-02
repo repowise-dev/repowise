@@ -73,7 +73,7 @@ An accepted baseline entry or a dismissal on a typed line may need accepting aga
 
 ### 0.66.0: dead code lists what it is sure enough about
 
-`repowise dead-code`, `get_dead_code`, the API and the dashboard list findings from 0.5 confidence up, not 0.4, and every total counts that list, so totals drop. The rest is counted beside it: `N more need a look`, and `need_a_look` in the summaries.
+`repowise dead-code`, `get_dead_code`, the API and the dashboard list findings from 0.5 confidence up, not 0.4, and every total counts that list, so totals drop. The rest is counted beside it: `N less certain, for review`, and `need_a_look` in the summaries.
 
 Confidence also means something new. The date of the last commit no longer counts. A finding goes to 0.4 when something speaks against it, such as its name or path written in another file, and to 0.6 for a weaker doubt. Its evidence says which. Check scripts that pass a number:
 

@@ -101,8 +101,10 @@ def configured_mode(repo_path: Path) -> str:
             return "smart"
         import yaml
 
+        from repowise.core.config_text import load_yaml
+
         try:
-            data = yaml.safe_load(text)
+            data = load_yaml(text, ".repowise/config.yaml")
         except yaml.YAMLError:
             return "smart"
         hooks = data.get("hooks") if isinstance(data, dict) else None

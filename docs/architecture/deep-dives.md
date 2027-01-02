@@ -104,7 +104,7 @@ Files in the same package as `importlib.import_module()` or `__import__()` calls
 
 **Layer 3 — What speaks against it:**
 
-A file with zero importers might be dead, or something the graph does not see might use it. So each unreachable file starts at 0.6 and every doubt lowers it to 0.4, where the default list leaves it out and counts it as "needs a look":
+A file with zero importers might be dead, or something the graph does not see might use it. So each unreachable file starts at 0.6 and every doubt lowers it to 0.4, where the default list leaves it out and counts it as less certain, for review:
 
 ```
 its path, or a file name only it has, is written in another file

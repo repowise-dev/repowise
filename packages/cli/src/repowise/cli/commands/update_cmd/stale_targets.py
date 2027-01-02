@@ -75,56 +75,27 @@ def leave_moved_links_stale(run: UpdateRun) -> None:
     drops that list, and it reaches the pages a model writes above the file.
     """
     from repowise.cli.helpers import run_async
+    from repowise.core.pipeline.incremental import moved_links
 
-    # With the index lost the store has no links to compare with: all would look moved.
-    moved = None if run.index_lost else _files_of_moved_links(run)
+    if run.index_lost:  # The store has no links to compare with: all would look moved.
+        return
     # A run over the index alone renders no page of this wiki, its planned ones included.
     rendered = () if run.index_only else run.affected.regenerate
-    if not moved or not (left := moved.difference(rendered)):
-        return
     try:
-        run_async(_mark_file_pages(run, left))
+        run_async(
+            moved_links.leave_moved_links_stale(
+                run.repo_path, run.graph_builder, run.parsed_files, rendered=rendered
+            )
+        )
     except Exception as exc:
         run.degraded.append(f"Pages of moved imports: {exc}")
 
 
-async def _mark_file_pages(run: UpdateRun, paths: set[str]) -> None:
-    from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
-    from repowise.core.persistence.crud import get_repository_by_path
-    from repowise.core.pipeline.persist import mark_stale_pages
-
-    engine = create_engine(get_db_url_for_repo(run.repo_path))
-    try:
-        async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(run.repo_path))
-            if repo is not None:
-                await mark_stale_pages(session, repo.id, sorted(paths))
-    finally:
-        await engine.dispose()
-
-
 def _files_of_moved_links(run: UpdateRun) -> set[str] | None:
-    """The indexed files at either end of a link that moved; ``None`` when nothing tells."""
-    from repowise.core.pipeline.incremental.changes import (
-        SHORT_GRAPH,
-        GraphDelta,
-        files_with_moved_links,
-        files_with_unstored_links,
-    )
+    from repowise.cli.helpers import run_async
+    from repowise.core.pipeline.incremental.moved_links import files_of_moved_links
 
-    from .deterministic import load_stored_file_links
-
-    delta = getattr(run.graph_builder, "graph_delta", None)
-    if isinstance(delta, GraphDelta):
-        moved = files_with_moved_links(delta)
-    elif getattr(delta, "reason", None) == SHORT_GRAPH:
-        return None  # The links the graph lacks would look dropped.
-    elif (stored := load_stored_file_links(run.repo_path)) is not None:
-        moved = files_with_unstored_links(run.graph_builder.graph(), stored)
-    else:
-        return None
-    return moved & {pf.file_info.path for pf in run.parsed_files}
+    return run_async(files_of_moved_links(run.repo_path, run.graph_builder, run.parsed_files))
 
 
 def load_actionable_stale_targets(run: UpdateRun, opts: UpdateOptions) -> int:

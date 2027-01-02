@@ -13,7 +13,11 @@ from repowise.cli.commands.update_cmd import stale_targets
 from repowise.cli.commands.update_cmd.stale_targets import pages_of_moved_links
 from repowise.core.ingestion.change_detector import AffectedPages
 from repowise.core.persistence import create_engine, create_session_factory, get_session
-from repowise.core.persistence.crud import batch_upsert_graph_edges, upsert_repository
+from repowise.core.persistence.crud import (
+    batch_upsert_graph_edges,
+    batch_upsert_graph_nodes,
+    upsert_repository,
+)
 from repowise.core.persistence.database import init_db, resolve_db_url
 from repowise.core.pipeline.incremental.changes import (
     NO_SNAPSHOT,
@@ -165,6 +169,8 @@ def _store_edges(repo: Path, graph: nx.DiGraph) -> None:
                     for u, v, kind in graph.edges(data="edge_type")
                 ]
                 await batch_upsert_graph_edges(session, row.id, edges)
+                nodes = [{"node_id": node, "node_type": "file"} for node in graph]
+                await batch_upsert_graph_nodes(session, row.id, nodes)
         finally:
             await engine.dispose()
 
@@ -185,6 +191,7 @@ def test_an_unknown_delta_compares_with_the_stored_links(tmp_path: Path, added: 
 
 def test_the_first_link_of_a_repository_is_seen_without_a_delta(tmp_path: Path) -> None:
     before, after = nx.DiGraph(), nx.DiGraph([("app.py", "lib.py", {"edge_type": "imports"})])
+    before.add_nodes_from(after)
     _store_edges(tmp_path, before)
     plan = _plan(before, after, repo=tmp_path, delta=Unknown(NO_SNAPSHOT))
     assert plan.regenerate == ["app.py", "lib.py"]
@@ -215,10 +222,10 @@ def test_a_model_run_marks_the_moved_links_it_does_not_render(
     _store_edges(tmp_path, before)
     marked: list[set[str]] = []
 
-    async def mark(_run, paths):
-        marked.append(paths)
+    async def mark(_session, _repo_id, paths):
+        marked.append(set(paths))
 
-    monkeypatch.setattr(stale_targets, "_mark_file_pages", mark)
+    monkeypatch.setattr("repowise.core.pipeline.persist.mark_stale_pages", mark)
     affected = AffectedPages(regenerate=["app.py"], rename_patch=[], decay_only=[])
     stale_targets.leave_moved_links_stale(
         SimpleNamespace(

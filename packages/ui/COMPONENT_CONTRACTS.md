@@ -312,7 +312,7 @@ longer see.
 
 `FindingIdentity`, `FindingConfidence`, `FindingSafety` and
 `FindingRowActions` back the table's columns. `FindingSafety` renders nothing
-on a deletion-ready row and "Review first" plus the reason on the rest. `FindingRowActions` is separate
+on a safe-to-delete row and "For review" plus the reason on the rest. `FindingRowActions` is separate
 because it owns per-row pending/confirm state that a plain `render(row)`
 closure cannot hold; it offers resolve/ack/FP on an open finding and Reopen
 on anything already actioned. `DEAD_CODE_STATUS_LABELS` is the shared label
@@ -322,7 +322,7 @@ map for the status filter.
 
 ## `dead-code/safe-to-delete-pile` - `SafeToDeletePile`
 
-The "what do I delete" punchline: per-file rollup of the cleanup-ready
+The "what do I delete" punchline: per-file rollup of the safe-to-delete
 findings with the AI cleanup CTA.
 
 | Prop | Type | Required | Notes |
