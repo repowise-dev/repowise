@@ -100,6 +100,58 @@ def test_neighbours_are_named_by_directory_and_tests_do_not_count():
     assert facts["used_by"] == [{"area": "src/web/", "imports": 1, "names": ["place_order"]}]
 
 
+def _imports_from_view(*targets):
+    g = nx.DiGraph()
+    for target in targets:
+        g.add_edge("web/chat/view.js", target, edge_type="imports", imported_names=["x"])
+    return build_module_facts(_ctx(files=["web/chat/view.js"]), [], g)
+
+
+def test_depends_on_keeps_our_directories_and_drops_code_we_do_not_own():
+    facts = _imports_from_view(
+        "external:@hotwired/turbo",
+        "external:lodash",
+        "framework:unity:Assets/Main.unity",
+        "price.js",
+        "lib/price.js",
+    )
+
+    assert facts["depends_on"] == [
+        {"area": "(root)", "imports": 1, "names": ["x"]},
+        {"area": "lib/", "imports": 1, "names": ["x"]},
+    ]
+    assert connections_markdown(facts) == "- Depends on: the repository root, `lib/`"
+
+
+def test_packages_do_not_show_as_directories_in_how_it_connects():
+    facts = _imports_from_view("external:@hotwired/turbo", "external:lodash", "lib/price.js")
+
+    assert connections_markdown(facts) == "- Depends on: `lib/`"
+
+
+def test_scoped_packages_do_not_push_our_directories_past_the_cut():
+    facts = _imports_from_view(*(f"external:@s{n}/a" for n in range(7)), "lib/price.js")
+
+    assert [row["area"] for row in facts["depends_on"]] == ["lib/"]
+    assert "depends_on_not_shown" not in facts
+
+
+def test_a_module_importing_only_packages_has_no_depends_on_line():
+    facts = _imports_from_view("external:@hotwired/turbo", "external:lodash")
+
+    assert "depends_on" not in facts
+    assert connections_markdown(facts) is None
+
+
+def test_external_systems_are_still_listed_when_packages_are_left_out():
+    g = nx.DiGraph()
+    g.add_edge("web/chat/view.js", "external:lodash", edge_type="imports", imported_names=["x"])
+    ctx = _ctx(files=["web/chat/view.js"])
+    ctx.external_systems = [{"name": "lodash"}]
+
+    assert build_module_facts(ctx, [], g)["external_systems"] == ["lodash"]
+
+
 def test_parts_with_pages_of_their_own_are_the_parts_drawn():
     ctx = _ctx()
     ctx.child_pages = [{"title": "Ordering", "path": "src/shop/orders"}]
