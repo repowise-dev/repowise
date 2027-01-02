@@ -1,50 +1,49 @@
 # Package-install log filter, authored as pure data.
 # Covers pip / uv / poetry / npm / pnpm / yarn / cargo / brew install logs.
 # The dominant noise is "already satisfied / using cached / downloading /
-# resolved / added N packages" progress; the signal is what actually changed,
-# the final summary, and (always, via the engine's invariant) any error line.
+# resolved / added N packages" progress; the signal is the
+# final summary, and every warning but npm's deprecation notices.
 
 [meta]
 # CI floor: median token savings across this file's inline test inputs.
 savings_floor = 60
 
 [filters.install_output]
-description = "Package-install logs: drop resolver/progress noise, keep what changed + summary + errors."
+description = "Package-install logs: drop resolver/progress noise, keep summary + warnings."
 priority = 30
 min_lines = 8
 
 # Command match: the resolved/normalized command begins with a known installer.
-match_command = "^(pip3? install\\b|pipx install\\b|uv (?:pip )?(?:install|sync|add)|poetry (?:install|add|lock)|npm (?:install|ci|i)\\b|pnpm (?:install|add|i)\\b|yarn (?:install|add)|cargo install|brew install|bundle install|composer install)"
+match_command = "^(pip3?(?:\\.exe)? (?:-\\S+ )*install\\b|pipx install\\b|uv (?:pip )?(?:install|sync|add)|poetry (?:install|add|lock)|npm (?:install|ci|i)\\b|pnpm (?:install|add|i)\\b|yarn (?:install|add)|cargo install|brew install|bundle install|composer install)"
 
 # Content sniff for surfaces that only see bytes.
 match_content = "Requirement already satisfied|^Resolved \\d+ packages|Using cached|added \\d+ packages|Audited \\d+ package|^Would make no changes"
 
 strip_lines_matching = [
-  "^Requirement already satisfied",       # pip: the bulk of the noise
-  "^\\s*Using cached ",                    # pip wheel cache chatter
-  "^\\s*Downloading ",                     # pip/poetry download progress
+  # One file, with its size: a line that says more may be a problem.
+  "^\\s*(?:Using cached|Downloading) \\S+(?: \\([\\d.]+ ?\\w+\\))?\\s*$",
   "^Resolved \\d+ packages? in ",          # uv resolver timing
+  "^Using Python \\d",                     # uv environment banner
+  "^\\s*[-•]\\s+Installing ",              # poetry per-package spinner rows
+  "^(?:add|remove|change|update) \\S+ \\S+\\s*$",  # npm --dry-run per-package plan
+  "^\\d+ packages? are looking for funding",  # npm funding nag
+  "^\\s*run `npm fund`",                   # npm funding nag continuation
+  "^npm warn deprecated ",                 # npm deprecation spam; other warnings stay
+  "^\\s*$",                                # blank lines
+]
+
+# Also dropped. When an output has only these, `on_empty` says what they said, and no more:
+# a script may have installed something else without a word.
+no_op_lines_matching = [
+  "^\\s*[-•]\\s+Already installed ",       # poetry no-op rows
+  "^Requirement already satisfied",       # pip: the bulk of the noise
   "^\\s*Audited \\d+ packages? in ",       # uv audit line
   "^\\s*Checked \\d+ packages? in ",       # uv --dry-run no-op line
   "^Would make no changes",                # uv --dry-run no-op summary
-  "^Using Python \\d",                     # uv environment banner
-  "^\\s*[-•]\\s+Installing ",              # poetry per-package spinner rows
-  "^\\s*[-•]\\s+Already installed ",       # poetry no-op rows
-  "^(?:add|remove|change|update) \\S+ \\S+\\s*$",  # npm --dry-run per-package plan
-  "^npm warn ",                            # npm deprecation spam (warnings, not errors)
-  "^\\d+ packages? are looking for funding",  # npm funding nag
-  "^\\s*run `npm fund`",                   # npm funding nag continuation
-  "^\\s*$",                                # blank lines
   "^\\[notice\\] ",                        # pip "a new release is available" nag
 ]
 
-# Collapse noisy absolute site-packages paths in surviving lines.
-replace = [
-  { pattern = " in [A-Za-z]:\\\\[^ ]+site-packages", replacement = "" },
-  { pattern = " in /[^ ]+site-packages", replacement = "" },
-]
-
-on_empty = "install: ok (no changes)"
+on_empty = "install: every listed requirement was already satisfied"
 
 # ---- inline tests (validated in CI, one file, one source of truth) -----------
 
@@ -62,33 +61,35 @@ Requirement already satisfied: pluggy in c:\\x\\site-packages (from pytest) (1.6
 
 [notice] A new release of pip is available: 25.1.1 -> 26.1.2
 """
-expected = "install: ok (no changes)"
+expected = "install: every listed requirement was already satisfied"
 
 [[tests.install_output]]
-name = "pip keeps real install + error line"
+name = "pip keeps real install + warning"
 input = """
 Requirement already satisfied: requests in c:\\x\\site-packages (2.33.1)
 Collecting flask
   Downloading flask-3.1.0-py3-none-any.whl (100 kB)
 Installing collected packages: flask
-ERROR: pip's dependency resolver does not currently take into account all the packages
+WARNING: The script flask.exe is installed in 'C:\\x' which is not on PATH.
 Successfully installed flask-3.1.0
 """
 expected = """Collecting flask
 Installing collected packages: flask
-ERROR: pip's dependency resolver does not currently take into account all the packages
+WARNING: The script flask.exe is installed in 'C:\\x' which is not on PATH.
 Successfully installed flask-3.1.0"""
 
 [[tests.install_output]]
-name = "uv dry-run no-op collapses to ok"
+name = "pip then uv with nothing to do collapses to ok"
 input = """
-Using Python 3.13.5 environment at: .venv
+Requirement already satisfied: requests in /venv/lib/python3.12/site-packages (2.33.1)
+Requirement already satisfied: rich in /venv/lib/python3.12/site-packages (13.9.4)
+Requirement already satisfied: idna<4 in /venv/lib/python3.12/site-packages (from requests) (3.13)
+Requirement already satisfied: urllib3 in /venv/lib/python3.12/site-packages (from requests) (2.6.3)
 Checked 3 packages in 98ms
 Would make no changes
-Resolved 3 packages in 12ms
 Audited 3 packages in 0ms
 """
-expected = "install: ok (no changes)"
+expected = "install: every listed requirement was already satisfied"
 
 [[tests.install_output]]
 name = "npm dry-run drops per-package plan, keeps summary"
