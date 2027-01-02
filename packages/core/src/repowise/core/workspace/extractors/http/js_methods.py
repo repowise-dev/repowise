@@ -153,7 +153,9 @@ def argument_methods(
     takes_options = HTTP_NAME_RE.search(callee) and not method_from_callee(callee, "")
     if not takes_options:
         spelled = spelled_methods(args)
-        if spelled != [None] or verb_of_name(callee):
+        if verb_of_name(callee):
+            return spelled if len(spelled) == 1 else [None]  # a choice is the body's
+        if spelled != [None]:
             return spelled
     for arg in reversed(args):
         options, _ = _held(content, arg, start)

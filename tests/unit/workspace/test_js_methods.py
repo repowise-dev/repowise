@@ -219,6 +219,11 @@ CASES = [
         id="a spread before the two verbs",
     ),
     pytest.param(
+        IMPORTED + 'export const add = (url, on) => apiPost("/hooks", { url, method: on ? "POST" : "PUT" });',
+        {"POST /hooks"},
+        id="a choice in the body of a call named for its verb",
+    ),
+    pytest.param(
         LOCAL + 'const extra = { headers: {} };\n'
         'export const act = (on) => apiFetch("/act", { method: on ? "PUT" : "PATCH", ...extra });',
         {"PUT /act", "PATCH /act"},
