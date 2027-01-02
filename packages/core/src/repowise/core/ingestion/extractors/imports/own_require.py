@@ -33,6 +33,7 @@ _SCOPE_TYPES = (
     "program",
     "statement_block",
     "switch_body",
+    "for_statement",
     "function_declaration",
     "function_expression",
     "arrow_function",

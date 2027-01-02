@@ -353,6 +353,7 @@ def test_a_require_of_the_file_itself_loads_nothing(parser: ASTParser, declared:
         "function f(require = custom) { require('./own'); }",
         "const f = function require(key) { require('./own'); };",
         "{ function require(key) {} require('./own'); }",
+        "for (let require = custom; ready; ) require('./own');",
     ],
 )
 def test_a_require_of_an_inner_scope_is_not_the_rest_of_the_files(
