@@ -134,15 +134,7 @@ def _filled(content: str, paren: int, text: str) -> str | None:
     params = content[paren : match_paren(content, paren)]
     if re.search("=(?!>)", params):
         return None  # a default value
-    constants = constants_at(string_constants(content, JS_SYNTAX), content, paren, JS_SYNTAX)
-    known = {
-        name: value
-        for name, value in constants.items()
-        if not _names(params, name)
-        and _is_top_level(content, name)
-        and all(map(_ONE_TEXT_RE.fullmatch, _values(content, name)))
-    }
-    text = resolve_string(f"`{text}`", JS_SYNTAX, known) or ""
+    text = resolve_string(f"`{text}`", JS_SYNTAX, _module_constants(content, paren, params)) or ""
     lead = _HOLE_RE.match(text)
     if lead is not None and (_names(params, lead.group(1)) or not _is_host(content, lead.group(1))):
         return None
@@ -151,6 +143,18 @@ def _filled(content: str, paren: int, text: str) -> str | None:
     segments = _HOLE_RE.sub("\0", path).split("/")
     whole = not any("${" in s or "?" in s or ("\0" in s and s != "\0") for s in segments)
     return text if whole and all(_is_one_segment(h.strip(), params) for h in holes) else None
+
+
+def _module_constants(content: str, paren: int, params: str) -> dict[str, str]:
+    """The names the module gives one text, as the function with *params* at *paren* sees them."""
+    constants = constants_at(string_constants(content, JS_SYNTAX), content, paren, JS_SYNTAX)
+    return {
+        name: value
+        for name, value in constants.items()
+        if not _names(params, name)
+        and _is_top_level(content, name)
+        and all(map(_ONE_TEXT_RE.fullmatch, _values(content, name)))
+    }
 
 
 def _is_one_segment(hole: str, params: str) -> bool:
