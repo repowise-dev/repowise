@@ -147,6 +147,10 @@ export interface WorkspaceContractLinkEntry {
    * matched across case, a wildcard method or a mount prefix); null otherwise.
    */
   consumer_contract_id?: string | null;
+  /** The other functions of `consumer_file` that make the same call; `consumer_symbol_id` is the first. */
+  more_consumer_symbol_ids?: string[];
+  /** The lines of those calls. */
+  consumer_lines?: number[];
 }
 
 export interface WorkspaceContractsResponse {

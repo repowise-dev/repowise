@@ -154,6 +154,7 @@ def _breaking_change_directive(
                         "service": c.get("service"),
                         "file": c.get("file"),
                         **({"symbol_id": sid} if (sid := c.get("symbol_id")) else {}),
+                        **({"more_symbol_ids": more} if (more := c.get("more_symbol_ids")) else {}),
                     }
                     for c in cross
                 ],

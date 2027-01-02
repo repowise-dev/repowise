@@ -15,7 +15,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,7 +29,8 @@ from repowise.core.workspace.config import (
     WorkspaceConfig,
     ensure_workspace_data_dir,
 )
-from repowise.core.workspace.contract_places import bind_places
+from repowise.core.workspace.contract_ids import normalize_contract_id as normalize_contract_id
+from repowise.core.workspace.contract_places import bind_places, place_lines, place_symbols
 from repowise.core.workspace.contract_schema import ContractSchema
 from repowise.core.workspace.origins import (
     EXTRACTION_LAYER_KEY,
@@ -287,9 +288,34 @@ class ContractLink:
     consumer_contract_id: str | None = None
     #: The matching rule that made this link, a :class:`.origins.LinkStrategy`.
     strategy: str | None = None
+    #: The other functions of ``consumer_file`` that make the same call, or use the same
+    #: table, each with a verb of its own (``consumer_symbol`` has the first). A file has one
+    #: link per contract, and ``consumer_symbol_id`` names the first function only.
+    more_consumer_symbol_ids: list[str] = field(default_factory=list)
+    #: The lines of those calls, for a table the first use of each function and verb. Another line of the file may hold the same path on a
+    #: host this link does not reach.
+    consumer_lines: list[int] = field(default_factory=list)
+
+    def add_callers(self, consumer: Contract) -> None:
+        """Name the functions of *consumer*, its further places included, as making this call."""
+        for line in (consumer.line, *place_lines(consumer)):
+            if line and line not in self.consumer_lines:
+                self.consumer_lines.append(line)
+        known = self.more_consumer_symbol_ids
+        for symbol_id in (consumer.symbol_id, *place_symbols(consumer)):
+            if symbol_id and symbol_id != self.consumer_symbol_id and symbol_id not in known:
+                known.append(symbol_id)
+
+    def per_caller(self) -> list[ContractLink]:
+        """This link once for each function that makes the call, each naming its own."""
+        callers = [self.consumer_symbol_id, *self.more_consumer_symbol_ids]
+        return [replace(self, consumer_symbol_id=c, more_consumer_symbol_ids=[]) for c in callers]
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        for key in ("more_consumer_symbol_ids", "consumer_lines"):
+            if not d[key]:
+                del d[key]
         if d["provider_service"] is None:
             del d["provider_service"]
         if d["consumer_service"] is None:
@@ -325,6 +351,8 @@ class ContractLink:
             consumer_contract_id=data.get("consumer_contract_id"),
             # A store written before strategies existed: read its match_type.
             strategy=data.get("strategy") or legacy_strategy(match_type),
+            more_consumer_symbol_ids=list(data.get("more_consumer_symbol_ids") or ()),
+            consumer_lines=list(data.get("consumer_lines") or ()),
         )
 
 
@@ -592,57 +620,6 @@ def same_service(repo_a: str, service_a: str | None, repo_b: str, service_b: str
 # ---------------------------------------------------------------------------
 # Contract ID normalization
 # ---------------------------------------------------------------------------
-
-
-def normalize_contract_id(contract_id: str) -> str:
-    """Normalize a contract ID for matching.
-
-    - ``http::GET::/Api/Users/`` → ``http::GET::/api/users``
-    - ``grpc::PKG.Service/Method`` → ``grpc::pkg.service/Method``
-    - ``socket::/Game/State/`` → ``socket::/game/state``
-    - ``topic::Orders`` → ``topic::orders``
-    - ``data::Orders`` → ``data::orders`` (via the lowercase fallback; table
-      quoting/schema rules are applied at extraction time in
-      ``extractors.data.names``)
-    """
-    parts = contract_id.split("::", 2)
-    if len(parts) < 2:
-        return contract_id.lower()
-
-    ctype = parts[0].lower()
-
-    if ctype == "http" and len(parts) == 3:
-        method = parts[1].upper()
-        path = parts[2].lower().rstrip("/")
-        if not path:
-            path = "/"
-        return f"http::{method}::{path}"
-
-    if ctype == "grpc" and len(parts) == 2:
-        value = parts[1]
-        # Split package.Service/Method — lowercase package+service, keep method case
-        slash_idx = value.rfind("/")
-        if slash_idx >= 0:
-            prefix = value[:slash_idx].lower()
-            method = value[slash_idx:]  # includes the /
-            return f"grpc::{prefix}{method}"
-        return f"grpc::{value.lower()}"
-
-    if ctype == "socket" and len(parts) == 2:
-        path = parts[1].lower().rstrip("/")
-        if not path:
-            path = "/"
-        return f"socket::{path}"
-
-    if ctype == "topic" and len(parts) == 2:
-        return f"topic::{parts[1].lower()}"
-
-    # Package name is case-insensitive, the symbol is not: the lowercase
-    # fallback would conflate `Order` with `order`.
-    if ctype == "code" and len(parts) == 3:
-        return f"code::{parts[1].lower()}::{parts[2]}"
-
-    return contract_id.lower()
 
 
 # ---------------------------------------------------------------------------

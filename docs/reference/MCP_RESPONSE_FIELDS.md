@@ -786,7 +786,7 @@ Impacted services with `score` (0 to 1 relative path weight, uncalibrated), `dis
 
 ### Cross-repo link rows
 
-A `package_dependency` row appears only when the dependent's imports reach the file, with `granularity` `file` or `repository`. A contract link row carries `strategy`, the rule that matched it (`exact_id`, `unique_path`, `gateway_route`, `host_only`, ...), and `origin`, how the far-end contract was read (`route_registration`, `client_call`, `sql_string`, ...). Values are in [WORKSPACE_CONTRACTS.md](WORKSPACE_CONTRACTS.md).
+A `package_dependency` row appears only when the dependent's imports reach the file, with `granularity` `file` or `repository`. A contract link row carries `strategy`, the rule that matched it (`exact_id`, `unique_path`, `gateway_route`, `host_only`, ...), and `origin`, how the far-end contract was read (`route_registration`, `client_call`, `sql_string`, ...). Values are in [WORKSPACE_CONTRACTS.md](WORKSPACE_CONTRACTS.md). A file has one row per contract. Where a row has a `symbol_id` (`get_blast_radius`, `get_change_risk`, breaking changes), it is the first function that makes the call, and `more_symbol_ids` holds the others, when there are any.
 
 `graph_evidence` is `{state, reason}`, present only when the state is `partial` or `insufficient`. `http_calls` counts HTTP calls `read`, `not_linked` and `in_service` (`get_architecture` adds `linked`). The counts are separate figures, not a partition of `read`.
 

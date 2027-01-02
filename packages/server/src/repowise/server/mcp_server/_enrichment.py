@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from repowise.core.workspace.contract_ids import normalize_contract_id
 from repowise.core.workspace.contract_places import rows_by_function
 from repowise.core.workspace.cross_repo import co_change_order
 from repowise.core.workspace.package_reach import package_link_reaches
@@ -89,6 +90,12 @@ def _sort_partners(index: dict[tuple[str, str], list[dict]]) -> None:
         )
 
 
+def _matched_id(contract_id: Any) -> Any:
+    """*contract_id* as matching compares it: one link joins `/settings` and `/Settings/`."""
+    text = str(contract_id)
+    return normalize_contract_id(text) if text.startswith("http::") else contract_id
+
+
 def _provider_end(row: dict, prefix: str = "") -> tuple[str, str, str]:
     """``(repo, file, contract id)`` of a provider contract, or of a link's provider end."""
     file = row.get("provider_file") if prefix else row.get("file_path")
@@ -148,8 +155,10 @@ class CrossRepoEnricher:
         # (repo, file, contract_id, role) -> origin, so a link row can name how
         # each of its ends was read.
         self._contract_origin_index: dict[tuple[Any, Any, Any, Any], str] = {}
-        # Same key -> every line it was read at, so a link row can name call sites.
-        self._contract_lines_index: dict[tuple[Any, Any, Any, Any], list[int]] = defaultdict(list)
+        # Same key, its id as matching reads it -> every line with its function, so a link row can name call sites.
+        self._contract_lines_index: dict[tuple[Any, Any, Any, Any], dict[int, str | None]] = (
+            defaultdict(dict)
+        )
 
         # Service-granular system graph from the workspace update. Read-only;
         # views over it live in core/types.
@@ -451,7 +460,8 @@ class CrossRepoEnricher:
                 self._contract_origin_index[key] = origin
             line = contract.get("line")
             if isinstance(line, int) and line > 0:
-                self._contract_lines_index[key].append(line)
+                sites = self._contract_lines_index[*key[:2], _matched_id(key[2]), key[3]]
+                sites.setdefault(line, contract.get("symbol_id"))
 
         self._index_registrars()
 
@@ -806,13 +816,24 @@ class CrossRepoEnricher:
 
     def link_lines(self, link: dict, side: str) -> list[int]:
         """Sorted lines the *side* end of *link* was read at; empty when not stored."""
+        return sorted(self.link_sites(link, side))
+
+    def link_sites(self, link: dict, side: str) -> dict[int, str | None]:
+        """Each line the *side* end of *link* was read at, with the function there.
+
+        A stored link without its lines does not say whose calls they are: no function then.
+        """
         contract_id = (
             link.get("consumer_contract_id") or link.get("contract_id")
             if side == "consumer"
             else link.get("contract_id")
         )
-        key = (link.get(f"{side}_repo"), link.get(f"{side}_file"), contract_id, side)
-        return sorted(set(self._contract_lines_index.get(key, ())))
+        key = (link.get(f"{side}_repo"), link.get(f"{side}_file"), _matched_id(contract_id), side)
+        sites = self._contract_lines_index.get(key, {})
+        if side == "provider":
+            return sites
+        lines = link.get("consumer_lines")
+        return {line: sites.get(line) for line in lines} if lines else dict.fromkeys(sites)
 
     def get_cross_repo_partners(self, repo_alias: str, file_path: str) -> list[dict]:
         """Return cross-repo co-change partners for a file.

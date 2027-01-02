@@ -287,6 +287,7 @@ async def _resolve_symbol_targets(
                 **enricher.link_provenance(link, "consumer"),
                 # An import sits at file scope, so code contracts carry none.
                 **({"symbol_id": sid} if (sid := link.get("consumer_symbol_id")) else {}),
+                **({"more_symbol_ids": more} if (more := link.get("more_consumer_symbol_ids")) else {}),
             }
             for link in links[:_SYMBOL_CONSUMER_LIMIT]
         ]

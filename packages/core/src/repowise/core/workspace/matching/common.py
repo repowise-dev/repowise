@@ -59,7 +59,7 @@ class MatchState:
     provider_index: dict[str, list[Contract]]
     consumers: list[Contract]
     links: list[ContractLink] = field(default_factory=list)
-    seen: set[tuple[str, ...]] = field(default_factory=set)
+    seen: dict[tuple[str, ...], ContractLink] = field(default_factory=dict)
     matched: set[int] = field(default_factory=set)
     #: Service-level edges for consumers whose target repo is known but whose
     #: route is not (:func:`.http.service_pass`); never mixed into ``links``.
@@ -158,6 +158,10 @@ class MatchState:
     ) -> bool:
         """Record one link made by *strategy* unless an identical one exists; True when added.
 
+        A call the file already has a link for adds its function to that link, unless it
+        reaches another contract of the provider's file or was matched by another rule or
+        with another confidence (an exact link names no caller that is only a candidate).
+
         Its confidence is the weakest of the two ends (and *via*, the binding a
         queue was reached through) scaled by the strategy's, and its
         ``match_type`` is the strategy's (see :mod:`..origins`).
@@ -183,39 +187,46 @@ class MatchState:
             if via_alias
             else "",
         )
-        if dedup_key in self.seen:
+        confidence = link_confidence(
+            strategy,
+            provider.confidence,
+            consumer.confidence,
+            *((via.confidence,) if via is not None else ()),
+        )
+        calls = strategy != LinkStrategy.SHARED_TABLE  # a model declares the table, no more
+        known = self.seen.get(dedup_key)
+        if known is not None:
             # The same call written twice in one file: already linked, so later
             # passes must not place it again.
+            same = (known.contract_id, known.strategy) == (provider.contract_id, strategy)
+            if calls and same and confidence == known.confidence:
+                known.add_callers(consumer)
             self.matched.add(id(consumer))
             return False
-        self.seen.add(dedup_key)
-        self.links.append(
-            ContractLink(
-                contract_id=provider.contract_id,
-                contract_type=consumer.contract_type,
-                match_type=match_type_for(strategy),
-                confidence=link_confidence(
-                    strategy,
-                    provider.confidence,
-                    consumer.confidence,
-                    *((via.confidence,) if via is not None else ()),
-                ),
-                provider_repo=provider.repo,
-                provider_file=provider.file_path,
-                provider_symbol=provider.symbol_name,
-                provider_service=provider.service,
-                consumer_repo=consumer.repo,
-                consumer_file=consumer.file_path,
-                consumer_symbol=consumer.symbol_name,
-                provider_symbol_id=provider.symbol_id,
-                consumer_symbol_id=consumer.symbol_id,
-                consumer_service=consumer.service,
-                consumer_contract_id=(
-                    consumer.contract_id if consumer.contract_id != provider.contract_id else None
-                ),
-                strategy=strategy,
-            )
+        link = ContractLink(
+            contract_id=provider.contract_id,
+            contract_type=consumer.contract_type,
+            match_type=match_type_for(strategy),
+            confidence=confidence,
+            provider_repo=provider.repo,
+            provider_file=provider.file_path,
+            provider_symbol=provider.symbol_name,
+            provider_service=provider.service,
+            consumer_repo=consumer.repo,
+            consumer_file=consumer.file_path,
+            consumer_symbol=consumer.symbol_name,
+            provider_symbol_id=provider.symbol_id,
+            consumer_symbol_id=consumer.symbol_id,
+            consumer_service=consumer.service,
+            consumer_contract_id=(
+                consumer.contract_id if consumer.contract_id != provider.contract_id else None
+            ),
+            strategy=strategy,
         )
+        if calls:
+            link.add_callers(consumer)
+        self.seen[dedup_key] = link
+        self.links.append(link)
         self.matched.add(id(consumer))
         return True
 

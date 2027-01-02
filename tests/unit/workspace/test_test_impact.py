@@ -13,6 +13,7 @@ cannot be followed becomes an ``unresolved`` row saying why.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -171,6 +172,19 @@ class TestStates:
         assert by_basis["inferred"].contract_ids == [BOUND.contract_id]
         assert by_basis["inferred"].contract_types == ["http"]
         assert by_basis["inferred"].source_files == [PROVIDER_FILE]
+
+    async def test_the_tests_of_each_function_that_makes_the_call(
+        self, workspace: WorkspaceIndex
+    ) -> None:
+        link = replace(BOUND, more_consumer_symbol_ids=["src/api.ts::listUsers", "src/api.ts::gone"])
+        result = await analyze_workspace_test_impact(workspace, [link], CHANGED)
+
+        inferred = {r.test_file: r for r in result.recommendations if r.basis == "inferred"}
+        assert set(inferred) == {"tests/api.test.ts", "tests/list.test.ts"}
+        assert inferred["tests/list.test.ts"].consumer_symbol_ids == ["src/api.ts::listUsers"]
+        assert [(u.consumer_symbol_id, u.reason) for u in result.unresolved] == [
+            ("src/api.ts::gone", "symbol_missing")
+        ]
 
     async def test_a_link_that_never_bound_says_so(self, workspace: WorkspaceIndex) -> None:
         result = await analyze_workspace_test_impact(workspace, [UNBOUND], CHANGED)
