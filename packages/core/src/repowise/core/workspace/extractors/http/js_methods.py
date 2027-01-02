@@ -17,11 +17,11 @@ _BLOCK_COMMENT_RE = re.compile(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/")
 # A `method` key anywhere in an expression, whose value may be a verb: `on && { method }`.
 _NAMES_A_METHOD_RE = re.compile(
     r"""(?<![\w$.])(['"]?)method\1\s*(?:[,}]|:\s*(?!['"`](?!(?:get|post|put|patch|delete|head|options)\b)))"""
-    r"""|\[\s*['"]method['"]\s*\]\s*:""",
+    r"""|\[\s*['"`]method['"`]\s*\]\s*:""",
     re.IGNORECASE,
 )
 #: ``['method']: 'PUT'``, a key written in brackets.
-BRACKETED_KEY_RE = re.compile(r"""^\[\s*['"](\w+)['"]\s*\]""")
+BRACKETED_KEY_RE = re.compile(r"""^\[\s*['"`](\w+)['"`]\s*\]""")
 #: The callee names that read as an HTTP wrapper rather than navigation/util.
 HTTP_NAME_RE = re.compile(r"(?i)fetch|request|http|api|ajax|rest|rpc")
 _NAME_RE = re.compile(r"[A-Za-z_$][\w$]*")
@@ -30,7 +30,7 @@ _VERB_NAME_RE = re.compile(
     r"\$?(?:(?:api|http|rest|ajax|axios|json|request|send|do)_?)*(?:get|post|put|patch|delete|head)",
     re.IGNORECASE,
 )
-_TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
+_TWO_WAY_RE = re.compile(r"(?:[^?]|\?[.?])+\?(?![.?])([^?:]+):([^?:]+)")
 
 
 def fetch_methods(content: str, start: int) -> list[str | None]:

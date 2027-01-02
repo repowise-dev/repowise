@@ -564,7 +564,7 @@ def _request(
     url = strings.text(local(url_raws[0])) if url_raws else None
     if url is None:
         return None
-    base, found = _base(options, library, strings)
+    base, found = _base([local(o) for o in options], library, strings)
     if base is not None:
         client = _own_setting(_Client(library, base, fallback=found), strings)
     return methods, join_base(client.base, url)

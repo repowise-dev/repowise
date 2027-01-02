@@ -224,7 +224,7 @@ def _callee_before(content: str, end: int) -> re.Match[str] | None:
     return _CALLEE_BEFORE_RE.match(content, start, end) if start < i else None
 
 
-_TEMPLATE_METHOD_RE = re.compile(r"\bmethod\s*:\s*`[^`]*`")
+_TEMPLATE_METHOD_RE = re.compile(r"""(['"]?)\bmethod\1\s*:\s*`[^`]*`""")
 # Callees already handled elsewhere (`ofetch(` is a fetch call), or never an HTTP wrapper.
 _WRAPPER_SKIP = frozenset(
     {"fetch", "ofetch", "httpResource", "if", "for", "while", "switch", "catch", "return"}

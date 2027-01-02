@@ -219,7 +219,17 @@ CASES = [
         id="a spread before the two verbs",
     ),
     pytest.param(
-        'export const act = () => { logger.info("/act", { method: `POST` }); return fetch("/all"); };',
+        'export const act = (user) => fetch("/act", { method: user?.id ? "PUT" : "POST" });',
+        {"PUT /act", "POST /act"},
+        id="a choice on an optional member",
+    ),
+    pytest.param(
+        AXIOS + 'export function act() {\n  const config = { method: "PUT", baseURL: "/api" };\n  return axios("/act", config);\n}',
+        {"PUT /api/act"},
+        id="a base in the options a local holds",
+    ),
+    pytest.param(
+        'export const act = () => { logger.info("/act", { "method": `POST` }); return fetch("/all"); };',
         {"GET /all"},
         id="a log line is no call",
     ),
@@ -265,6 +275,8 @@ async def test_the_verb_is_the_one_the_call_sends(
         LOCAL + 'export function act(o) {\n  const init = { method: "POST", ...o.init };\n  return apiFetch("/act", init);\n}',
         'export const act = (on) => fetch("/act", on ? { method: "OPTIONS" } : undefined);',
         'export const act = (on) => fetch("/act", on ? { ["method"]: "PUT" } : undefined);',
+        LOCAL + 'export const act = (o, method) => apiFetch("/act", { method: "PUT", ...o.init, body: JSON.stringify({ method }) });',
+        'const base = { method: "PUT" };\nexport const act = (verb) => fetch("/act", { ...base, [`method`]: verb });',
         LOCAL + 'const edit = { method: "PUT" };\n'
         'export const act = (on) => apiFetch("/act", { method: "POST", ...(on && edit) });',
         LOCAL + "export function act(verb: string) { return apiFetch('/act', { method: verb }); }",

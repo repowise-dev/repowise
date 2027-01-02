@@ -1322,9 +1322,14 @@ def _either(ctx: ScanContext, wrapper: Wrapper, args: list[str], offset: int) ->
     if hole.group("key") not in (None, "method"):
         return []
     entries = option_entries(written_options(ctx.content, passed, offset))
-    after = entries[1 + max((i for i, e in enumerate(entries) if "method" in e), default=-1) :]
-    if not passed or any(e.strip().startswith("...") for e in after):
-        return []  # a later spread may hold another
+    for entry in map(str.strip, reversed(entries)):
+        if entry.startswith("..."):
+            return []  # written after the method, so it may hold another
+        named = _ENTRY_RE.fullmatch(BRACKETED_KEY_RE.sub(r"\1", entry))
+        if named is not None and named.group("key") == "method":
+            break
+    if not passed:
+        return []
     if hole.group("key"):
         found = options_methods(ctx.content, passed, offset)
     else:
