@@ -2494,13 +2494,14 @@ def _prose_before_and_now(run: UpdateRun) -> list[tuple[str, bool, bytes, bytes]
     ``None`` when the last index's text cannot be read."""
     from repowise.core.analysis.change_health.sources import read_blobs
 
-    was = {fd.path: fd.old_path or fd.path for fd in run.file_diffs}
+    # ``./``: git names a file from the top of its tree, which can lie above the indexed folder.
+    was = {fd.path: f"./{fd.old_path or fd.path}" for fd in run.file_diffs}
     base = run.base_ref or ""
     before = read_blobs(str(run.repo_path), [(base, old) for old in was.values()]) if base else None
     if before is None:
         return None
     return [
-        (path, path != old, before.get((base, old)) or b"", run.source_map.get(path) or b"")
+        (path, old != f"./{path}", before.get((base, old)) or b"", run.source_map.get(path) or b"")
         for path, old in was.items()
     ]
 
