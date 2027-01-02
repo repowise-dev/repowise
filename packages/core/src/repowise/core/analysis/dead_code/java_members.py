@@ -20,7 +20,7 @@ _ANNOTATION = re.compile(r"@[\w.]+(?:\([^()]*\))?\s*")
 _OF_OBJECT = frozenset({"equals", "hashCode", "toString"})
 #: A type variable and its dimensions: ``T``, ``T[]``.
 _TYPE_VARIABLE = re.compile(r"[A-Z][A-Z0-9]?((?:\[\])*)")
-_PACKAGE = re.compile(rb"(?m)(?:^|\*/)\s*package\s+([\w.]+)")
+_PACKAGE = re.compile(rb"(?m)(?:^|\*/)[^\S\n]*package\s+([\w.]+)")
 _NOT_CODE = re.compile(r"\"(?:\\.|[^\"\\\n])*\"|/\*.*?(?:\*/|\Z)|//[^\n]*", re.DOTALL)
 _BRACKETS = re.compile(r"\[\s*\]")
 
