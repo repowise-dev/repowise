@@ -43,7 +43,7 @@ _BICEP_API_RE = re.compile(
     re.IGNORECASE,
 )
 _BICEP_PROPERTY_RE = {
-    name: re.compile(rf"(?m)^\s*{name}\s*:\s*(?:'([^'\n]*)'|(\S[^\n]*))", re.IGNORECASE)
+    name: re.compile(rf"(?m)^[^\S\n]*{name}\s*:\s*(?:'([^'\n]*)'|(\S[^\n]*))", re.IGNORECASE)
     for name in ("path", "serviceUrl")
 }
 

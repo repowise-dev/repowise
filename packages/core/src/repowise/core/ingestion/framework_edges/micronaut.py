@@ -47,8 +47,8 @@ _MICRONAUT_STEREOTYPE_ANNOT = (
 )
 
 _MICRONAUT_INJECT_FIELD_RE = re.compile(
-    r"@Inject\s+(?:private|protected|public|final|\s)*\s*"
-    r"([A-Z][\w.]*)\s*(?:<[^>]+>)?\s+\w+\s*[;=]"
+    r"@Inject\s+(?:(?:private|protected|public|final)\s*)*"
+    r"([A-Z][\w.]*)(?:\s*<[^>]+>)?\s+\w+\s*[;=]"
 )
 
 

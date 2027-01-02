@@ -70,7 +70,7 @@ def _dead_code_line(report: Any) -> str:
     line = (
         f"→ {kinds.get('unreachable_file', 0)} unreachable files · "
         f"{kinds.get('unused_export', 0)} unused exports · "
-        f"~{counts['deletable_lines']:,} deletable lines"
+        f"~{counts['deletable_lines']:,} lines safe to delete"
     )
     more = need_a_look_text(counts["need_a_look"], NEED_A_LOOK_COMMAND)
     return f"{line} · {more}" if more else line

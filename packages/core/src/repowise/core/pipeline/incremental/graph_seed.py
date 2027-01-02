@@ -160,7 +160,7 @@ def _incremental_cache_is_enabled(root: Path) -> bool:
     """Whether the last persisted index run had incremental graph state enabled."""
     try:
         state = json.loads((root / ".repowise" / "state.json").read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return False
     graph_update = state.get("graph_update")
     return isinstance(graph_update, dict) and graph_update.get("enabled") is True

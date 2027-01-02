@@ -363,7 +363,7 @@ _LOCAL_NAME_SHAPES: dict[str, tuple[tuple[re.Pattern[str], ...], ...]] = {
             ),
         ),
         # A function literal's list follows punctuation, never a name or `if`.
-        (re.compile(r"(?m)(?:(?<=[(,=:>])|^)\s*\((?P<lhs>[\w\s,]*)\)\s*(?:async\s*)?(?:=>|\{)"),),
+        (re.compile(r"(?m)(?:(?<=[(,=:>])\s*|^[^\S\n]*)\((?P<lhs>[\w\s,]*)\)\s*(?:async\s*)?(?:=>|\{)"),),
     ),
     "java": _JAVA_LAMBDA,
 }

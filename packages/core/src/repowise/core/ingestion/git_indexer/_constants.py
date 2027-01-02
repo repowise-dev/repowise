@@ -443,7 +443,7 @@ def request_history_rewalk(repo_path: Any, marker: str) -> bool:
     state_path = Path(repo_path) / ".repowise" / "state.json"
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     if not isinstance(state, dict):
         return False

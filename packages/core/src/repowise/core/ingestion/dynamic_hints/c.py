@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 
@@ -21,11 +22,32 @@ _DLSYM_RE = re.compile(r"dlsym\s*\(\s*\w+\s*,\s*[\"']([A-Za-z_]\w*)[\"']")
 # dlopen("./libfoo.so", ...)
 _DLOPEN_RE = re.compile(r"dlopen\s*\(\s*[\"']([^\"']+)[\"']")
 
-_FUNC_DEF_RE = re.compile(
-    r"^\s*(?:static\s+|extern\s+|inline\s+)*[\w\*\s]+\s+([a-z_]\w*)\s*\([^;]*\)\s*\{",
-    re.MULTILINE,
-)
+# A definition in two steps, the words up to a ``(`` and the rest up to its
+# body. One pattern for both starts again at each line and word of the head.
+_BEFORE_PAREN_RE = re.compile(r"(?<![\w*\s])[\w*\s]++(?=\()")
+_DEF_NAME_RE = re.compile(r"[a-z_]\w*")
+_PARAMS_TO_BODY_RE = re.compile(r"\([^;]*\)\s*\{")
 _STATIC_RE = re.compile(r"\s*(?:extern\s+|inline\s+)*static\b")
+
+
+def _iter_func_defs(text: str) -> Iterator[tuple[str, str]]:
+    """``(head, name)`` of each definition, *head* from the start of its first line.
+
+    The name follows whitespace, and something on its line or above it.
+    """
+    pos = 0
+    while run := _BEFORE_PAREN_RE.search(text, pos):
+        pos = run.end()
+        head = run.group()
+        if run.start():
+            head = head.partition("\n")[2]
+        name = head.split()[-1] if head.strip() else ""
+        before = head.rstrip().removesuffix(name)
+        if len(before) < 2 or not _DEF_NAME_RE.fullmatch(name):
+            continue
+        if body := _PARAMS_TO_BODY_RE.match(text, pos):
+            pos = body.end()
+            yield head, name
 
 
 def _scan_source(text: str, rel: str, *, source_file: bool) -> list:
@@ -39,8 +61,8 @@ def _scan_source(text: str, rel: str, *, source_file: bool) -> list:
     # A ``static`` function in a .c file (*source_file*) has internal linkage:
     # no other file can name it.
     defs = [
-        [m.group(1), not (source_file and _STATIC_RE.match(m.group(0)))]
-        for m in _FUNC_DEF_RE.finditer(text)
+        [name, not (source_file and _STATIC_RE.match(head))]
+        for head, name in _iter_func_defs(text)
     ]
     fn_ptrs = list(dict.fromkeys(m.group(2) for m in _FN_PTR_ASSIGN_RE.finditer(text)))
     dlsyms = [m.group(1) for m in _DLSYM_RE.finditer(text)]

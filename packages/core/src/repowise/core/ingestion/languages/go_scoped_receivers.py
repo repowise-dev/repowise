@@ -262,13 +262,20 @@ class _Body:
 def declared_shapes(text: str) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
     """What a file's types stand for, and its structs' container fields, for an update to compare.
 
-    Another file's receiver is typed through both, and its code may spell neither.
+    Another file's receiver is typed through both, and its code may spell neither. An alias
+    is marked ``= B``: it shares the methods of ``B``, a type defined as ``B`` does not.
     """
     if "type" not in text:
         return {}, {}
     package = go_file_facts(text).declared or PackageTypes()
-    # A scalar has no methods, so what stands for one types no call.
-    shapes = {n: t for n, t in package.underlying.items() if t.lstrip("[]") not in {"", *_GO.builtin_types}}
+    # A scalar has no methods, so a type defined as one types no call. An alias is kept:
+    # another file of the package can declare a type under the built-in's name.
+    shapes = {
+        name: f"= {typ}" if name in package.aliases else typ
+        for name, typ in package.underlying.items()
+        if (bare := typ.lstrip("[]"))
+        and (name in package.aliases or bare not in _GO.builtin_types)
+    }
     return shapes, {key: typ for key, typ in package.fields.items() if typ.startswith("[]")}
 
 

@@ -323,7 +323,7 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
     def test_the_panel_line_names_its_scope_and_what_needs_a_look(self):
         # No repo-wide total: the report holds resolved findings too.
         assert reporting._dead_code_line(self._report(), ["changed.py", "live.py"]) == (
-            "1 unreachable · 1 unused exports · 1 more needs a look, in changed files"
+            "1 unreachable · 1 unused exports · 1 less certain, for review, in changed files"
         )
         assert reporting._dead_code_line(self._report(), ["other.py"]) == (
             "0 unreachable · 0 unused exports, in changed files"
@@ -332,5 +332,5 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
             "0 unreachable · 0 unused exports, in changed files"
         )
         assert reporting._dead_code_line(self._report(), None) == (
-            "2 unreachable · 2 unused exports · 1 more needs a look"
+            "2 unreachable · 2 unused exports · 1 less certain, for review"
         )

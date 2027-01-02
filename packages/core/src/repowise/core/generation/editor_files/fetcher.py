@@ -824,7 +824,7 @@ def _extract_sentences(text: str, max_sentences: int, *, skip_preamble: bool = F
     text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
     # Drop list items, table rows, and blockquotes — prose only.
     # Both "1." and "1)" enumeration styles count as list items.
-    text = re.sub(r"^\s*(?:[-*+]\s|\d+[.)]\s|\||>).*$", "", text, flags=re.MULTILINE)
+    text = re.sub(r"^[^\S\n]*(?:[-*+]\s|\d+[.)]\s|\||>).*$", "", text, flags=re.MULTILINE)
     # Drop colon-terminated list lead-ins ("Repowise consumes:") — their list
     # items were just stripped, so keeping them leaves dangling fragments in
     # the rendered CLAUDE.md.

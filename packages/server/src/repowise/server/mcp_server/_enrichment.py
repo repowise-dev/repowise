@@ -345,7 +345,9 @@ class CrossRepoEnricher:
             try:
                 src_key = (cc["source_repo"], cc["source_file"])
                 tgt_key = (cc["target_repo"], cc["target_file"])
-            except KeyError:
+                # The partners are sorted on these two, and a null would stop the load.
+                co_change_order((), cc.get("frequency", 0), cc.get("strength", 0))
+            except (KeyError, TypeError):
                 malformed += 1
                 _log.debug("Skipping malformed co-change entry: %s", cc)
                 continue

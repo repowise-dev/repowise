@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from rich.markup import escape
 
+from repowise.cli._helpers.config import load_workspace_config
 from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, find_workspace_root
 
@@ -22,8 +23,6 @@ def _require_workspace(start: Path | None = None) -> tuple[Path, WorkspaceConfig
 
     Returns ``(ws_root, ws_config)``.
     """
-    from repowise.core.workspace.config import WorkspaceConfig
-
     # Managing the workspace from inside a repo it does not list yet still finds it.
     ws_root = find_workspace_root(start, any_repo=True)
     if ws_root is None:
@@ -33,8 +32,7 @@ def _require_workspace(start: Path | None = None) -> tuple[Path, WorkspaceConfig
             reason="workspace_not_found",
             next_step="repowise init <folder that holds your repos>",
         )
-    ws_config = WorkspaceConfig.load(ws_root)
-    return ws_root, ws_config
+    return ws_root, load_workspace_config(ws_root)
 
 
 def _require_system_graph(ws_root: Path) -> SystemGraph:

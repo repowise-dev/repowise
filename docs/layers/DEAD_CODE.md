@@ -15,17 +15,17 @@ both.
 ```bash
 repowise init                     # findings are computed during indexing
 repowise dead-code                # the report
-repowise dead-code --safe-only    # deletion-ready findings only
+repowise dead-code --safe-only    # only what is safe to delete
 repowise dead-code --kind unused_export --format json
 ```
 
 ```
- Kind              File / Symbol            Confidence  Ready?  Lines  Reason
- unused_export     formatLegacyDate               100%    ✓       14  Public symbol 'formatLegacyDate' has no importers
- unreachable_file  src/legacy/parser.ts            60%    ✗      212  No file was found that imports this one
- unreachable_file  config/feature_flags.py         60%    ✗       31  No file was found that imports this one
+ Kind              File / Symbol            Confidence  Verdict         Lines  Reason
+ unused_export     formatLegacyDate               100%  safe to delete     14  Public symbol 'formatLegacyDate' has no importers
+ unreachable_file  src/legacy/parser.ts            60%  for review        212  No file was found that imports this one
+ unreachable_file  config/feature_flags.py         60%  for review         31  No file was found that imports this one
 
-Cleanup-candidate lines: 14 · findings by confidence: high 1, medium 2
+Lines safe to delete: 14 · findings by confidence: high 1, medium 2
 ```
 
 From an agent, `get_dead_code()` or `get_dead_code(tier="high", safe_only=True)`.
@@ -65,11 +65,11 @@ The base depends on the kind of finding, and a whole file never has more than
 `0.6`. Whatever speaks against a finding then lowers it, and adds an evidence
 line saying why:
 
-- **It needs a look (`0.4`)** when its name or path is written in another file
+- **It is less certain (`0.4`)** when its name or path is written in another file
   or its name cannot be searched for (`db`, `my tool`), when nothing in its folder
   is reached, when it carries a mark something may look for, or when it is in a
   language whose references we do not resolve well enough (PHP, Ruby, Swift and
-  those without full import support). An unused export also needs a look when its whole file does for its path, folder or marks.
+  those without full import support). An unused export is less certain too when its whole file does for its path, folder or marks.
 - **It stays listed at `0.6`** when a runtime loader is nearby or its path looks
   like config, a script or a served asset, or when only its own file writes its
   name again, in a comment or an export list that keeps the name. A string there
@@ -83,16 +83,16 @@ How long ago a file was changed does not count, in either direction. The exact n
 
 | Tier | Confidence | Meaning |
 |------|-----------|---------|
-| High | `>= 0.7` | No references found. Strong cleanup candidate. |
-| Medium | `0.5` to `0.7` | Likely unused, but something indirect may reach it. Review first. |
-| Low | `< 0.5` | Needs a look: it may still be used (dynamic loading, reflection, published API). Investigate first. |
+| High | `>= 0.7` | No references found. Only these can be safe to delete. |
+| Medium | `0.5` to `0.7` | Likely unused, but something indirect may reach it. For review. |
+| Low | `< 0.5` | For review: it may still be used (dynamic loading, reflection, published API). |
 
 The CLI, the dashboard and `get_dead_code` use the same tier floors and the
 same [cross-repo cut](#workspaces), so a finding lands in the same tier on
 each.
 
 Every list and every count holds the high and medium tiers. The stored rest is
-one number beside it, `N more need a look`, and `need_a_look` in the summaries
+one number beside it, `N less certain, for review`, and `need_a_look` in the summaries
 of the API and `get_dead_code`. `--min-confidence 0.4` (or `min_confidence=0.4`)
 lists everything stored, and the dashboard opens it with **Show them**. The two
 numbers always add up to what is stored, in the CLI, the dashboard, the reports
@@ -100,12 +100,12 @@ and MCP alike.
 
 ### `safe_to_delete`
 
-A finding is deletion-ready (the CLI's "Ready?" column) when it is an unused
+A finding is safe to delete (the CLI's "Verdict" column) when it is an unused
 export with strong evidence and nothing below applies. Each blocker adds an
 evidence line.
 
 - **It is another kind.** Unreachable files, zombie packages, unused methods and
-  unused internals are never deletion-ready.
+  unused internals are never safe to delete.
 - **Its confidence is below `0.7`.**
 - **Something may load it by path or by name:** config, bootstrap, database and
   script paths, served assets, browser scripts a template can load, and folders
@@ -126,7 +126,7 @@ evidence line.
   any name in it may be read.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
-  route, a plugin or a serializer. Such a finding needs a look.
+  route, a plugin or a serializer. Such a finding is for review.
 - **The graph is weak there:** import support for the language is not full, the
   language is PHP, Ruby or Swift, or
   more than half of its call edges are name matches.
@@ -138,7 +138,7 @@ The exact lists are in
 ### Code a run saw
 
 When stored [runtime evidence](RUNTIME_EVIDENCE.md) shows the code running, the
-finding drops to the low tier, is never deletion-ready, and names the run that
+finding drops to the low tier, is never safe to delete, and names the run that
 saw it. Only runs of the product count: a production, entry-point or load-test
 profile, or a production error whose stack passed through the code. Unit tests
 and benchmarks never count, because tests run dead code too.
@@ -174,7 +174,7 @@ never as zero findings.
 
 An empty list means no finding was sure enough to list, not that the
 repository has no dead code. The CLI, the dashboard, the reports and `get_dead_code`
-say how many more need a look. An index whose dead-code pass failed also reads as empty.
+say how many less certain ones are for review. An index whose dead-code pass failed also reads as empty.
 Pass `--min-confidence 0.0` to compute live.
 
 ### False positives and dynamic code
@@ -284,7 +284,7 @@ C# methods are never `safe_to_delete`. Every rule is in
 Apex has no imports, so classes and methods are judged by name. A class or method
 is live when live Apex code, markup, a flow, a metadata record or a project
 config names it. Triggers, tests and platform entry points are never reported,
-and no Apex finding is deletion-ready. The rules are in
+and no Apex finding is safe to delete. The rules are in
 [Salesforce Apex](../architecture/dead-code.md#salesforce-apex).
 
 ## Where it shows up
@@ -302,8 +302,8 @@ and no Apex finding is deletion-ready. The rules are in
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--min-confidence FLOAT` | `0.5` | Minimum confidence to list. `0.4` adds what needs a look. Below `0.4` the analysis runs live. |
-| `--safe-only` | off | Only deletion-ready findings. |
+| `--min-confidence FLOAT` | `0.5` | Minimum confidence to list. `0.4` adds the less certain ones. Below `0.4` the analysis runs live. |
+| `--safe-only` | off | Only what is safe to delete. |
 | `--kind KIND` | all | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method` or `zombie_package`. Overrides the toggles below. |
 | `--format` | `table` | `table`, `json` or `md`. |
 | `--include-internals` / `--no-include-internals` | off | Report unused private symbols. |

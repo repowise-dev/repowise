@@ -58,16 +58,14 @@ TIER_FLOORS: dict[str, float] = {
 TIER_DESCRIPTIONS: dict[str, str] = {
     "high": (
         f"High confidence (>={SAFE_CONFIDENCE_THRESHOLD}): No references found in the codebase. "
-        "Strong cleanup candidates — review (especially whole files and runtime-loaded files) "
-        "before deleting."
+        "Delete only what is marked safe to delete; the rest is for review."
     ),
     "medium": (
         f"Medium confidence ({LIST_FLOOR}-{SAFE_CONFIDENCE_THRESHOLD}): Likely unused "
-        "but may have indirect references. Review before deleting."
+        "but may have indirect references. For review."
     ),
     "low": (
-        f"Low confidence (<{LIST_FLOOR}): Needs a look, it may still be used. "
-        "Investigate first."
+        f"Low confidence (<{LIST_FLOOR}): It may still be used. For review."
     ),
 }
 
@@ -88,7 +86,7 @@ def passes_floor(f: Any, min_confidence: float) -> bool:
 
 
 def split_listed(served: Iterable[Any]) -> tuple[list, list]:
-    """``(listed, need a look)``: the default list, and the stored rest it only counts.
+    """``(listed, less certain)``: the default list, and the stored rest it only counts.
 
     The one split behind every list, rollup and count. Pass
     :func:`serve_findings` rows, so a finding a cross-repo or runtime cut
@@ -179,14 +177,14 @@ def _naming(dead_file: Any, names: list[str]) -> Any:
 
 
 def need_a_look_text(count: int, how: str) -> str | None:
-    """``"12 more need a look: <how>"``, *how* being the surface's way to list
+    """``"12 less certain, for review: <how>"``, *how* being the surface's way to list
     them; ``None`` when there are none."""
     if not count:
         return None
-    return f"{count} more {'needs' if count == 1 else 'need'} a look: {how}"
+    return f"{count} less certain, for review: {how}"
 
 
-#: How a person lists what needs a look.
+#: How a person lists what the default list leaves out.
 NEED_A_LOOK_COMMAND = f"repowise dead-code --min-confidence {EVERYTHING_STORED}"
 
 
@@ -351,13 +349,12 @@ def left_out(summary: Mapping[str, Any]) -> int:
 
 def safe_only_note(total: int, safe: int) -> str | None:
     """Why a safe-only view is empty when findings exist but none is
-    deletion-ready; None otherwise. The MCP summary and the CLI share it."""
+    safe to delete; None otherwise. The MCP summary and the CLI share it."""
     if safe or not total:
         return None
     return (
-        f"{total} finding(s), none deletion-ready: a finding is deletion-ready only "
-        "when missing imports are evidence for its language. Review the ranked list "
-        "without the safe-only filter."
+        f"{total} finding(s), none safe to delete: all are for review. "
+        "Read them without the safe-only filter."
     )
 
 
@@ -898,18 +895,18 @@ def _recommendation(tiers: dict, need_a_look: int) -> str:
     if tiers.get("high", {}).get("count"):
         return (
             "Start with the 'high' tier — these have no references in the graph and are the "
-            "strongest cleanup candidates. Confirm each (runtime-loaded config/bootstrap/database "
-            "files are flagged but never auto-marked safe), then review 'medium' tier with your team."
+            "strongest findings. Delete only those marked safe_to_delete; the others are for review, "
+            "then the 'medium' tier."
         )
     if tiers.get("medium", {}).get("count"):
         return (
-            "Review the 'medium' tier with your team — likely unused but may have indirect "
-            "references. Confirm each before deleting."
+            "Nothing in the 'medium' tier is safe to delete: it is for review, likely unused but "
+            "may have indirect references."
         )
     if tiers.get("low", {}).get("count"):
         return (
-            "Only 'low' tier findings — they may be used via dynamic imports or reflection. "
-            "Investigate before deleting."
+            "Only 'low' tier findings, all for review: they may be used via dynamic imports or "
+            "reflection."
         )
     if more := need_a_look_text(need_a_look, f"min_confidence={EVERYTHING_STORED}"):
         return f"Nothing sure enough to list matches your filters. {more}."
@@ -964,7 +961,7 @@ def cross_repo_cut(
         repos = sorted({c["repo"] for c in partners})
         return CrossRepoCut(
             1.0,
-            f"Not cleanup-ready: changes together with {len(partners)} file(s) in "
+            f"For review: changes together with {len(partners)} file(s) in "
             f"{', '.join(repos)}. Verify before deletion.",
         )
     if kind == "unused_export" and (
@@ -972,7 +969,7 @@ def cross_repo_cut(
     ):
         return CrossRepoCut(
             1.0,
-            f"Not cleanup-ready: {', '.join(sorted(reaching))} may consume this export. "
+            f"For review: {', '.join(sorted(reaching))} may consume this export. "
             "Verify before deletion.",
         )
     return None

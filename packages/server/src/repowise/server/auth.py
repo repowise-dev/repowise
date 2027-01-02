@@ -253,8 +253,10 @@ def load_scoped_tokens(path: Path | None = None) -> tuple[ScopedToken, ...]:
         return _cache[1]
     import yaml
 
+    from repowise.core.config_text import load_yaml
+
     try:
-        tokens = _parse_tokens(yaml.safe_load(path.read_text(encoding="utf-8")))
+        tokens = _parse_tokens(load_yaml(path.read_text(encoding="utf-8"), path))
     except (OSError, yaml.YAMLError) as exc:
         raise ValueError(str(exc)) from exc
     _cache = (key, tokens)

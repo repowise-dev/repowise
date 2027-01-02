@@ -550,7 +550,7 @@ def test_an_agent_found_but_not_wired_is_not_called_missing():
     assert "repowise agents add --target=codex --yes" in text
 
 
-@pytest.mark.parametrize(("rest", "words"), [(1, "1 more file needs a look"), (3, "3 more files need a look")])
+@pytest.mark.parametrize(("rest", "words"), [(1, "1 less certain file for review"), (3, "3 less certain files for review")])
 def test_the_panel_says_it_is_files_that_need_a_look(rest, words):
     text = _panel(StoodOut(dead_unreachable=0, dead_need_a_look=rest))
     assert f"no unreachable files, {words}" in text

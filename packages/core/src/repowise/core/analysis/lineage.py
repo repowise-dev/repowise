@@ -253,7 +253,9 @@ def similar_by_source(repo_path: Any, base_commit: str | None) -> SimilarFn | No
                 file = root / path
                 raw = file.read_bytes() if file.is_file() else None
             else:
-                raw = (read_blobs(str(root), [(rev, path)]) or {}).get((rev, path))
+                # ``./``: *root* can lie below the top of git's tree.
+                spec = (rev, f"./{path}")
+                raw = (read_blobs(str(root), [spec]) or {}).get(spec)
             nonlocal detector
             detector = detector or ChangeDetector(root)
             parsed[(rev, path)] = (raw, detector.parse_bytes(raw, path) if raw else None)

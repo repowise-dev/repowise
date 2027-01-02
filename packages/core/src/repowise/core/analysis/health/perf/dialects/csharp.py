@@ -404,6 +404,14 @@ class CSharpPerfDialect(IterableSources):
     # -- what a loop walks (perf/dialects/iterables.py) ---------------------------
 
     function_kinds = _CS_FN_KINDS
+    # What :meth:`not_batchable` reads to tell a call the loop ends with.
+    scope_kinds = _CS_FN_KINDS
+    statement_block_kinds = frozenset({"block", "switch_section"})
+    drops_run_once_calls = False
+    exit_kinds = frozenset(
+        {"break_statement", "continue_statement", "return_statement", "throw_statement"}
+    )
+    switch_kinds = frozenset({"switch_statement"})
     change_kinds = frozenset(
         {"assignment_expression", "postfix_unary_expression", "prefix_unary_expression"}
     )
