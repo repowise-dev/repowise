@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -417,6 +418,20 @@ def test_refusals_exit_two_with_a_json_error(repo: Path, monkeypatch, args, code
     assert result.exit_code == 2
     assert json.loads(result.stdout)["error"] == code
     assert calls == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only cmd.exe lines hold carets")
+def test_against_reads_a_baseline_saved_before_percent_signs_had_a_caret(
+    repo: Path, monkeypatch
+) -> None:
+    _fake_runner(monkeypatch, _steady(1.0))
+    _invoke("--save", "base", "--", "tool", "--format=%h")
+    (saved,) = (repo / ".repowise").rglob("base.json")
+    text = saved.read_text(encoding="utf-8")
+    assert "%^h" in text
+    saved.write_text(text.replace("%^h", "%h"), encoding="utf-8")
+    result = _invoke("--against", "base", "--format", "json", "--", "tool", "--format=%h")
+    assert "command_mismatch" not in result.output
 
 
 def test_against_refuses_a_different_command(repo: Path, monkeypatch) -> None:
