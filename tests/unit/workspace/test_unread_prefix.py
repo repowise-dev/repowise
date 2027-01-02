@@ -76,6 +76,8 @@ def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
         "const teamBase = (id = 'acme/web') => `/teams/${id}`;",
         "const teamBase = id => id ? '/teams' : '/orgs';",
         "const teamBase = (a, b) => on ? a : b;",
+        "const teamBase = () => on ? '/@me' : '/@all';",
+        "function teamBase(id) { return `/teams/${id}` }\nfunction other() { function teamBase() { return '/orgs' } }",
         "const x = 1; const teamBase = () => x ? '/orgs' : '/teams';",
         "const teamBase: (id: string) => string =\n  id => id ? '/orgs' : '/teams';",
         "const API = on ? '/v1' : '/v2';\nconst teamBase = () => API;",
@@ -123,6 +125,8 @@ def test_an_argument_that_is_a_path_is_not_one_segment(tmp_path: Path) -> None:
         ("const slug = 'acme/web';\nconst team = slug;", "team"),
         ("const slug = 'acme/web';\nconst team = slug as string;", "team"),
         ("const slug = 'acme/web';\nconst cfg = { team: slug };", "cfg.team"),
+        ("const cfg = { team: 'acme/web' };\nconst team = cfg.team;", "team"),
+        ("function myTeam() { return 'acme/web'; }", "myTeam()"),
         ("const cfg = {};\ncfg.team = 'acme/web';", "cfg.team"),
         ("", "'me'"),
     ],
@@ -148,6 +152,11 @@ def test_an_argument_with_a_written_value_is_not_any_segment(
 )
 def test_a_function_that_chooses_between_hosts_adds_no_path(tmp_path: Path, function: str) -> None:
     assert _read(tmp_path, function + CALL) == (["http::GET::/members"], {})
+
+
+def test_an_argument_the_file_computes_is_one_segment(tmp_path: Path) -> None:
+    source = "const params = useParams();\nconst team = params.team;\nconst teamBase = (id) => `/teams/${id}`;"
+    assert _read(tmp_path, source + CALL.replace("(id)}", "(team)}"))[0] == ["http::GET::/teams/{param}/members"]
 
 
 def test_an_awaited_prefix_is_seen(tmp_path: Path) -> None:

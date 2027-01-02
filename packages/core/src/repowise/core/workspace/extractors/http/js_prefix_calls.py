@@ -41,8 +41,8 @@ _STRING_RE = re.compile(r"""(['"])[^'"\n]*\1""")
 _CONDITION_RE = re.compile(
     r"""(?<![\w$.])[\w$.]+(?:\s*[!=]==?\s*(?:['"][^'"\n]*['"]|[\w$.]+))?\s*\?(?![.?])|\bif\s*\([^()]*\)"""
 )
-_COMPUTED_RE = re.compile(r"(?:await\s+)?[A-Za-z_$][\w$]*\s*\??[.(]")  # `team.id`, `useId()`
-_WRITES_A_PATH_RE = re.compile(r"""[`'"](?:\$\{[^{}]*\}|https?://[^/'"`]+)?/[\w$]""")
+_COMPUTED_RE = re.compile(r"(?:await\s+)?(?P<from>[A-Za-z_$][\w$]*(?:\.[\w$]+)*)\s*\??[.(]?")  # `team.id`, `useId()`
+_WRITES_A_PATH_RE = re.compile(r"""[`'"](?:\$\{[^{}]*\}|https?://[^/'"`]+)?/[^\s/'"`]""")
 
 
 def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
@@ -73,7 +73,7 @@ def _heads(content: str, name: str) -> list[re.Match[str]]:
     """Where *content* declares *name*, each up to the parameters it opens, if it does."""
     declared = rf"function\s+{re.escape(name)}\s*(?:<[^<>()]*>\s*)?(?P<paren>\()"
     held = rf"(?:const|let|var)\s+{re.escape(name)}\s*{_TYPE}=(?![=>])\s*(?P<arrow>\()?"
-    head = rf"(?:^|(?<=;))(?P<inner>[ \t]*)(?P<words>(?:\w+[ \t]+)*?)(?:{declared}|{held})"
+    head = rf"(?:^|(?<=[;{{}}]))(?P<inner>[ \t]*)(?P<words>(?:\w+[ \t]+)*?)(?:{declared}|{held})"
     return list(re.finditer(head, content, re.MULTILINE))
 
 
@@ -109,10 +109,26 @@ def _writes_a_path(content: str, head: re.Match[str]) -> bool:
 def _is_open(content: str, arguments: str) -> bool:
     """Whether no value of *arguments* is written in the file: one may be a whole path
     (``'acme/web'``) or a segment with a route of its own (``'me'``)."""
-    names = {n for m in _NAME_RE.findall(arguments) for n in (m, m.split(".")[0])}
-    values = [re.split(r"\s(?:as|satisfies)\s", v)[0].strip("() ") for n in names for v in _values(content, n)]
-    written = (not _COMPUTED_RE.match(v) or re.search("['\"`]", v) for v in values)
-    return not re.search("['\"`/]", arguments) and not any(written)
+    return not re.search("['\"`/]", arguments) and not any(
+        _is_written(content, name) for name in _NAME_RE.findall(arguments)
+    )
+
+
+def _is_written(content: str, name: str, seen: frozenset[str] = frozenset()) -> bool:
+    """Whether the file writes what *name* holds, itself or through the names it comes from."""
+    if name in seen:
+        return True
+    root = name.split(".")[0]
+    if re.search(rf"\bfunction\s+{re.escape(root)}\b", content):
+        return True
+    for value in {v for n in (name, root) for v in _values(content, n)}:
+        value = re.split(r"\s(?:as|satisfies)\s", value)[0].strip("() ")
+        computed = _COMPUTED_RE.match(value)
+        if computed is None or re.search("['\"`]", value):
+            return True
+        if _is_written(content, computed["from"], seen | {name}):
+            return True
+    return False
 
 
 def _named_apart(ctx: ScanContext, name: str, head: re.Match[str]) -> bool:
