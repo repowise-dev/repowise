@@ -785,6 +785,7 @@ def test_the_command_status_names_is_for_that_repo(repo, monkeypatch) -> None:
 
 def test_the_workspace_update_says_which_repair_it_gave_up(repo, monkeypatch) -> None:
     from repowise.core.workspace import RepoEntry, WorkspaceConfig
+    from repowise.core.workspace.members import quoted_path
 
     root, _first = repo
     _add_function(root)
@@ -804,7 +805,7 @@ def test_the_workspace_update_says_which_repair_it_gave_up(repo, monkeypatch) ->
     assert done.exit_code == 0, done.output
     said = "".join(done.output.split())
     assert "isnotanancestor" in said
-    assert f"{root}--force`torebuildtheindex" in said
+    assert f"{quoted_path(root)}--force`torebuildtheindex" in said
     assert "pending_repair" not in _state(root)
 
 

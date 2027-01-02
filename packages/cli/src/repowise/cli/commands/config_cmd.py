@@ -429,7 +429,7 @@ def _report(
         emit_json({"repo": str(root), **report})
         return
     moved = [m for m in (change.main, *change.also) if m.moved]
-    _print_report(change, moved, report["effect"], report["env_override"], report["undo"])
+    _print_report(change, moved, report)
     if confirmed is not None:
         url = escape(str(change.main.written_after))
         console.print(
@@ -462,9 +462,8 @@ def _written(value: Any) -> Any:
     return None if value is MISSING else value
 
 
-def _print_report(
-    change: Any, moved: list[Any], effect: str, override: str | None, undo: list[str]
-) -> None:
+def _print_report(change: Any, moved: list[Any], report: dict[str, Any]) -> None:
+    override = report["env_override"]
     if not change.changed:
         console.print(
             f"[dim]{change.setting.key} is already {escape(_text(change.after.value))}; "
@@ -478,14 +477,23 @@ def _print_report(
             f"[green]✓[/green] {m.setting.key}: {escape(_text(before))} -> {escape(_text(after))}"
         )
     if change.changed:
-        console.print(f"  [dim]{escape(effect)}[/dim]")
+        console.print(f"  [dim]{escape(report['effect'])}[/dim]")
     if override:
         console.print(
             f"  [yellow]Saved, but {override} is set in this environment and wins over "
             "the file until it is unset.[/yellow]"
         )
-    for line in undo:
+    _print_undo(report)
+
+
+def _print_undo(report: dict[str, Any]) -> None:
+    for line in report["undo"]:
         console.print(f"  Undo: [bold]{escape(line)}[/bold]")
+    for key in report["undo_by_hand"]:
+        console.print(
+            f"  Undo: put the old value of {key} back in its file by hand; "
+            "no command can carry it safely in this shell."
+        )
 
 
 def _git_bash_root() -> PureWindowsPath | None:
@@ -797,10 +805,10 @@ def _verify_command(name: str, path: str | None = None) -> str:
     from repowise.core.plugins.catalog import CATALOG
 
     if name in _provider_key_vars():
-        import shlex
+        from repowise.core.paste import paste_path
 
         # doctor takes the repository as an argument, not --path.
-        return f"repowise doctor {shlex.quote(path)}" if path else "repowise doctor"
+        return f"repowise doctor {paste_path(path)}" if path else "repowise doctor"
     item = next((i for i in CATALOG if name in i.settings), None)
     if item is None:
         return "repowise plugins"

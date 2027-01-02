@@ -5745,6 +5745,7 @@ export interface SettingChangeResponse {
   also: SettingAlsoMoved[];
   effect: string;
   undo: string[];
+  undo_by_hand?: string[];
   env_override?: string | null;
 }
 

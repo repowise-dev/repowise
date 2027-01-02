@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import shlex
 from pathlib import Path
 from typing import Any
 
 from repowise.cli.helpers import console, load_state, run_async
 from repowise.cli.providers import run_cost_tracker
 from repowise.cli.ui import progress_steps
+from repowise.core.paste import paste_word
 from repowise.core.pipeline.incremental.prune import PRUNE_RECOVERY, PRUNE_REFUSED_AT
 
 from ._exit import RESUME_COMMAND, exit_interrupted
@@ -57,7 +57,7 @@ def resume_command(run: InitRun) -> str:
     """
     if run.provider is None:
         return RESUME_COMMAND
-    model = f" --model {shlex.quote(run.opts.model)}" if run.opts.model else ""
+    model = f" --model {paste_word(run.opts.model) or '<model>'}" if run.opts.model else ""
     return f"{RESUME_COMMAND} --provider {run.provider.provider_name}{model}"
 
 

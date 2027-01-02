@@ -14,6 +14,7 @@ import yaml
 from click.testing import CliRunner
 
 from repowise.cli.main import cli
+from repowise.core.paste import paste_path, paste_word
 from repowise.core.settings import all_settings
 
 _VIEW_KEYS = {
@@ -245,7 +246,7 @@ def test_set_and_reset_a_plain_file_setting(repo):
     out = _json(repo, "set", "hooks.read_skeleton", "true")
     assert out["_exit"] == 0 and out["changed"] is True
     assert (out["before"]["value"], out["after"]["value"]) == (False, True)
-    assert out["undo"] == [f"repowise config reset hooks.read_skeleton --path {shlex.quote(str(repo))}"]
+    assert out["undo"] == [f"repowise config reset hooks.read_skeleton --path {paste_path(str(repo))}"]
     assert out["effect"].endswith("Takes effect the next time it is read.")
     assert _config(repo) == {"provider": "openai", "hooks": {"read_skeleton": True}}
     assert _json(repo, "reset", "hooks.read_skeleton")["after"]["value"] is False
@@ -354,7 +355,7 @@ def test_set_a_list(repo):
     _json(repo, "set", "exclude_patterns", "vendor/,dist/")
     assert _config(repo) == {"exclude_patterns": ["vendor/", "dist/"]}
     out = _json(repo, "set", "exclude_patterns", "[build/]")
-    assert out["undo"] == [f"repowise config set exclude_patterns vendor/,dist/ --path {shlex.quote(str(repo))}"]
+    assert out["undo"] == [f"repowise config set exclude_patterns {paste_word('vendor/,dist/')} --path {paste_path(str(repo))}"]
     assert _config(repo)["exclude_patterns"] == ["build/"]
     _json(repo, "reset", "exclude_patterns")
     assert _config(repo) == {}
@@ -386,7 +387,7 @@ def test_a_mode_change_lists_only_what_moved_and_one_undo(repo):
     assert {row["key"] for row in out["also"]} == {
         "decisions.agent_acceptance", "decisions.capture_prompt",
     }  # fmt: skip
-    assert out["undo"] == [f"repowise config reset decisions.mode --path {shlex.quote(str(repo))}"]
+    assert out["undo"] == [f"repowise config reset decisions.mode --path {paste_path(str(repo))}"]
     assert _config(repo) == {"decisions": {"mode": "read_only"}}
 
 
@@ -419,13 +420,22 @@ def test_set_then_its_undo_returns_the_file_to_its_bytes(repo, start, key, value
         assert path.read_bytes() == original
 
 
+def test_an_old_value_no_command_can_carry_is_named_instead(repo, monkeypatch):
+    monkeypatch.setattr("repowise.core.paste._WINDOWS", True)
+    _write_config(repo, {"wiki_style": "x%OS%"})
+    out = _json(repo, "reset", "wiki_style")
+    assert (out["undo"], out["undo_by_hand"]) == ([], ["wiki_style"])
+    _write_config(repo, {"wiki_style": "x%OS%"})
+    assert "old value of wiki_style" in _run(repo, "reset", "wiki_style")[1]
+
+
 def test_undo_of_a_value_starting_with_a_dash_runs(repo):
     _write_config(repo, {"mcp": {"tools": ["-get_why"]}})
     out = _json(repo, "set", "mcp.tools", "core")
-    path = shlex.quote(str(repo))
-    assert out["undo"] == [f"repowise config set mcp.tools --path {path} -- -get_why"]
+    path = paste_path(str(repo))
+    assert out["undo"] == [f"repowise config set mcp.tools --path {path} -- {paste_word('-get_why')}"]
     # Run as written: the value after "--" is not read as an option.
-    result = CliRunner().invoke(cli, shlex.split(out["undo"][0])[1:])
+    result = CliRunner().invoke(cli, shlex.split(out["undo"][0].replace("\\", "/"))[1:])
     assert result.exit_code == 0, result.output
     assert _config(repo)["mcp"]["tools"] == ["-get_why"]
 
@@ -433,8 +443,8 @@ def test_undo_of_a_value_starting_with_a_dash_runs(repo):
 def test_a_quoted_value_starting_with_a_dash_still_goes_after_the_separator():
     from repowise.core.settings.views import set_command
 
-    assert set_command("k", "-a b") == "repowise config set k -- '-a b'"
-    assert set_command("k", "a b") == "repowise config set k 'a b'"
+    assert set_command("k", "-a b") == "repowise config set k -- " + paste_word("-a b")
+    assert set_command("k", "a b") == "repowise config set k " + paste_word("a b")
 
 
 def test_set_then_reset_on_a_file_without_the_key_restores_its_bytes(repo):
@@ -520,7 +530,7 @@ def test_undo_restores_the_file_value_under_an_env_override(repo, monkeypatch):
     _write_config(repo, {"embedder": "openai"})
     out = _json(repo, "set", "embedder", "ollama")
     assert out["before"]["source"] == "env"
-    assert out["undo"] == [f"repowise config set embedder openai --path {shlex.quote(str(repo))}"]
+    assert out["undo"] == [f"repowise config set embedder openai --path {paste_path(str(repo))}"]
 
 
 def test_a_config_that_is_not_utf8_is_refused(repo):

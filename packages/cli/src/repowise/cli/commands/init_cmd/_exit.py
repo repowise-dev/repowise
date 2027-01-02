@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shlex
 from typing import Any, NoReturn
 
 from rich.markup import escape
@@ -10,6 +9,7 @@ from rich.markup import escape
 from repowise.cli.exit_codes import EXIT_DEGRADED, EXIT_INTERRUPTED, IntendedExit
 from repowise.cli.helpers import console
 from repowise.cli.ui import WARN
+from repowise.core.paste import paste_word
 
 #: What a run stopped by Ctrl-C is continued with.
 RESUME_COMMAND = "repowise init --resume"
@@ -152,12 +152,13 @@ def failed_pages_gap(page_ids: list[str], *, from_code: bool = False) -> str:
     from repowise.core.generation.models import MODEL_WRITTEN_PAGE_TYPES
 
     count = len(page_ids)
+    words = [paste_word(p) for p in page_ids]
     if from_code:
         command = "repowise init --resume --no-prose"
     elif any(p.split(":", 1)[0] not in MODEL_WRITTEN_PAGE_TYPES for p in page_ids):
         command = "repowise init --resume"
-    elif count <= _NAMED_FAILED_PAGES:
-        command = "repowise generate " + " ".join(f"--page {shlex.quote(p)}" for p in page_ids)
+    elif count <= _NAMED_FAILED_PAGES and None not in words:
+        command = "repowise generate " + " ".join(f"--page {w}" for w in words)
     else:
         command = "repowise generate --unwritten"
     noun = "page" if count == 1 else "pages"
