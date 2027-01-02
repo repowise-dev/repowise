@@ -8,6 +8,7 @@ and every keyless module, flow and overview page then failed to render.
 
 from __future__ import annotations
 
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -50,13 +51,16 @@ def test_every_data_file_in_a_package_is_listed() -> None:
         for pattern in patterns
         for path in _package_dir(package, package_dirs).glob(pattern)
     }
-    present = {
-        path
-        for folder in package_dirs.values()
-        for path in (ROOT / folder).rglob("*")
-        if path.is_file()
-        and "__pycache__" not in path.parts
-        and path.suffix not in {".py", ".pyc", ".md"}
-    }
+    # Tracked files only: a checkout also holds caches and editor files.
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z", "--", *package_dirs.values()],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout.split("\0")
+    present = {ROOT / name for name in tracked if name and Path(name).suffix not in {".py", ".md"}}
+    assert present
     missed = sorted(p.relative_to(ROOT).as_posix() for p in present - shipped)
     assert not missed, f"data files no package-data entry names: {missed}"
