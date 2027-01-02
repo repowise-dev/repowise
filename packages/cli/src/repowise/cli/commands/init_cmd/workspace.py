@@ -83,6 +83,9 @@ from repowise.core.decision_lanes import record_decision_lanes, record_decisions
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
+from repowise.core.pipeline.held_files import tree_of_result
+from repowise.core.pipeline.phase_timing import stamp_timings
+from repowise.core.redaction import redact_secrets
 from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
 from repowise.core.workspace.update import stamp_workspace_entry
@@ -499,7 +502,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     # As single-repo init does, before the editor files that quote Fix first:
     # the Fix first queue writes each plan's and finding's judgement here, and
     # without it every surface that counts the queue reads "not judged".
-    refresh_read_snapshots(repo.path)
+    refresh_read_snapshots(repo.path, tree_of_result(result))
     ctx.files_written += write_editor_project_files(
         console,
         repo.path,
@@ -636,6 +639,12 @@ def _keep_written_docs(repo: Any, ctx: _WorkspaceCtx, docs: _RepoDocs) -> bool:
     state = load_state(repo.path)
     if not keeps_written_docs(resolve_docs_mode(state), asked_for_code=ctx.asked_for_code):
         return False
+    # 0 after a model run that failed, and after a resume that wrote none: ask the store.
+    if state.get("total_pages") == 0:
+        from repowise.cli.commands.update_cmd.deterministic import model_wrote_pages
+
+        if run_async(model_wrote_pages(repo.path)) is False:
+            return False
     docs.kept, docs.docs_mode = True, "llm"
     docs.pages_kept = state.get("total_pages") or 0
     console.print("    [dim]Keeping the documentation a model already wrote.[/dim]\n")
@@ -774,9 +783,7 @@ def _repo_state(
         state["provider"] = ctx.provider.provider_name
         state["model"] = ctx.provider.model_name
     # Read after generation and persistence: both write into the same table.
-    repo_phase_timings: dict[str, float] = index.callback.timings
-    if repo_phase_timings:
-        state["phase_timings"] = repo_phase_timings
+    stamp_timings(state, index.callback.timings, index.callback.table.cpu_totals)
     apply_git_history_coverage_state(state, result)
     # Same ledger write the single-repo paths make (#6031).
     mining_state.record_extraction_report(
@@ -828,7 +835,12 @@ def _stamp_repo_scope(
     )
     state["run_mode"] = ctx.run_mode
     state["git_tier"] = "essential" if ctx.run_mode == "fast" else "full"
-    record_decision_lanes(state, repo_path, ran_with_model=_decisions_by_model(index, docs))
+    record_decision_lanes(
+        state,
+        repo_path,
+        getattr(result, "decision_report", None),
+        ran_with_model=_decisions_by_model(index, docs),
+    )
     unavailable = [] if getattr(result, "health_report", None) is not None else ["health"]
     stamp_index_scope(
         state,
@@ -909,10 +921,10 @@ def _save_repo_config(repo_path: Path, ctx: _WorkspaceCtx, docs: _RepoDocs) -> N
             save_config_partial(repo_path, wiki_style=ctx.wiki_style)
         if ctx.language != "en":
             save_config_partial(repo_path, language=ctx.language)
-    if ctx.follow_renames and docs.docs_mode in ("llm", "deterministic"):
+    if ctx.follow_renames:
         # So update keeps following renames for this repo (#5367).
         save_config_partial(repo_path, follow_renames=True)
-    elif docs.docs_mode == "deterministic":
+    if docs.docs_mode == "deterministic":
         from repowise.cli.providers.embedders import resolve_embedding_model
 
         # A template wiki still embeds pages: persist the embedder actually used,
@@ -1443,7 +1455,7 @@ def _resolve_repo_model(
         if answers.provider_name is not None:
             raise
         model.index_only = True
-        return model, f"  [{WARN}]Provider setup failed ({escape(str(exc))}); going on without a model.[/]"
+        return model, f"  [{WARN}]Provider setup failed ({escape(redact_secrets(str(exc)))}); going on without a model.[/]"
     model.provider = provider
     lines = (
         f"  Provider: [{VALUE}]{provider.provider_name}[/] / Model: [{VALUE}]{provider.model_name}[/]"

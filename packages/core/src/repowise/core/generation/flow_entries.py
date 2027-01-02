@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path, PurePosixPath
 
 from repowise.core.entries.model import CLI, PROGRAM, ROUTE, Entry
@@ -39,6 +39,11 @@ class DocSection:
     @property
     def cite(self) -> str:
         return f"{self.path}:{self.start}-{self.end}"
+
+    @cached_property
+    def code(self) -> str:
+        """The spans as one text, for a check that is cheaper than a regex on each."""
+        return "\n".join(self.spans)
 
 
 def _is_root_doc(p: Path, root: Path) -> bool:
@@ -175,10 +180,21 @@ def mention_pattern(entry: Entry) -> re.Pattern[str]:
     return re.compile(rf"(^|[^\w.]){name}\(|^{name}$|import .*\b{name}\b")
 
 
+def _fixed_part(entry: Entry) -> str:
+    """A text that every match of :func:`mention_pattern` contains."""
+    if entry.kind == ROUTE:
+        return max(route_path(entry.name).split("{param}"), key=len)
+    if entry.kind in (PROGRAM, CLI):
+        return entry.name
+    return entry.name.rpartition(".")[2]
+
+
 def doc_mentions(entry: Entry, sections: Iterable[DocSection]) -> int:
     """Doc sections whose code names the entry as typed."""
-    rx = mention_pattern(entry)
-    return sum(any(rx.search(s) for s in sec.spans) for sec in sections)
+    rx, fixed = mention_pattern(entry), _fixed_part(entry)
+    # Few sections hold the name at all, and a large repository has hundreds of
+    # entries and tens of thousands of spans.
+    return sum(fixed in sec.code and any(rx.search(s) for s in sec.spans) for sec in sections)
 
 
 def quickstart_entries(entries: Iterable[Entry], sections: Iterable[DocSection]) -> set[str]:

@@ -37,6 +37,7 @@ from functools import lru_cache
 from pathlib import PurePosixPath
 
 from ...ingestion.languages.registry import REGISTRY
+from ...ingestion.traverser import CYTHON_EXTENSIONS
 from .constants import _NON_CODE_LANGUAGES, _PREPROCESSED_LANGUAGES
 from .mentions import IDENTIFIER_RE, Mentions, searchable_token
 from .models import DeadCodeFindingData, drop_used
@@ -158,7 +159,11 @@ def _blank_prose(match: re.Match[bytes]) -> bytes:
 
 def _is_code(path: str) -> bool:
     """Not documentation: a README naming a function does not call it."""
-    return REGISTRY.from_extension(PurePosixPath(path).suffix) not in _NON_CODE_LANGUAGES
+    suffix = PurePosixPath(path).suffix
+    return (
+        REGISTRY.from_extension(suffix) not in _NON_CODE_LANGUAGES
+        or suffix.lower() in CYTHON_EXTENSIONS
+    )
 
 
 def _code_text(path: str, blob: bytes) -> bytes:

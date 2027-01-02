@@ -54,6 +54,13 @@ def test_a_missing_program_is_none(folders) -> None:
     assert find_program("no-such-tool") is None
 
 
+def test_a_given_path_is_searched_instead_of_the_one_of_this_process(folders, tmp_path) -> None:
+    _here, tools = folders
+    assert os.path.samefile(find_program("sometool", str(tools)), tools / _NAME)
+    assert find_program("sometool", os.pathsep.join([".", str(tmp_path)])) is None
+    assert find_program("sometool", "") is None
+
+
 def test_the_answer_of_which_is_kept(monkeypatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/sometool")
     assert find_program("sometool") == "/usr/bin/sometool"

@@ -7,14 +7,13 @@ path, so it is where the run's table lands and where its ``run`` row closes.
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 
 from repowise.core.pipeline import PhaseTimings, timed
 
 
 def _quiet(monkeypatch) -> None:
-    from repowise.cli.commands.update_cmd import persistence, reporting
+    from repowise.cli.commands.update_cmd import persistence
     from repowise.core.pipeline import incremental as core_incremental
 
     async def fake_persist(*_args, timings=None, **_kwargs):
@@ -23,7 +22,6 @@ def _quiet(monkeypatch) -> None:
 
     monkeypatch.setattr(core_incremental, "persist_incremental_index", fake_persist)
     monkeypatch.setattr(persistence, "full_rescore_due", lambda *_a, **_k: False)
-    monkeypatch.setattr(reporting, "show_index_only_completion", lambda **_k: None)
 
 
 def _persist(
@@ -43,7 +41,6 @@ def _persist(
         None,
         state,
         "1" * 40,
-        time.monotonic(),
         [],
         full_git_summary=full_git_summary,
         timings=timings,
@@ -63,6 +60,8 @@ def test_index_only_update_writes_phase_timings(tmp_path: Path, monkeypatch) -> 
     assert "run" in rows and "persist.graph_nodes" in rows
     # ``run`` is the denominator: closed at the write, so it bounds every row.
     assert all(v <= rows["run"] for v in rows.values())
+    assert state["phase_cpu_seconds"].keys() == rows.keys()
+    assert state["pages_rendered"] == 0
 
 
 def test_no_table_leaves_state_without_the_key(tmp_path: Path, monkeypatch) -> None:

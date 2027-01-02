@@ -19,12 +19,14 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
 
+import anthropic
 import structlog
 from anthropic import APIStatusError as _AnthropicAPIStatusError
 from anthropic import AsyncAnthropic
 from anthropic import RateLimitError as _AnthropicRateLimitError
-from tenacity import RetryError, retry
+from tenacity import RetryError
 
+from repowise.core.providers._sdk_http import async_http_client
 from repowise.core.providers.llm.base import (
     BaseProvider,
     CacheHint,
@@ -38,9 +40,7 @@ from repowise.core.providers.llm.base import (
     fallback_model_option,
     normalize_stop_reason,
     parse_tool_arguments,
-    provider_retry_stop,
-    provider_retry_wait,
-    provider_should_retry,
+    provider_retry,
     record_generation_cost,
     temperature_kwargs,
     translate_sdk_errors,
@@ -159,7 +159,11 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
         self._api_key = resolved_key
         self._base_url = resolved_base_url or _DEFAULT_BASE_URL
         self._open_client(
-            lambda: AsyncAnthropic(api_key=resolved_key, base_url=resolved_base_url)
+            lambda: AsyncAnthropic(
+                api_key=resolved_key,
+                base_url=resolved_base_url,
+                http_client=async_http_client(anthropic, "anthropic"),
+            )
         )
         self._model = model
         self._rate_limiter = rate_limiter
@@ -215,8 +219,7 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
         cache_hints: tuple[CacheHint, ...] = (),
     ) -> GeneratedResponse:
         effort = await self._resolve_effort(reasoning)
-        if self._rate_limiter:
-            await self._rate_limiter.acquire(estimated_tokens=max_tokens)
+        await self._admit(max_tokens)
 
         log.debug(
             "anthropic.generate.start",
@@ -241,12 +244,7 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
                 f"All retries exhausted: {exc}",
             ) from exc
 
-    @retry(
-        retry=provider_should_retry,
-        stop=provider_retry_stop,
-        wait=provider_retry_wait,
-        reraise=True,
-    )
+    @provider_retry
     async def _generate_with_retry(
         self,
         system_prompt: str,

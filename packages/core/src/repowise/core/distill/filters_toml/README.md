@@ -10,13 +10,12 @@ Files here load once, after the hand-written Python filters, via
 `FilterRegistry._ensure_loaded()`. Ordering is stable (sorted by filename) so
 content-sniff tie-breaks are deterministic.
 
-## The errors-first invariant is enforced by the engine
+## A run that may have failed is never shortened
 
-No field can drop a line that `is_failure_line` classifies as a failure. The
-applier re-keeps any failure line a `strip`/`keep`/cap would have removed, skips
-`replace`/`truncate` on failure lines, and only fires a `match_output`
-short-circuit when the whole output is error-free. A filter author cannot
-author a failure line away.
+The applier enforces this, not the definitions, for every failure it can see. On a non-zero exit, on any line
+that `is_error_line` classifies as an error, or when a `|`, `||` or `;` in the
+command may hide the exit code, the full output is printed. The check runs before
+any line is dropped, so a definition can only shorten a good run.
 
 ## Fields
 
@@ -37,16 +36,13 @@ Filter fields (all optional except a `match_*`):
 | `min_lines` | int | Outputs shorter than this are never distilled (default 8). |
 | `match_command` | regex | Route when the normalized command matches. |
 | `match_content` | regex | Route by content when the command is unknown (surfaces that see only bytes). |
-| `strip_lines_matching` | list[regex] | Drop matching lines (block-list mode). |
-| `keep_lines_matching` | list[regex] | Keep only matching lines (allow-list mode; wins over `strip`). |
-| `replace` | list[{pattern, replacement}] | Regex substitutions on surviving non-error lines. |
-| `match_output` | list[{pattern, message}] | Short-circuit to `message` when `pattern` is present and the output is error-free. |
-| `truncate_lines_at` | int | Truncate long non-error lines to this width with an ellipsis. |
-| `max_lines` / `tail_lines` | int | Cap head / tail line counts (error lines in the middle are retained). |
-| `on_empty` | str | Rendering when nothing survives (e.g. `install: ok (no changes)`). |
-
-`keep_lines_matching` and `strip_lines_matching` are mutually exclusive per
-filter: if `keep` is set it takes precedence and `strip` is ignored.
+| `needs_content` | bool | Shorten only output that `match_content` recognizes, also when the command matched. Anything else is printed in full. |
+| `strip_lines_matching` | list[regex] | Drop matching lines. Every other line stays, so list only what is surely noise. |
+| `strip_blocks` | list[{start, end}] | Drop the lines from a `start` match to the next `end` match, both included. Without an `end` only the other rules apply. |
+| `no_op_lines_matching` | list[regex] | Also dropped. An output of only these lines is rendered as `on_empty`. |
+| `truncate_lines_at` | int | Truncate long lines to this width with an ellipsis. |
+| `max_lines` / `tail_lines` | int | Cap head / tail line counts (lines with a location in the middle are retained). |
+| `on_empty` | str | Rendering when the output is no-op lines, blank lines aside (e.g. `install: every listed requirement was already satisfied`). When other dropped lines leave nothing, the full output is printed. |
 
 ## Adding a filter
 

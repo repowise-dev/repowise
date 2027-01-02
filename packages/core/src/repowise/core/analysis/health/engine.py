@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -38,10 +38,11 @@ from ...ingestion.package_roots import module_for as _module_for  # noqa: F401 (
 from ...ingestion.package_roots import package_roots_from_paths as _package_roots
 from ...ingestion.package_roots import scan_package_roots as _scan_package_roots
 from ...installed_components import is_installed_component
-from ...pipeline.parse_pool import PENDING, run_with_deadline
+from ...pipeline.parse_pool import PENDING, ParseWorkerCrashError, run_with_deadline
 from ...stats import percentile
 from ..dead_code.file_reachability import file_dependency_neighbors
 from ..execution_roles import ExecutionRoles
+from ..function_test_map import nearest_in_files
 from ..graph_view import ImportEdgeView
 from .asserts.lexicon import AssertVocabulary
 from .asserts.oracle_reach import collect_cross_file_oracles
@@ -51,6 +52,7 @@ from .crossfn_perf import CrossFunctionPerfStage
 from .dataflow import FileDataflowCache
 from .duplication import ClonePair, DuplicationReport, drop_clone_caches
 from .duplication.detector import clone_ranges, clones_against_index, union_line_count
+from .duplication.fallback import SEARCH_CUT, SEARCH_FAILED, last_search
 from .duplication.isolation import CloneScanAhead
 from .duplication.isolation import detect_clones_with_isolation as detect_clones
 from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig, _stamp_symbol_lines
@@ -58,21 +60,31 @@ from .file_evaluator import _mark_deepest_block as _mark_deepest_block
 from .file_evaluator import _mark_function_facts as _mark_function_facts
 from .file_evaluator import walked_functions as walked_functions
 from .function_churn import FileChurn, as_rows, function_mod_p80, measure, remeasure
-from .models import HealthFileMetricData, HealthFindingData, HealthReport
-from .neighbours import NeighbourFile, StoredSignals, evaluate_neighbours
+from .models import HealthFileMetricData, HealthFindingData, HealthReport, Usage
+from .neighbours import (
+    NeighbourFile,
+    NeighbourPlans,
+    StoredSignals,
+    evaluate_neighbours,
+    neighbour_plans,
+)
 from .perf import (
     CallGraphIndex,
     build_performance_opportunities,
     link_performance_findings,
 )
+from .perf.model_reads import model_reads
+from .perf.orm_models import ModelIndex
 from .pool_jobs import WalkJob, run_extract_method_job, run_walk_job
 from .ranking import deduction_by_path
 from .refactoring import (
     PerformancePlanPolicy,
+    RefactoringContext,
     RefactoringSuggestion,
     performance_fix_suggestions,
     rank_suggestions,
 )
+from .refactoring.graph_reads import UNREAD, beside_graph, graph_reads
 from .refactoring.graph_signals import (
     build_file_scc_index,
     build_methods_by_file,
@@ -159,7 +171,7 @@ def _dependents_count(graph: Any, path: str) -> int:
     return len(set(file_dependency_neighbors(graph, path, incoming=True, uses_only=True)))
 
 
-def _compute_repo_dependents_p80(dependents: dict[str, int]) -> int | None:
+def repo_dependents_p80(dependents: dict[str, int]) -> int | None:
     """Repo-wide 80th percentile of file-level in-degree (dependents).
 
     Restricted to files that actually have ≥1 dependent — this is the
@@ -208,8 +220,8 @@ def _walk_request(
     path = pf.file_info.abs_path
     language = pf.file_info.language
     source = analyzer.read_source(path)
-    if source is None:
-        return FileComplexity(functions=[], classes=[])
+    if source is None:  # parsed a moment ago, so in use or gone
+        raise OSError("no longer readable")
     origin = analyzer._origins[pf.file_info.path] = analyzer._origin(pf, source)
     sql_dialect = configured_sql_dialect(pf.file_info)
     sql_statements = language != "sql" or walks_statements(origin)
@@ -238,8 +250,7 @@ def _walk_request_or_empty(
     try:
         return _walk_request(analyzer, pf, vocab)
     except Exception as exc:
-        log.debug("health_walk_failed", path=pf.file_info.path, error=str(exc))
-        return FileComplexity(functions=[], classes=[])
+        return analyzer.walk_failed(pf, exc)
 
 
 def _cache_walk(
@@ -271,6 +282,8 @@ class HealthAnalyzer:
         package_roots: set[str] | None = None,
         clone_index_dir: Any | None = None,
         clone_scan: CloneScanAhead | None = None,
+        execution_graph: CallGraphIndex | None = None,
+        model_index: ModelIndex | None = None,
     ) -> None:
         self.graph = graph
         self.git_meta_map = git_meta_map or {}
@@ -340,27 +353,45 @@ class HealthAnalyzer:
         # revision comparison passes the other side's, so a file crossing a
         # centrality gate inside a partial graph is not read as a code change.
         self._file_dependents_override = file_dependents
+        self._file_dependents: dict[str, int] | None = None
         # Files the index records as tested (paired or reached), for a pass holding no tests.
         self._tested_files = frozenset(tested_files or ())
         # Supplied by a caller that already knows the roots its files sit under.
         self._package_roots_cache: set[str] | None = package_roots
-        self._execution_graph_cache: CallGraphIndex | None = None
+        # *graph* must not change between that build and the end of the analysis.
+        self._execution_graph_cache: CallGraphIndex | None = execution_graph
+        #: What failed in this pass, though it may not in another: files (:meth:`note_failed`)
+        #: and the clone detection.
+        self.incomplete: set[str] = set()
+        #: Why the duplicate findings of this pass are not a whole search's, or "".
+        self.clone_note = ""
+        #: Files where a detector of the ``GRAPH_PLANS`` failed: judged at the next update too.
+        self.unjudged: set[str] = set()
         self.test_index = RepoTestIndex(self.graph, self.parsed_files, self._execution_graph)
         self.perf_stage = CrossFunctionPerfStage(
-            self.graph, self._execution_graph, self._origins, self.parsed_files, self.read_source
+            self.graph,
+            self._execution_graph,
+            self._origins,
+            self.parsed_files,
+            self.read_source,
+            model_index,
         )
 
     def file_dependents(self) -> dict[str, int]:
         """Each analysed file's dependents count, as the centrality gates read it."""
         if self._file_dependents_override is not None:
             return dict(self._file_dependents_override)
-        if self.graph is None:
-            return {}
-        return {
-            pf.file_info.path: _dependents_count(self.graph, pf.file_info.path)
-            for pf in self.parsed_files
-            if pf.file_info.path in self.graph
-        }
+        if self._file_dependents is None:
+            self._file_dependents = (
+                {}
+                if self.graph is None
+                else {
+                    pf.file_info.path: _dependents_count(self.graph, pf.file_info.path)
+                    for pf in self.parsed_files
+                    if pf.file_info.path in self.graph
+                }
+            )
+        return dict(self._file_dependents)
 
     def _dependents(self, path: str) -> int:
         override = self._file_dependents_override
@@ -457,9 +488,13 @@ class HealthAnalyzer:
         )
         with timed(timings, "analysis.health.walk"):
             walked = self._walk_files(
-                self._target_files(changed_set), run.vocab, on_step, partial=changed_set is not None
+                self._target_files(changed_set),
+                run.vocab,
+                on_step,
+                partial=changed_set is not None,
+                save=stored is None,
             )
-        return self._score(
+        report = self._score(
             run,
             walked,
             dup_report,
@@ -469,6 +504,20 @@ class HealthAnalyzer:
             timings=timings,
             stored=stored,
         )
+        if stored is not None:  # with the walks of the unchanged files it judged again
+            self._save_walk_cache(keep_unused=True)
+        return report
+
+    def measure_complexity(self, config: dict | None, paths: set[str]) -> set[str]:
+        """Stamp the symbols of *paths* as :meth:`analyze` does, and score nothing.
+
+        Returns the files it could walk.
+        """
+        run = _RunConfig.read(config)
+        targets = self._target_files(paths)
+        for pf, fcx in self._walk_files(targets, run.vocab, None, partial=True):
+            self._populate_symbol_complexity(pf, fcx.functions)
+        return {pf.file_info.path for pf in targets} - self.incomplete
 
     async def analyze_async(
         self,
@@ -550,6 +599,7 @@ class HealthAnalyzer:
 
         self.clone_source = None
         self.clone_coverage = None
+        self.clone_note = ""
         # An empty splice set: no file whose clone list a biomarker reads changed.
         if self._duplication_off(run) or changed == set():
             return DuplicationReport()
@@ -573,10 +623,32 @@ class HealthAnalyzer:
                         changed_files=changed,
                     )
             _log_duplication_diagnostics(report)
+            # Not in ``incomplete``: a repository too large for the limit would owe a
+            # re-score of every file after each update.
+            if report.diagnostics.get("timed_out"):
+                self.clone_note = SEARCH_CUT
             return report
         except Exception as exc:
             log.warning("health_duplication_failed", error=str(exc))
-            return DuplicationReport()
+            self.incomplete.add("clone detection")
+            return self._last_clones(idle_git_meta)
+
+    def _last_clones(self, idle_git_meta: Mapping[str, dict] | None) -> DuplicationReport:
+        """The last search's pairs for a run whose own search failed, so the findings
+        they made stay; empty when there are none to read."""
+        kept = None
+        if self.duplication_cache_dir is not None:
+            try:
+                kept = last_search(
+                    self.parsed_files,
+                    {**(idle_git_meta or {}), **self.git_meta_map},
+                    Path(self.duplication_cache_dir),
+                    source_reader=self.read_source,
+                )
+            except Exception as exc:
+                log.warning("health_last_clones_failed", error=repr(exc))
+        report, self.clone_note = kept or (DuplicationReport(), SEARCH_FAILED)
+        return report
 
     def _duplication_off(self, run: _RunConfig) -> bool:
         """Whether the pass skips clone detection, and with the switch off, drop its caches.
@@ -628,10 +700,12 @@ class HealthAnalyzer:
         on_step: Any | None,
         *,
         partial: bool = False,
+        save: bool = True,
     ) -> list[tuple[Any, FileComplexity]]:
         """Walk every target before any biomarker runs, so the repo-wide
         percentiles are computed once over the whole walked set. *partial*
-        (a changed-files pass) keeps the cached walks of the files it skipped.
+        (a changed-files pass) keeps the cached walks of the files it skipped;
+        without *save* the caller saves them, when no more walks can follow.
 
         An update walks here, and after a walker change its cache misses
         everything once: those walks go to the spawn pool as in
@@ -645,6 +719,15 @@ class HealthAnalyzer:
             if on_step:
                 on_step(pf.file_info.path)
 
+        walked = self._walk_more(targets, vocab, tick)
+        if save:
+            self._save_walk_cache(keep_unused=partial)
+        return walked
+
+    def _walk_more(
+        self, targets: list[Any], vocab: AssertVocabulary, tick: Any = lambda _pf: None
+    ) -> list[tuple[Any, FileComplexity]]:
+        """The walks of *targets* off the loaded cache; many misses go to the spawn pool."""
         requests = [_walk_request_or_empty(self, pf, vocab) for pf in targets]
         results: list[Any] = [PENDING] * len(targets)
         pending: list[int] = []
@@ -660,7 +743,6 @@ class HealthAnalyzer:
             if results[i] is PENDING:
                 results[i] = self._finish_walk(targets[i], requests[i])
                 tick(targets[i])
-        self._save_walk_cache(keep_unused=partial)
         return list(zip(targets, results, strict=True))
 
     async def _walk_files_async(
@@ -732,9 +814,7 @@ class HealthAnalyzer:
             i = pending[j]
             pf = targets[i]
             if isinstance(result, BaseException):
-                # Like a failed walk in a thread: empty for this pass, never cached.
-                log.debug("health_walk_failed", path=pf.file_info.path, error=str(result))
-                results[i] = FileComplexity(functions=[], classes=[])
+                results[i] = self.walk_failed(pf, result)
             else:
                 results[i] = _cache_walk(self._walk_cache, requests[i][0], result)
             tick(pf)
@@ -764,8 +844,70 @@ class HealthAnalyzer:
         try:
             return _cache_walk(self._walk_cache, key, run_walk_job(job))
         except Exception as exc:
-            log.debug("health_walk_failed", path=pf.file_info.path, error=str(exc))
-            return FileComplexity(functions=[], classes=[])
+            return self.walk_failed(pf, exc)
+
+    def walk_failed(self, pf: Any, error: BaseException) -> FileComplexity:
+        """An empty walk for this pass, never cached."""
+        log.debug("health_walk_failed", path=pf.file_info.path, error=str(error))
+        self.note_failed(pf, error)
+        return FileComplexity(functions=[], classes=[])
+
+    def note_failed(self, pf: Any, error: BaseException) -> None:
+        """Remember a file another run can read. Any other error comes again with the same
+        text, and a fresh index has it too."""
+        if isinstance(error, OSError | MemoryError | ParseWorkerCrashError):
+            self.incomplete.add(pf.file_info.path)
+
+    def _usage(
+        self, evaluator: FileEvaluator, nloc: Mapping[str, int], stored: StoredSignals | None
+    ) -> Usage | None:
+        index = self._execution_graph()
+        if self.incomplete or index is None:
+            return None
+        reads = beside = None
+        if evaluator.run.refactoring_enabled:
+            beside = beside_graph(self.community_label_map, evaluator.split_partial_types)
+            held = stored is not None and stored.graph_held and stored.beside_graph == beside
+            was = stored.graph_reads if held else None
+            reads = self._graph_reads(evaluator, nloc, was, stored.files if was is not None else ())
+        return Usage(self.file_dependents(), dict(index.in_degree), reads, beside)
+
+    def _graph_reads(
+        self,
+        evaluator: FileEvaluator,
+        nloc: Mapping[str, int],
+        was: Mapping[str, str] | None,
+        kept: Collection[str],
+    ) -> dict[str, str]:
+        """*nloc* is each scored file's own: a short file has no Split File plan. The files
+        *kept* read the same graph as when *was* was made, so they keep what it says."""
+        methods, split = evaluator.methods_by_file or {}, evaluator.split_partial_types
+        reads: dict[str, str | None] = {path: (was or {}).get(path) for path in kept}
+        for pf in self._target_files(None):
+            path = pf.file_info.path
+            if reads.get(path, UNREAD) != UNREAD:
+                continue
+            ctx = RefactoringContext(
+                file_path=path,
+                language=pf.file_info.language,
+                nloc=nloc.get(path) or 0,
+                community_label_map=self.community_label_map,
+                graph=self.graph,
+                file_methods=methods.get(path, ()),
+            )
+            split_types = () if ctx.language != "csharp" else split and split.get(path, ())
+            # Any type may be split: C++ and others have more kinds than "class".
+            types = [s.id for s in pf.symbols if s.kind not in ("function", "method")]
+            try:
+                reads[path] = graph_reads(ctx, types, split_types)
+            except Exception as exc:  # the others keep theirs
+                log.warning("health_graph_reads_failed", path=path, error=repr(exc))
+                reads[path] = UNREAD
+        return {path: read for path, read in reads.items() if read}
+
+    def _leave_unjudged(self, usage: Usage | None) -> None:
+        if usage is not None and usage.graph_reads is not None:
+            usage.graph_reads.update(dict.fromkeys(self.unjudged, UNREAD))
 
     def _score(
         self,
@@ -811,9 +953,24 @@ class HealthAnalyzer:
         with timed(timings, "analysis.health.evaluate"):
             metrics, findings, suggestions = self._evaluate_all(evaluator, walked, on_step)
         neighbours: list[NeighbourFile] = []
+        other_plans: list[NeighbourPlans] = []
         if stored is not None:
             with timed(timings, "analysis.health.neighbours"):
                 neighbours = evaluate_neighbours(self, evaluator, stored)
+        # A partial pass that had no stored answers to compare judged only its own files.
+        usage = None
+        if changed_files is None or stored is not None:
+            nloc = {path: was.nloc for path, was in stored.files.items()} if stored else {}
+            with timed(timings, "analysis.health.usage"):
+                usage = self._usage(
+                    evaluator,
+                    nloc | {metric.file_path: metric.nloc for metric in metrics},
+                    stored,
+                )
+        if stored is not None:
+            with timed(timings, "analysis.health.neighbour_plans"):
+                other_plans = neighbour_plans(self, evaluator, stored, usage, neighbours)
+        self._leave_unjudged(usage)
         # KPIs are repo-wide; on an incremental run they would be biased
         # by the changed-files subset. Skip them in that case — the
         # ``persist`` step recomputes KPIs from the merged DB rows.
@@ -821,19 +978,26 @@ class HealthAnalyzer:
         with timed(timings, "analysis.health.finalize"):
             execution_roles = self._mark_perf_entry_reachability(findings)
             suggestions = self._with_performance_plans(run, findings, suggestions)
+        blame_rows, blame_files = self._function_blame(walked)
         return HealthReport(
             repo_id="",
             analyzed_at=datetime.now(UTC),
             findings=findings,
             metrics=metrics,
             kpis=kpis,
-            function_blame_rows=self._function_blame_rows(walked),
+            function_blame_rows=blame_rows,
+            function_blame_files=blame_files,
             execution_roles=execution_roles,
             neighbours=neighbours,
+            neighbour_plans=other_plans,
             function_facts=self._function_fact_rows(walked),
             function_tests=function_tests,
+            usage=usage if not self.incomplete else None,
+            incomplete=frozenset(self.incomplete),
+            clone_note=self.clone_note,
             repo_function_mod_p80=full_repo_fn_mod_p80,
             function_churn=function_churn,
+            model_reads=model_reads(self.perf_stage.model_index),
             refactoring_suggestions=suggestions,
             performance_plan_policy=PerformancePlanPolicy(
                 enabled=run.performance_fix,
@@ -862,13 +1026,14 @@ class HealthAnalyzer:
             graph_view=ImportEdgeView(self.graph) if self.graph is not None else None,
             function_mod_p80=fn_mod_p80,
             function_churn=function_churn or {},
-            dependents_p80=_compute_repo_dependents_p80(self.file_dependents()),
+            dependents_p80=repo_dependents_p80(self.file_dependents()),
             active_contributors=_compute_repo_active_contributors(self.git_meta_map),
             file_scc_index=build_file_scc_index(self.graph),
             methods_by_file=build_methods_by_file(self.graph),
             split_partial_types=build_split_partial_types(self.graph),
             dataflow_cache=dataflow_cache,
             function_tests=function_tests,
+            nearest_tests=nearest_in_files(function_tests or {}),
             paired_test_files=paired_test_index(self.test_index.all_test_files()),
         )
 
@@ -1108,21 +1273,28 @@ class HealthAnalyzer:
                 out[path] = rows
         return out
 
-    def _function_blame_rows(self, walked: list[tuple[Any, FileComplexity]]) -> list[dict]:
+    def _function_blame(
+        self, walked: list[tuple[Any, FileComplexity]]
+    ) -> tuple[list[dict], set[str]]:
         """Build the per-function blame rollup from the walked files + the
         FULL-tier blame indexes attached to ``git_meta_map``.
 
         Cheap (reads the already-materialised blame index; no extra git) and
         failure-isolated so a rollup hiccup never breaks the health report.
-        Returns an empty list on the ESSENTIAL tier (no blame indexes).
+        No rows on the ESSENTIAL tier (no blame indexes). With them the files they are
+        complete for: not one that could not be read.
         """
         try:
-            from .function_blame_rollup import build_function_blame_rows
+            from .function_blame_rollup import build_function_blame_rows, files_with_known_blame
 
-            return build_function_blame_rows(list(walked), self.git_meta_map)
+            return (
+                build_function_blame_rows(list(walked), self.git_meta_map),
+                files_with_known_blame(walked, self.git_meta_map, self.repo_root)
+                - set(self.incomplete),
+            )
         except Exception as exc:
             log.debug("function_blame_rollup_failed", error=str(exc))
-            return []
+            return [], set()
 
     def _walk(self, pf: Any, vocab: AssertVocabulary) -> FileComplexity:
         request = _walk_request(self, pf, vocab)

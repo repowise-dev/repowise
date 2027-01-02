@@ -5,9 +5,15 @@ Every value is made up and joined from parts, so no scanner reads one here.
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
+from repowise.core.forges.rest import ForgeApiError, _reason
+from repowise.core.providers.embedding.ollama import _refusal_detail
+from repowise.core.providers.llm.agent_cli import tail
+from repowise.core.providers.llm.base import ProviderError
 from repowise.core.redaction import redact_secrets
+from tests.unit._timing import assert_linear_growth
 
 _RUN = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6h"
 
@@ -33,6 +39,9 @@ _RUN = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6h"
         "AK" + "IA" + "ABCDEFGH234567AB",
         "np" + "m_" + _RUN[:36],
         "py" + "pi-AgE" + _RUN,
+        "AS" + "IA" + "ABCDEFGH234567AB",
+        "AS" + "IA" + "QWERTYUIOPLKJHGF",
+        "AS" + "IA" + "PACIFIC" + "QWERTYUIO",
     ],
 )
 def test_a_token_with_an_issuer_prefix_is_blanked(token: str) -> None:
@@ -67,7 +76,45 @@ def test_a_token_before_the_host_is_blanked(userinfo: str) -> None:
         "npm_config_registry_for_internal_packages_only",
         "pypi-publish-to-the-internal-index",
         "github_patches/ghs_helpers.py and hf_hub_download",
+        "github_pat_authentication and github_pat_expiry_warning",
+        "sk_test_authentication, rk_prod_environment1",
+        "xoxo-hugs-and-kisses",
+        "ASIA" + "PACIFICSOUTHEAST",
+        "ASIA" + "PACIFICNORTHEAST",
     ],
 )
 def test_names_paths_and_hashes_stay_readable(text: str) -> None:
     assert redact_secrets(text) == text
+
+
+def test_a_key_is_blanked_after_a_name_joined_to_it() -> None:
+    assert redact_secrets("key_" + "sk" + "-" + _RUN) == "key_[redacted]"
+
+
+@pytest.mark.parametrize("piece", ["ey" + "J-", "github" + "_pat_", "xox" + "b-", "sk" + "-", "a:"])
+def test_a_long_line_of_repeats_takes_no_time(piece: str) -> None:
+    assert_linear_growth(redact_secrets, piece * 5000, piece * 20_000)
+
+
+def test_text_is_blanked_before_it_is_cut() -> None:
+    token = "sk" + "-" + _RUN
+
+    def answer(length: int, **body: str) -> httpx.Response:
+        text = "x" * (length - 6) + f" {token}"
+        return (
+            httpx.Response(400, json={k: text for k in body})
+            if body
+            else httpx.Response(400, text=text)
+        )
+
+    assert _reason(answer(200)).endswith("x [reda")
+    assert _reason(answer(180, other="")).endswith("x [redacted]'}")
+    assert _refusal_detail(answer(500)).endswith("x [reda")
+    assert _refusal_detail(answer(500, error="")).endswith("x [reda")
+    assert tail(f"{token} rejected", 20) == "[redacted] rejected"
+
+
+def test_provider_and_forge_errors_hold_no_token() -> None:
+    token = "sk" + "-" + _RUN
+    assert str(ProviderError("openai", f"bad key {token}", 401)) == "[openai] bad key [redacted]"
+    assert str(ForgeApiError(f"bad token {token}", 401)) == "bad token [redacted]"

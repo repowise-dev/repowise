@@ -16,6 +16,7 @@ from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.parser.flow import _STUBS
+from repowise.core.ingestion.type_engine import evaluate
 
 _MARK = re.compile("«(\\w+)»")
 _LANGUAGES = {".java": "java", ".kt": "kotlin", ".scala": "scala"}
@@ -1188,7 +1189,10 @@ def test_a_page_of_spring_data_holds_its_content() -> None:
     ],
     ids=["overloads", "null", "chain", "nested", "lambdas", "blocks", "ancestors", "imports", "cycles"],
 )  # fmt: skip
-def test_odd_input_is_read_in_bounded_time(source: str) -> None:
+def test_odd_input_is_read_in_bounded_time(source: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The limit on steps is what ends the overloads. A quarter of it keeps a slow
+    # runner that also traces coverage well under the time; no limit is far over.
+    monkeypatch.setattr(evaluate, "MAX_STEPS", 50_000)
     parsed = _parsed({"T.java": source})
     start = time.process_time()
     CallResolver(parsed, {}).resolve_file("T.java", parsed["T.java"].calls)

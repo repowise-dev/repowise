@@ -58,12 +58,12 @@ from typing import Any
 
 from ...finding_registry import excluded_types
 from ..effort import EFFORT_ORDER
-from ..gain import removal_gain
+from ..gain import FileGains, removal_gain
 from ..refactoring_summary import ADVISORY_TYPES, needs_design
 from ..rows import field
 from .extract_helper import ACTIVE_CO_CHANGE
 from .identity import REFACTORING_MODEL_VERSION, assign_public_ids, stable_id
-from .models import RECOVERED_SHARE, RefactoringSuggestion
+from .models import RECOVERED_SHARE, RefactoringSuggestion, shown_evidence
 from .opportunity_rank import (
     opportunity_benefit,
     opportunity_risk,
@@ -351,6 +351,20 @@ def step_answers(suggestion: RefactoringSuggestion, finding: Any) -> bool:
     return start <= suggestion.line_end and end >= suggestion.line_start
 
 
+def plan_gain(
+    plan: Any, share: float | None, findings: Sequence[Any], gains: FileGains
+) -> float | None:
+    """What *plan* recovers, priced from the *findings* of its marker as they stand.
+
+    History and tests move them under a file nobody edited. ``None`` for a plan that
+    states no *share* of a finding: it recovers what its detector said.
+    """
+    if share is None or not plan.source_biomarker:
+        return None
+    answered = (f for f in findings if step_answers(plan, f))
+    return max((gains.of(f, share) for f in answered), default=0.0)
+
+
 def _finding_key(finding: Any) -> Any:
     return field(finding, "public_id") or (
         field(finding, "biomarker_type"),
@@ -445,7 +459,7 @@ def _evidence_of(suggestion: RefactoringSuggestion, plan_id: str) -> Opportunity
         source_biomarker=suggestion.source_biomarker,
         summary={
             key: value
-            for key, value in (suggestion.evidence or {}).items()
+            for key, value in shown_evidence(suggestion.evidence or {}).items()
             if key not in _EVIDENCE_OMIT
         },
     )
@@ -665,6 +679,7 @@ __all__ = [
     "opportunity_kernel",
     "opportunity_public_id",
     "opportunity_status",
+    "plan_gain",
     "roll_up_status",
     "step_answers",
 ]

@@ -20,6 +20,7 @@ import re
 import subprocess
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -28,6 +29,7 @@ from ..analysis.git_cli import GIT
 from ..author_identity import clean_git_text
 from ..co_change import CO_CHANGE_DECAY_TAU
 from ..fsutils import atomic_write_text
+from ..ingestion.git_indexer.fix_shape import is_doc_path, is_test_path
 from .config import WorkspaceConfig, ensure_workspace_data_dir
 from .manifests import (
     CrossRepoPackageDep,
@@ -210,6 +212,18 @@ class CrossRepoCoChange:
     frequency: int  # distinct work sessions in which both files changed
     last_date: str  # ISO date of most recent co-change
     evidence: CoChangeEvidence | None = None  # bounded sample, None pre-#483 overlays
+
+
+def co_change_order(
+    files: Iterable[str], frequency: int, strength: float
+) -> tuple[bool, int, float]:
+    """The sort key of a pair: most shared sessions first, then the strongest.
+
+    Two sessions are enough for a high strength, so it cannot lead. A pair with a test or a
+    doc among its *files* comes after those of code: they change with everything.
+    """
+    aside = any(is_test_path(f) or is_doc_path(f) for f in files)
+    return aside, -frequency, -strength
 
 
 @dataclass
@@ -668,9 +682,10 @@ def detect_cross_repo_co_changes(
             )
         )
 
-    # Sort by strength (frequency breaking ties), cap per repo pair so one
-    # hyperactive pair cannot starve the rest, then cap globally.
-    results.sort(key=lambda x: (-x.strength, -x.frequency))
+    # Cap per repo pair so one hyperactive pair cannot starve the rest, then globally.
+    results.sort(
+        key=lambda x: co_change_order((x.source_file, x.target_file), x.frequency, x.strength)
+    )
     per_pair: dict[tuple[str, str], int] = defaultdict(int)
     capped: list[CrossRepoCoChange] = []
     for r in results:

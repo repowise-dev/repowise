@@ -11,7 +11,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.core.providers.llm.resolve import UNSET, validate_base_url
-from repowise.core.redaction import redact_secrets
 from repowise.server.deps import (
     RoutingRepoId,
     enforce_body_repo_scope,
@@ -26,7 +25,7 @@ from repowise.server.provider_config import (
     set_active_provider,
     set_api_key,
 )
-from repowise.server.provider_models import list_provider_models
+from repowise.server.provider_models import list_provider_models, redact_provider_error
 from repowise.server.provider_security import (
     checked_base_url,
     enforce_base_url_ssrf,
@@ -282,7 +281,7 @@ async def validate_provider(
         provider_name = getattr(llm_client, "provider_name", None)
         model_name = getattr(llm_client, "model_name", None)
     except Exception as exc:
-        error = redact_secrets(str(exc))
+        error = redact_provider_error(str(exc))
         return {"ok": False, "provider": provider_id, "model": None, "error": error}
 
     try:
@@ -292,7 +291,7 @@ async def validate_provider(
             "ok": False,
             "provider": provider_name,
             "model": model_name,
-            "error": redact_secrets(str(exc)),
+            "error": redact_provider_error(str(exc)),
         }
 
     return {"ok": True, "provider": provider_name, "model": model_name, "error": None}

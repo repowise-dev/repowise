@@ -8,11 +8,11 @@
 -#}
 # {{ labels.infrastructure }}: {{ ctx.file_path }}
 
-**{{ labels.type }}:** {{ ctx.language }}{% if ctx.targets %} | **{{ labels.declared_targets }}:** {{ ctx.targets | length }}{% endif %}
+**{{ labels.type }}:** {{ ctx.language | language_name }}{% if ctx.targets %} | **{{ labels.declared_targets }}:** {{ ctx.targets | length }}{% endif %}
 
 ## {{ labels.overview }}
 
-{{ labels.infra_overview_intro.format(path=ctx.file_path, language=ctx.language) }}{% if ctx.targets %} {{ labels.infra_targets_sentence.format(count=ctx.targets | length, target_word=labels.target_plural if ctx.targets | length != 1 else labels.target_singular) }}{% endif %} {{ labels.infra_overview_outro }}
+{{ labels.infra_overview_intro.format(path=ctx.file_path, language=ctx.language | language_name) }}{% if ctx.targets %} {{ labels.infra_targets_sentence.format(count=ctx.targets | length, target_word=labels.target_plural if ctx.targets | length != 1 else labels.target_singular) }}{% endif %} {{ labels.infra_overview_outro }}
 
 {% if ctx.targets %}
 ## {{ labels.declared_targets }}

@@ -21,14 +21,14 @@ async def persist_incremental_commits(
 
     Foundation 1 only populated the per-commit table on the full orchestrator
     index; without this, the commits/change-risk surface goes stale between full
-    re-indexes. Bounds the walk to commits newer than the newest persisted
-    ``committed_at`` (one ``git log`` pass) and upserts (idempotent on sha).
+    re-indexes. Bounds the walk to the window's commits the table lacks, whatever
+    their dates: a merge or a switch of branch brings in older ones. Upserts
+    (idempotent on sha).
     """
     from repowise.core.ingestion.git_indexer import GitIndexer
     from repowise.core.persistence.crud import (
         clear_attribution_if_disabled,
-        get_latest_commit_committed_at,
-        get_latest_commit_shas_at_timestamp,
+        get_git_commit_shas,
         get_repository,
         update_repo_git_totals,
         upsert_git_commit_files_bulk,
@@ -51,26 +51,15 @@ async def persist_incremental_commits(
         record_episodes=True,
         tracker_fixes=tracker_fixes,
     )
-    newest = await get_latest_commit_committed_at(session, repo_id)
-    since_ts: int | None = None
-    known_shas: set[str] | None = None
-    if newest is not None:
-        # SQLite drops tzinfo, so a naive read must be interpreted as UTC (the
-        # column is stored tz-aware) rather than local time.
-        from datetime import UTC
-
-        dt = newest if newest.tzinfo is not None else newest.replace(tzinfo=UTC)
-        since_ts = int(dt.timestamp())
-        known_shas = await get_latest_commit_shas_at_timestamp(session, repo_id, newest)
+    known_shas = await get_git_commit_shas(session, repo_id)
     with timed(timings, "persist.commits.capture"):
         # One walk fills both, so they describe the same commit set.
         file_rows: list[dict] = []
         rows = await asyncio.to_thread(
             partial(
                 indexer.capture_new_commit_rows,
-                since_ts=since_ts,
                 file_rows_sink=file_rows,
-                known_shas=known_shas,
+                known_shas=known_shas or None,
             )
         )
         if rows:
@@ -169,10 +158,11 @@ async def reconcile_commit_experience(session: Any, repo_id: str, indexer: Any) 
     earlier (wrong) updates are repaired on the next one instead of waiting for
     a re-index.
 
-    Two things have to happen together. Unreachable commits are dropped first:
-    an update run on a feature branch persists that branch's shas, and once it
-    is squash-merged they survive as orphans that no full index would produce
-    and inflate every author's count. Then each surviving commit is re-scored
+    Two things have to happen together. Commits outside the window are dropped
+    first. An update run on a feature branch persists that branch's shas, and
+    once it is squash-merged they survive as orphans that no full index would
+    produce; and every new commit pushes the oldest one past ``commit_limit``.
+    Both inflate every author's count. Then each surviving commit is re-scored
     from its stored features, because a corrected experience that leaves the old
     score in place would just move the inconsistency somewhere less visible.
 
@@ -194,14 +184,22 @@ async def reconcile_commit_experience(session: Any, repo_id: str, indexer: Any) 
 
         reachable = await asyncio.to_thread(indexer.list_reachable_shas)
         if reachable is not None:
-            orphans = [r["sha"] for r in stored if r["sha"] not in reachable]
+            window = set(reachable[: indexer.commit_limit])
+            # Only a table that holds the whole window gives up what lies below
+            # it: a capture that failed must not cost rows it did not replace.
+            kept = window if window <= {r["sha"] for r in stored} else set(reachable)
+            orphans = [r["sha"] for r in stored if r["sha"] not in kept]
             if orphans:
                 await delete_git_commits_by_sha(session, repo_id, orphans)
                 # Per-commit rows leave with their commit; nothing cascades them.
                 await delete_git_commit_files_by_sha(session, repo_id, orphans)
                 await delete_commit_health_by_sha(session, repo_id, orphans)
-                stored = [r for r in stored if r["sha"] in reachable]
+                stored = [r for r in stored if r["sha"] in kept]
                 logger.info("commit_orphans_pruned", repo_id=repo_id, count=len(orphans))
+
+            # In the walk's order, which breaks ties between same-second commits.
+            position = {sha: at for at, sha in enumerate(reachable)}
+            stored.sort(key=lambda r: position[r["sha"]])
 
         updates = _recompute_commit_experience(stored)
         if updates:

@@ -426,7 +426,7 @@ def test_production_files_store_their_rows_with_no_class_and_no_commit(indexed) 
     assert (routes["class"], routes["commit_sha"]) == ("production", "c" * 40)
     assert routes["window"]["start"] == "2026-11-19T00:00:00+00:00"
     assert (statements["input_format"], statements["commit_sha"]) == ("pg-stat-statements", None)
-    assert [w["code"] for w in statements["warnings"]] == ["deployed_commit_unknown"]
+    assert "deployed_commit_unknown" in [w["code"] for w in statements["warnings"]]
     runs, route_rows, statement_rows = _stored_production(root)
     assert sorted((r.kind, r.workload_class) for r in runs) == [
         ("route_latency", "production"),

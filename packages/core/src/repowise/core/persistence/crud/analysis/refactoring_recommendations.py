@@ -39,11 +39,11 @@ from repowise.core.analysis.health.refactoring.recommendations import (
     target_symbol_ids,
     with_step_verify,
 )
-from repowise.core.analysis.test_collection import narrow_scopes
+from repowise.core.analysis.test_collection import narrow_scopes, read_once
 from repowise.core.analysis.test_reachability import (
     cached_file_paths,
     cached_test_files,
-    imported_names_by_test,
+    imports_by_test,
     reach_into_symbols,
     tests_matching_by_name,
     tests_reaching_by_tier,
@@ -57,7 +57,7 @@ from repowise.core.test_runners.packages import (
 
 from ...models import GitMetadata, GraphMetric, GraphNode, HealthFileMetric, Repository
 from .._shared import _BATCH_SIZE
-from ..graph import get_graph_metrics
+from ..graph import get_in_degrees
 from .coverage_map import tests_covering_files
 from .function_facts import tests_in_files
 from .health import get_health_metrics
@@ -94,12 +94,15 @@ async def hydrate_recommendations(
     metrics = (
         list(metric_rows)
         if metric_rows is not None
-        else await get_health_metrics(session, repository_id)
+        else await read_once(
+            session,
+            ("health_metrics", repository_id),
+            lambda: get_health_metrics(session, repository_id),
+        )
     )
-    graph_metrics = await get_graph_metrics(session, repository_id)
-    centrality = {
-        node_id: float(metric.get("in_degree") or 0.0) for node_id, metric in graph_metrics.items()
-    }
+    centrality = await read_once(
+        session, ("in_degrees", repository_id), lambda: get_in_degrees(session, repository_id)
+    )
     plans = await _validation_plans(
         session,
         repository_id,
@@ -134,10 +137,13 @@ async def _validation_plans(
         {path for suggestion in suggestions for path in affected_files(suggestion)}
     )
     inputs = await validation_inputs(
-        session, repository_id, suggestions, target_files, in_degree=in_degree, checkout=checkout
-    )
-    evidence = await _validation_evidence(
-        session, repository_id, suggestions, target_files, inputs.test_files, inputs.evidence
+        session,
+        repository_id,
+        suggestions,
+        target_files,
+        in_degree=in_degree,
+        checkout=checkout,
+        every_symbol=True,
     )
     plans = [
         build_validation_plan(
@@ -145,7 +151,7 @@ async def _validation_plans(
             inputs.measured,
             inputs.inferred,
             test_limit=test_limit,
-            evidence=evidence,
+            evidence=inputs.evidence,
         )
         for suggestion in suggestions
     ]
@@ -157,7 +163,7 @@ async def _validation_plans(
                 inputs.measured,
                 inputs.inferred,
                 test_limit=test_limit,
-                evidence=evidence,
+                evidence=inputs.evidence,
             )
             for plan, suggestion in zip(plans, suggestions, strict=True)
         ]
@@ -172,6 +178,7 @@ async def validation_inputs(
     *,
     in_degree: Mapping[str, float] | None = None,
     checkout: str | None = None,
+    every_symbol: bool = False,
 ) -> ValidationInputs:
     """Measured coverage and the tiered reachability walk for every plan's files.
 
@@ -179,6 +186,8 @@ async def validation_inputs(
     With the *checkout*, each test's package is read, for the plans to store;
     without it, JS/TS tests run from the repository root and others get no command.
     The checkout also names the workload each performance plan is timed with.
+    Symbol-level reach is read for the plans on hub files, or, with
+    *every_symbol*, for all of them.
     """
     measured = await tests_covering_files(session, repository_id, set(target_files))
 
@@ -192,10 +201,7 @@ async def validation_inputs(
                 unanswered.add(file_path)
     test_files = await cached_test_files(session, repository_id)
     if in_degree is None:
-        in_degree = {
-            node: float(metric.get("in_degree") or 0.0)
-            for node, metric in (await get_graph_metrics(session, repository_id)).items()
-        }
+        in_degree = await get_in_degrees(session, repository_id)
     # A test that reaches the file only through a hub tests the hub; it is not
     # listed, and with nothing else the plan says no test reaches it.
     hubs = hub_files(in_degree, test_files)
@@ -218,13 +224,24 @@ async def validation_inputs(
     inferred = {
         path: _expand_scopes(path, reached, narrowed[path]) for path, reached in inferred.items()
     }
-    hub_targets = [path for path in target_files if path in hubs]
-    runs = await _test_runs(checkout, test_files)
+    symbol_plans, symbol_files = suggestions, target_files
+    if not every_symbol:
+        symbol_plans = [item for item in suggestions if hubs.intersection(affected_files(item))]
+        symbol_files = [path for path in target_files if path in hubs]
+    of_tests = frozenset(test_files)
+    runs = await read_once(
+        session, ("test_runs", checkout, of_tests), lambda: _test_runs(checkout, test_files)
+    )
+    churn = await read_once(
+        session,
+        ("test_churn", repository_id, of_tests),
+        lambda: _test_churn(session, repository_id, test_files),
+    )
     evidence = await _validation_evidence(
         session,
         repository_id,
-        [item for item in suggestions if hubs.intersection(affected_files(item))],
-        hub_targets,
+        symbol_plans,
+        symbol_files,
         test_files,
         # Spans and nearest tests for every target file, hub or not, and for
         # every function there: a step of a multi-step plan narrows to its own.
@@ -235,7 +252,7 @@ async def validation_inputs(
             function_tests=await tests_in_files(session, repository_id, target_files),
             test_runs=runs,
             timed=await _timed_targets(session, repository_id, checkout, suggestions),
-            test_churn=await _test_churn(session, repository_id, test_files),
+            test_churn=churn,
         ),
     )
     return ValidationInputs(
@@ -266,13 +283,15 @@ async def _validation_evidence(
         for file_path, lines in _line_ranges(suggestion).items()
         for symbol in target_symbol_ids(suggestion, file_path, lines, spans.get(file_path, ()))
     }
+    imports = await imports_by_test(session, repository_id, target_files, test_files)
     return dataclasses.replace(
         base,
         symbols=spans,
         symbol_reach=await reach_into_symbols(
             session, repository_id, symbol_ids, test_files, avoid=base.hubs
         ),
-        imports=await imported_names_by_test(session, repository_id, target_files, test_files),
+        imports=imports.names,
+        import_kinds=imports.kinds,
     )
 
 

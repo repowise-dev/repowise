@@ -1550,7 +1550,7 @@ def test_checkout_tcl_tests_are_detected_from_contents() -> None:
 def test_conftest_import_check_recognizes_indexed_tcl_tests() -> None:
     from repowise.core.analysis.conftest_routes import _add_import_check, _Scope
 
-    scope = _Scope([], {}, ["tests/a.test", "tests/b.test"], True)
+    scope = _Scope({}, {}, ["tests/a.test", "tests/b.test"], True)
     chosen: dict[str, str] = {}
     assert _add_import_check("tests/conftest.py", chosen, scope) == "tests/a.test"
     assert _add_import_check("tests/conftest.py", chosen, scope) is None

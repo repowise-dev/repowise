@@ -35,8 +35,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import weakref
 from typing import Any, ClassVar
 
+from repowise.core.providers._sdk_http import sync_http_client
 from repowise.core.providers.embedding.base import (
     _l2_normalize,
     _parse_dimensions_env,
@@ -44,6 +46,11 @@ from repowise.core.providers.embedding.base import (
     client_for_kind,
     resolve_embed_prefix,
     resolve_embedding_timeout,
+)
+from repowise.core.providers.llm.base import (
+    AccountHold,
+    AccountRefusedError,
+    is_account_refusal_error,
 )
 
 
@@ -118,6 +125,7 @@ class OpenAIEmbedder:
             self._resolve_dimensions(dimensions, declared_dimensions, model)
         )
         self._client: object | None = None  # cached; created once on first embed()
+        self._account_hold = AccountHold()
 
     @classmethod
     def _resolve_dimensions(
@@ -203,18 +211,29 @@ class OpenAIEmbedder:
         def _embed_sync() -> list[list[float]]:
             import openai  # type: ignore[import-untyped]
 
+            self._account_hold.check()
             # Cache client — create once with timeout, reuse across calls.
             if self._client is None:
                 self._client = openai.OpenAI(
                     api_key=self._api_key,
                     timeout=timeout,
                     base_url=self._base_url,
+                    http_client=sync_http_client(openai, "openai"),
                 )
+                # The SDK closes only an HTTP client it made itself.
+                weakref.finalize(self, self._client.close)
             create_kwargs: dict[str, Any] = {"model": model, "input": texts}
             if request_dimensions is not None:
                 create_kwargs["dimensions"] = request_dimensions
             client = client_for_kind(self._client, kind)
-            response = client.embeddings.create(**create_kwargs)  # type: ignore[union-attr]
+            try:
+                response = client.embeddings.create(**create_kwargs)  # type: ignore[union-attr]
+            except openai.APIStatusError as exc:
+                if not is_account_refusal_error("openai", exc):
+                    raise
+                refusal = AccountRefusedError("openai", str(exc), exc.status_code)
+                self._account_hold.remember(refusal)
+                raise refusal from exc
             raw_vectors = [list(item.embedding) for item in response.data]
             widths = {len(v) for v in raw_vectors}
             if widths and widths != {expected_dimensions}:

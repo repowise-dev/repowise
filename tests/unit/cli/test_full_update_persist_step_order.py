@@ -24,6 +24,7 @@ from tests.unit._persist_step_recorders import (
     INDEX_FAILURES,
     INDEX_ORDER,
     INDEX_ORDER_FAILING,
+    QUEUE_ORDER,
     SWEPT,
     TOMBSTONED,
     StepRecorder,
@@ -44,6 +45,7 @@ class _Marker:
 
 HAPPY_ORDER = [
     *INDEX_ORDER,
+    *QUEUE_ORDER,
     "mark_pages_pending",
     # The index write closes and cleans up before the docs write opens.
     "fts.ensure_index",
@@ -65,6 +67,7 @@ HAPPY_ORDER = [
     "purge_proposed_decisions_by_source",
     "purge_proposed_decisions_by_source",
     "purge_proposed_decisions_by_source",
+    "purge_private_decisions",
     "reconcile_source_ranks",
     "reconcile_decision_confidence",
     "apply_id_migration",
@@ -235,6 +238,7 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
         # Each repair fails on its own; the upsert still runs.
         "unretire_auto_superseded",
         "purge_proposed_decisions_by_source",
+        "purge_private_decisions",
         "reconcile_source_ranks",
         "reconcile_decision_confidence",
         "apply_id_migration",
@@ -263,6 +267,7 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
                 "Page tree rebuild",
                 "Decision unretire",
                 "Retired-source decision purge",
+                "Private-file decision purge",
                 "Decision source-rank repair",
                 "Decision confidence repair",
                 "Decision id migration",
@@ -292,10 +297,10 @@ async def test_range_scoped_failures_are_recorded_for_repair(repo, monkeypatch):
         "Tombstone marking",
         "Git persist",
         "Dead-code persist",
-        "Health persist",
         "Symbol persist",
-        "Security persist",
         "Graph edges persist",
+        "Health persist",
+        "Security persist",
         "External systems refresh",
         "Full-text search indexing",
     ]

@@ -14,13 +14,15 @@ repowise saved                    # tokens and dollars saved so far
 
 **Guarantees** (enforced by the engine and asserted by tests):
 
-- **Failures keep their reason.** In test, build, lint, install and plan output,
-  every line that reads as an error is shown: `error`, `failed`, `panic`, names
-  such as `KeyError` or `NullPointerException`, and pytest's `E` lines. Test and
-  build output also keeps where it happened (`file:line`, `--> file:line`) and the
-  indented lines that explain it. Two limits: a failing `go test -v` test shows
-  its first and last 10 lines and 20 error lines between them, and a log collapses
-  repeats of one message to a count.
+- **Failures keep their reason.** An install or a plan that may have failed is
+  printed in full: a non-zero exit, an error in the output, or a pipe, `||` or `;`
+  that may hide the exit code. In test, build and lint output, every line that reads
+  as an error is shown: `error`, `failed`, `panic`, names such as `KeyError` or
+  `NullPointerException`, and pytest's `E` lines. Test and build output also keeps
+  where it happened (`file:line`, `--> file:line`) and the indented lines that
+  explain it. Two limits: a failing `go test -v` test shows its first and last 10
+  lines and 20 error lines between them, and a log collapses repeats of one message
+  to a count.
 - **Other commands' lines survive.** A filter shortens only the lines it knows are
   its own command's. In a chain (`&&`, `;`, `||`, a new line) everything else is
   printed as it is, and when the parts cannot be told apart the output stays raw.
@@ -52,8 +54,8 @@ filters ship:
 | `test_output` | pytest, jest, vitest, cargo test, go test | failures, assertion details, locations and the summary, with each failure capped on its own. Runs of passes collapse |
 | `build_output` | npm/tsc/cargo/go builds | errors with the lines that explain them, warnings and locations, without progress and boilerplate |
 | `lint_output` | eslint/biome, ruff/flake8/mypy, clippy, golangci-lint | errors verbatim, warnings grouped by rule id with counts and file:line anchors, fixable totals |
-| `install_output` | pip, uv, poetry, npm/pnpm/yarn install, cargo install, brew, bundle, composer | what changed and the final summary. An all-satisfied run collapses to `install: ok (no changes)` |
-| `infra_plan` | `terraform`/`tofu plan`, `helm diff`, `helm upgrade --dry-run` | the plan summary and the resources that change. A no-op collapses to `plan: no changes` |
+| `install_output` | pip, uv, poetry, npm/pnpm/yarn install, cargo install, brew, bundle, composer | warnings and the final summary, without package-by-package progress and npm's deprecation notices. An all-satisfied run collapses to `install: every listed requirement was already satisfied` |
+| `infra_plan` | `terraform`/`tofu plan`, `helm diff`, `helm upgrade --dry-run` | Terraform: the resources that change, outputs, warnings and the plan summary, without progress lines and attribute listings. Helm output is printed in full |
 | `git_status` | `git status` | porcelain-style compact status |
 | `git_log` | `git log` | recent subjects, authors and counts. A log with `--stat`, `--name-only`, `--name-status`, `--graph` or its own `--format` is left alone |
 | `git_diff` | `git diff`/`show`, `git log -p`, `gh pr diff` | every changed line and hunk header. Unchanged context, lockfiles and generated files fold to one line each. A very large diff keeps hunks for the most-changed files and lists the rest with counts (`--stat` output has its own `git_diff_stat` filter) |

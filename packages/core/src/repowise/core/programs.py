@@ -76,19 +76,22 @@ def spawn_context() -> SpawnContext:
     return multiprocessing.get_context("spawn")
 
 
-def find_program(name: str) -> str | None:
+def find_program(name: str, path: str | None = None) -> str | None:
     """Path to the program *name* on PATH, or ``None``; never one in the working folder.
+
+    *path* is searched in place of the PATH of this process.
 
     ``shutil.which`` on Windows looks in the working folder too, and Python 3.11
     has no way to turn that off.
     """
     import shutil  # slow to import, and the shell hook, which starts nothing, loads this module
 
-    found = shutil.which(name)
+    found = shutil.which(name) if path is None else shutil.which(name, path=path)
     if found is None or os.path.dirname(found) not in ("", os.curdir) or not os.path.exists(found):
         return found
     suffixes = os.environ.get("PATHEXT", "").split(os.pathsep) if os.name == "nt" else [""]
-    for folder in os.environ.get("PATH", "").split(os.pathsep):
+    folders = os.environ.get("PATH", "") if path is None else path
+    for folder in folders.split(os.pathsep):
         for suffix in suffixes:
             candidate = os.path.join(folder, name + suffix)
             if (

@@ -49,6 +49,7 @@ from repowise.core.providers.llm.registry import (
     provider_kwargs,
 )
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
+from repowise.core.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -668,6 +669,21 @@ def llm_provider_kwargs(
     return kwargs
 
 
+def unconfirmed_address(
+    selection: LLMSelection, repo_path: Path | str | None = None
+) -> UntrustedBaseUrlError | None:
+    """The refusal a run with *selection* would stop on, else ``None``. No network."""
+    if not selection.provider or not selection.base_url:
+        return None
+    try:
+        llm_provider_kwargs(selection, repo_path)
+    except UntrustedBaseUrlError as refusal:
+        return refusal
+    except ValueError:
+        return None
+    return None
+
+
 def checkout_file(base_url_source: str | None, repo_path: Path | str | None) -> Path | None:
     """The checkout file that chose a base URL, ``None`` when the user did.
 
@@ -739,7 +755,7 @@ def _server_address_key(provider: str, url: str, repo: Path, key: str | None) ->
         provider,
         shown,
         repo,
-        f"The {provider} address {shown if shown.isprintable() else repr(shown)} was set "
+        f"The {provider} address {displayed_url(shown)} was set "
         "over the server's API, so only a key saved in Settings goes there, and your API "
         f"key was not sent. To use it with this key, run `repowise config set "
         f"{provider}.base_url {word}` yourself in a terminal in {repo}{note}.",
@@ -786,13 +802,12 @@ def check_repo_base_url(
     if env_var:
         where, here = f"{env_var} in {repo_path}'s .repowise/.env", f"in {repo_path}"
     word, note = _pasteable(shown)
-    address = shown if shown.isprintable() else repr(shown)
     unsent = "your API key was not sent there" if has_key else "nothing was sent there"
     raise UntrustedBaseUrlError(
         provider,
         shown,
         repo_path,
-        f"{where} sends {provider} requests to {address}, which has not been confirmed on "
+        f"{where} sends {provider} requests to {displayed_url(shown)}, which has not been confirmed on "
         f"this machine, so {unsent}. To confirm it, run `repowise config set "
         f"{provider}.base_url {word}` yourself in a terminal {here}{note}.",
     )
@@ -809,7 +824,7 @@ def _pasteable(shown: str) -> tuple[str, str]:
     The address comes from a checkout, so it joins the command only when no
     shell gives any of it a meaning; quoting differs from shell to shell.
     """
-    if _SHELL_SAFE.fullmatch(shown):
+    if _SHELL_SAFE.fullmatch(shown) and displayed_url(shown) == shown:
         return shown, ""
     return "<url>", ", with that address as <url>"
 
@@ -817,6 +832,12 @@ def _pasteable(shown: str) -> tuple[str, str]:
 def _with_scheme(url: str) -> str:
     """*url*, or ``http://`` before a bare ``host:port`` such as OLLAMA_BASE_URL may hold."""
     return url if "://" in url else f"http://{url}"
+
+
+def displayed_url(url: str) -> str:
+    """*url* safe to show: no key in it, and control characters quoted."""
+    text = redact_secrets(url)
+    return text if text.isprintable() else repr(text)
 
 
 def _printed_url(url: str) -> str:
@@ -1063,6 +1084,7 @@ __all__ = [
     "check_repo_base_url",
     "clear_cache",
     "credentialed_providers",
+    "displayed_url",
     "first_found",
     "forget_cached",
     "found",
@@ -1085,6 +1107,7 @@ __all__ = [
     "server_base_url",
     "stored_key",
     "trust_base_url",
+    "unconfirmed_address",
     "update_global_config",
     "validate_base_url",
     "without_credentials",

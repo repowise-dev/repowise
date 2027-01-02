@@ -226,7 +226,7 @@ def _go_head_type_identifier(type_node: Node, src: str) -> str | None:
         ``[]Partition``             → "Partition"
         ``map[string]Config``       → "Config"   (value type; string filtered)
         ``chan Event``              → "Event"
-        ``dynacache.Cache``         → "Cache"     (qualifier dropped)
+        ``dynacache.Cache``         → "Cache"     (see :func:`go_type_qualifier`)
         ``List[Inner]``             → "List"      (generic head)
         ``string`` / ``int``        → None        (builtin)
         ``(Foo, error)``            → None        (parameter_list; the inner
@@ -234,12 +234,21 @@ def _go_head_type_identifier(type_node: Node, src: str) -> str | None:
                                                    separately)
         ``interface{...}`` / ``struct{...}`` / ``func(...)`` → None (anonymous)
 
-    The qualifier in ``pkg.Cache`` is intentionally dropped: the Go type-ref
-    strategy resolves the bare name against same-package siblings and
-    imported package files, mirroring the Rust strategy. Keeping the head
-    name unqualified matches the symbol-index keys.
+    Keeping the head name unqualified matches the symbol-index keys.
     """
     return _resolvable(_walk_to_head(type_node, src, _go_head_step, 8), "go")
+
+
+def go_type_qualifier(type_node: Node, src: str) -> str | None:
+    """The package a Go type is written with: ``bytes`` of ``[]*bytes.Buffer``."""
+
+    def step(node: Node, src: str) -> str | Node | None:
+        if node.type != "qualified_type":
+            return _go_head_step(node, src) if node.type != "type_identifier" else None
+        package = node.child_by_field_name("package")
+        return node_text(package, src) if package is not None else None
+
+    return _walk_to_head(type_node, src, step, 8)
 
 
 def _go_head_step(node: Node, src: str) -> str | Node | None:

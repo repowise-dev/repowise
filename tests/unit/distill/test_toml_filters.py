@@ -5,12 +5,11 @@ cases each ``filters_toml/*.toml`` ships are validated here instead. For every
 built-in filter definition this module:
 
 - runs its inline cases (``input`` -> ``expected``),
-- asserts zero error-line loss on every case,
 - asserts a per-file median savings floor (``[meta] savings_floor``),
 
 so a data-authored filter is held to the same bar as the hand-written ones.
-It also pins the errors-first invariant (a hostile definition cannot drop an
-error line) and guards against routing regressions as new filters are added.
+It also pins the errors-first invariant (a hostile definition cannot hide an
+error) and guards against routing regressions as new filters are added.
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ from pathlib import Path
 import pytest
 
 from repowise.core.distill.budget import estimate_tokens, savings_pct
-from repowise.core.distill.filters.base import is_error_line
 from repowise.core.distill.registry import filter_registry
 from repowise.core.distill.router import select_filter
 from repowise.core.distill.toml_filter import _BUILTIN_DIR, TomlFilter, parse_toml_filters
@@ -70,16 +68,6 @@ def test_inline_case_matches_expected(param: tuple[str, TomlFilter, dict]) -> No
     assert got.strip() == case["expected"].strip()
 
 
-@pytest.mark.parametrize("param", _CASES, ids=[_case_id(p) for p in _CASES])
-def test_inline_case_preserves_error_lines(param: tuple[str, TomlFilter, dict]) -> None:
-    _file, f, case = param
-    raw = case["input"].strip("\n")
-    got = f.distill(raw)
-    for line in raw.splitlines():
-        if is_error_line(line):
-            assert line in got, f"error line dropped: {line!r}"
-
-
 @pytest.mark.parametrize("path", _toml_files(), ids=lambda p: p.name)
 def test_per_file_savings_floor(path: Path) -> None:
     _filters, meta, cases = _load(path)
@@ -95,39 +83,22 @@ def test_per_file_savings_floor(path: Path) -> None:
     assert median >= floor, f"{path.name}: median savings {median:.1f}% < floor {floor:.0f}%"
 
 
-def test_hostile_filter_cannot_drop_error_line() -> None:
-    """A definition that tries to strip everything still cannot lose an error."""
+def test_hostile_filter_cannot_hide_an_error() -> None:
+    """A definition that strips everything still cannot shorten a failed run."""
     hostile = TomlFilter(
         {
             "name": "hostile",
-            "strip_lines_matching": [".*"],  # strip every line
-            "match_output": [{"pattern": ".*", "message": "all clean"}],  # and short-circuit
+            "no_op_lines_matching": [".*"],
             "on_empty": "nothing here",
         }
     )
-    out = hostile.distill("ok line 1\nERROR: could not build wheel for numpy\nok line 2")
-    assert "ERROR: could not build wheel for numpy" in out
-    assert out != "all clean"  # short-circuit is gated on error-free output
-
-
-def test_helm_dry_run_manifest_is_not_reported_as_no_changes() -> None:
-    raw = "\n".join(
-        [
-            'Release "web" has been upgraded. Happy Helming!',
-            "NAME: web",
-            "STATUS: pending-upgrade",
-            "MANIFEST:",
-            "---",
-            "# Source: web/templates/deployment.yaml",
-            "kind: Deployment",
-            "spec:",
-            "  replicas: 0",
-        ]
-    )
-    chosen = select_filter("helm upgrade web ./chart --dry-run", raw)
-    assert chosen is not None and chosen.name == "infra_plan"
-    with pytest.raises(ValueError, match="nothing left"):  # the engine shows the raw output
-        chosen.distill(raw)
+    assert hostile.distill("ok line 1\nok line 2") == "nothing here"
+    for raw, exit_code in (
+        ("ok line 1\nERROR: could not build wheel for numpy\nok line 2", 0),
+        ("ok line 1\nok line 2", 1),
+    ):
+        with pytest.raises(ValueError, match="may have failed"):  # the engine shows the raw output
+            hostile.distill(raw, exit_code=exit_code)
 
 
 def test_builtin_filters_registered() -> None:

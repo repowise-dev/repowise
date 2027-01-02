@@ -240,3 +240,93 @@ def test_the_endpoint_is_not_asked_when_config_yaml_names_it(tmp_path, monkeypat
     save_repo_config(repo, {"openai": {"base_url": URL}})
     monkeypatch.setattr(click, "prompt", lambda *_a, **_k: pytest.fail("asked"))
     assert picker._prompt_openai_base_url(Console(file=io.StringIO()), repo_path=repo) is None
+
+
+def _llm_row(repo: Path):
+    from repowise.cli.commands.doctor_cmd._checks.providers import _provider_checks
+
+    return next(row for row in _provider_checks(repo) if row.id == "llm-provider")
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_doctor_names_the_address_update_stops_on(tmp_path, place):
+    repo = _repo(tmp_path, place)
+    with pytest.raises(click.ClickException) as info:
+        helpers.resolve_provider(None, None, repo_path=repo)
+
+    row = _llm_row(repo)
+    assert (row.level, row.detail) == ("fail", info.value.message)
+    assert COMMAND in row.detail
+
+    resolve.trust_base_url(repo, URL)
+    row = _llm_row(repo)
+    assert (row.level, row.detail) == ("ok", "Resolves for this repository")
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("chosen", [True, False], ids=["chosen", "key-only"])
+def test_ask_says_it_in_one_line(tmp_path, caplog, place, chosen):
+    from repowise.server.mcp_server.tool_answer import synthesis
+
+    repo = _repo(tmp_path, place)
+    if not chosen:
+        config = helpers.load_config(repo)
+        del config["provider"]
+        save_repo_config(repo, config)
+
+    assert synthesis._resolve_provider_for_answer(repo) is None
+    synthesis.log_no_synthesis(repo)
+
+    [record] = caplog.records
+    assert COMMAND in record.getMessage()
+    assert "\n" not in record.getMessage()
+    assert record.exc_info is None
+
+
+@pytest.mark.parametrize("chosen", [None, "gemini"])
+def test_ask_says_it_for_a_provider_only_the_answer_model_brings_in(
+    tmp_path, caplog, monkeypatch, chosen
+):
+    """The key is exported, which counts for answers once REPOWISE_DOC_MODEL is set."""
+    from repowise.server.mcp_server.tool_answer import synthesis
+
+    repo = _repo(tmp_path, "config.yaml")
+    save_repo_config(repo, {"anthropic": {"base_url": URL}} | ({"provider": chosen} if chosen else {}))
+    (repo / ".repowise" / ".env").unlink()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-made-up")
+    monkeypatch.setenv("REPOWISE_DOC_MODEL", "made-up")
+    resolve.clear_cache()
+
+    assert synthesis._resolve_provider_for_answer(repo) is None
+    synthesis.log_no_synthesis(repo)
+
+    said = [record.getMessage() for record in caplog.records]
+    assert COMMAND in said[-1]
+    assert len(said) == (2 if chosen else 1)
+    assert not any("WITHOUT synthesis" in line for line in said)
+
+
+def test_doctor_passes_a_key_that_nothing_here_uses(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "config.yaml")
+    save_repo_config(repo, {"anthropic": {"base_url": URL}})
+    (repo / ".repowise" / ".env").unlink()
+    monkeypatch.setattr("repowise.core.repo_env._set_by_dotenv", {})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-made-up")
+    resolve.clear_cache()
+
+    assert _llm_row(repo).level == "ok"
+
+
+def test_ask_still_says_when_the_chosen_provider_has_no_key(tmp_path, caplog, monkeypatch):
+    from repowise.server.mcp_server.tool_answer import synthesis
+
+    repo = _repo(tmp_path, "config.yaml")
+    (repo / ".repowise" / ".env").write_text("", encoding="utf-8")
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    resolve.clear_cache()
+
+    assert synthesis._resolve_provider_for_answer(repo) is None
+    synthesis.log_no_synthesis(repo)
+
+    assert "has no usable key" in caplog.records[0].getMessage()
+    assert "WITHOUT synthesis" in caplog.records[1].getMessage()

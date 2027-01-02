@@ -19,6 +19,7 @@ from repowise.core.analysis.decisions.lifecycle import (
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.crud.authority import decision_currencies, pinned_decision_ids
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.crud.decision_staleness import latest_grant_times
 from repowise.core.persistence.crud.host_authority import current_authority
 from repowise.core.persistence.database import get_session
@@ -101,6 +102,7 @@ async def _why_path(
         res = await session.execute(
             select(DecisionRecord).where(
                 DecisionRecord.repository_id == repository.id,
+                await servable_rows(session),
             )
         )
         all_decisions = res.scalars().all()

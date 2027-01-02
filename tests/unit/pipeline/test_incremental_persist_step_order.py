@@ -18,6 +18,7 @@ from tests.unit._persist_step_recorders import (
     INDEX_FAILURES,
     INDEX_ORDER,
     INDEX_ORDER_FAILING,
+    QUEUE_ORDER,
     SWEPT,
     TOMBSTONED,
     StepRecorder,
@@ -41,6 +42,7 @@ HAPPY_ORDER = [
     "rebuild_page_tree",
     "purge_proposed_decisions_by_source",
     "refresh_governance_findings",
+    *QUEUE_ORDER,
     # After the session closes.
     "refresh_commit_health_after_update",
     "fts.ensure_index",
@@ -103,6 +105,22 @@ async def test_every_step_runs_in_the_pinned_order(repo, monkeypatch):
     assert git_kwargs == {"keep_commit_health": True, "gone_paths": set()}
 
 
+async def test_a_queue_that_cannot_be_composed_is_owed_by_the_range(repo, monkeypatch):
+    """Health left it for later, so the failure needs the repair health's own would get."""
+    from tests.unit._persist_step_recorders import FAILURE
+
+    rec = StepRecorder(monkeypatch, fail={"finalize_refactoring_opportunities"})
+    install_shared_steps(rec)
+
+    degraded, failed_steps = await _persist(repo, rec)
+
+    assert degraded == [f"Refactoring queue: {FAILURE}"]
+    assert failed_steps == ["Refactoring queue"]
+    # Composed by its own step alone, whatever governance finds.
+    ((_args, kwargs),) = rec.args_of("refresh_governance_findings")
+    assert kwargs == {"recompose_queue": False}
+
+
 async def test_full_history_walk_skips_commit_capture_and_keeps_archaeology(repo, monkeypatch):
     rec = StepRecorder(monkeypatch)
     install_shared_steps(rec)
@@ -124,7 +142,7 @@ async def test_graph_seed_persist_follows_the_switch(repo, monkeypatch, enabled:
 
     calls = []
 
-    async def record_save(repo_path, builder):
+    async def record_save(repo_path, builder, **_health):
         calls.append((repo_path, builder))
 
     monkeypatch.setattr(graph_seed, "save_seed_edge_cache", record_save)
@@ -205,17 +223,17 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
         "Tombstone marking",
         "Git persist",
         "Dead-code persist",
-        "Health persist",
         "Symbol persist",
-        "Security persist",
         "Graph edges persist",
+        "Health persist",
+        "Security persist",
         "External systems refresh",
         "Tombstone full-text removal",
     ]
 
 
-def test_deleted_paths_are_keyed_from_the_git_root(tmp_path: Path) -> None:
-    """git_metadata keys on the git root, also when the index covers a subdirectory."""
+def test_deleted_paths_are_keyed_from_the_indexed_folder(tmp_path: Path) -> None:
+    """git_metadata names files as the rest of the index does, also below the git root."""
     import subprocess
     from types import SimpleNamespace
 
@@ -230,11 +248,21 @@ def test_deleted_paths_are_keyed_from_the_git_root(tmp_path: Path) -> None:
         SimpleNamespace(path="moved.py", status="renamed", old_path="old.py"),
     ]
 
-    assert gone_git_paths(tmp_path / "pkg", diffs) == {"pkg/gone.py", "pkg/old.py"}
+    assert gone_git_paths(tmp_path / "pkg", diffs) == {"gone.py", "old.py"}
 
 
-async def test_complexity_is_restored_outside_the_diffed_files(repo, monkeypatch):
-    # A traversal change persists every file, but partial health measured only the diff.
+@pytest.mark.parametrize(
+    ("health_report", "measured"),
+    [
+        # A traversal change persists every file, but partial health measured only the diff.
+        (object(), ["src/a.py"]),
+        # An update of uncommitted files runs no health: nothing was measured.
+        (None, []),
+    ],
+)
+async def test_complexity_is_restored_for_the_unmeasured_files(
+    repo, monkeypatch, health_report, measured
+):
     rec = StepRecorder(monkeypatch)
     install_shared_steps(rec)
 
@@ -243,7 +271,7 @@ async def test_complexity_is_restored_outside_the_diffed_files(repo, monkeypatch
         graph_builder(),
         dict(GIT_META),
         dead_code_report(),
-        object(),
+        health_report,
         ["src/a.py", "src/b.py"],
         file_diffs=file_diffs(),
         parsed_files=parsed_files(),
@@ -253,7 +281,7 @@ async def test_complexity_is_restored_outside_the_diffed_files(repo, monkeypatch
     )
 
     [(args, _kwargs)] = rec.args_of("restore_stored_complexity")
-    assert args[-1] == ["src/a.py"]
+    assert args[-1] == measured
 
 
 def test_install_shared_steps_restores_real_full_text_search(
@@ -283,3 +311,12 @@ def test_pages_are_related_after_the_document_sections_are_written():
 
     names = [step.name for step in PAGE_UPKEEP_STEPS]
     assert names.index("Related-pages backfill") > names.index(DOCUMENT_SECTIONS_STEP.name)
+
+
+def test_the_graph_row_steps_are_named_as_the_writer_runs_them() -> None:
+    """A renamed step would let a snapshot outlive its failure."""
+    from repowise.core.pipeline.incremental import persist_index, prune
+
+    in_the_prune = {prune.PRUNE_FAILURE_STEP, prune.SYNTHETIC_PRUNE_STEP}
+    steps = {step.name for step in persist_index.INCREMENTAL_STEPS}
+    assert persist_index.GRAPH_ROW_STEPS - in_the_prune <= steps

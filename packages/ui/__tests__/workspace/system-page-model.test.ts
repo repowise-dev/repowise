@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
 import { WHOLE_SYSTEM, parseSystemPage, writeSystemPage } from "../../src/workspace/system-map/page-state";
 import { SYSTEM_PAGE_COPY } from "../../src/workspace/system-map/page-copy";
+import { connectionCounts, connectionsOf } from "../../src/workspace/system-map/connections";
 import { linkWords, neighbourWords, providesWords } from "../../src/workspace/system-map/link-words";
 import { buildSearchIndex, routeHits, searchMap } from "../../src/workspace/system-map/search-index";
 import { answersFor, buildSystemView, neighbours, unlinkedParts } from "../../src/workspace/system-map/system-view";
@@ -97,6 +98,21 @@ describe("system view", () => {
     expect(words({ ...grpc, whole_services: true })).toBe("1 gRPC service");
     expect(words(cut)).toBe("90 links");
     expect(words(repeats)).toBe("90 links");
+  });
+});
+
+describe("the number on a line", () => {
+  const counts = (...edges: SystemEdge[]) => connectionsOf([...buildSystemView(graph([node("a"), node("b")], edges)).links]).map(connectionCounts);
+
+  it("counts the routes its caption names, not each call of one route", () => {
+    const twice = { ...edge("a", "b", "http", 8), contract_refs: ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r1"] };
+    expect(linkWords(buildSystemView(graph([node("a"), node("b")], [twice])).links[0]!, SYSTEM_PAGE_COPY)).toBe("7 routes");
+    expect(counts(twice)).toEqual([{ there: 7, back: 0 }]);
+  });
+
+  it("counts the links where the caption does, as the list of routes was cut", () => {
+    const cut = { ...edge("a", "b", "http", 90), contract_refs: Array.from({ length: 50 }, (_, i) => `r${i}`) };
+    expect(counts(cut)).toEqual([{ there: 90, back: 0 }]);
   });
 });
 

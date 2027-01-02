@@ -18,9 +18,9 @@ from ..constants import (
 )
 from ..cpp_reachability import is_cpp_source_path
 from ..file_reachability import ReachabilityRescues, is_file_reachable, is_only_exempt
-from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
+from ..finding_helpers import _is_synthetic_node
 from ..mentions import any_casing, searchable_token
-from ..models import DeadCodeFindingData, DeadCodeKind
+from ..models import _LINES_UNKNOWN, DeadCodeFindingData, DeadCodeKind
 from ..risk_factors import (
     WEAK_DOUBT_CONFIDENCE,
     Doubt,
@@ -167,7 +167,7 @@ class UnreachableFilePass:
             reason=(
                 "No build file lists this source file"
                 if compilation_unit
-                else "File has no importers (in_degree=0)"
+                else "No file was found that imports this one"
             ),
             lines=lines,
             evidence=[
@@ -175,10 +175,10 @@ class UnreachableFilePass:
                 "an Unreal module) compiles this source file, and nothing includes "
                 "a compilation unit, so having no importer is weak evidence"
                 if compilation_unit
-                else "in_degree=0 (no files import this)"
+                else "No import in the index leads to this file"
             ],
             # A whole file is a review candidate, never deletion-ready: see
-            # ``REVIEW_ONLY_KINDS``.
+            # ``REVIEW_ONLY_REASONS``.
             safe_to_delete=False,
             risk_factors=list(risk_factors),
             **self.ctx._git_fields(node),

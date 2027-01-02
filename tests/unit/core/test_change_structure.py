@@ -265,6 +265,33 @@ def test_a_dependency_another_manifest_already_declares_is_still_new_where_added
     ]
 
 
+@pytest.mark.parametrize("step", [1, -1])
+def test_one_dependency_in_several_manifests_is_listed_by_manifest(monkeypatch, step):
+    class _Keys(list):
+        """A set difference has no order of its own: this one is given."""
+
+        def __sub__(self, other):
+            return [k for k in self if k not in other]
+
+    class _Declared(dict):
+        def keys(self):
+            return _Keys(self)
+
+    def declared(blobs, context):
+        rows = {("npm", "react", p): {"name": "react", "ecosystem": "npm", "manifest": p} for p in blobs}
+        return _Declared(list(rows.items())[::step])
+
+    monkeypatch.setattr(st, "_declared", declared)
+    new, old = ["a/package.json", "b/package.json"], ["c/package.json", "d/package.json"]
+    sides = _Sides(dict.fromkeys(old, b"{}"), dict.fromkeys(new, b"{}"))
+    entries = [_entry(p, "added") for p in new] + [_entry(p, "deleted") for p in old]
+    rows = st.dependency_rows(sides, "base", "head", entries)
+    assert [(r["change"], r["manifest"]) for r in rows] == [
+        *(("added", p) for p in new),
+        *(("removed", p) for p in old),
+    ]
+
+
 class _Sides:
     """A revision source over two dicts of manifest bytes, ``base`` and ``head``."""
 

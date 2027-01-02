@@ -15,6 +15,8 @@ import networkx as nx
 import pytest
 
 from repowise.core.generation.context import assembler as assembler_mod
+from repowise.core.generation.context import evidence as evidence_mod
+from repowise.core.generation.context import module_excerpts as excerpts_mod
 from repowise.core.generation.context import module_facts as facts_mod
 from repowise.core.generation.context.evidence import select_symbol_evidence
 from repowise.core.generation.context.module_excerpts import excerpt_candidates, module_excerpts
@@ -48,6 +50,26 @@ _REPO = {
 
 def _sources(repo: Path, parsed: dict) -> dict[str, bytes]:
     return {p: (repo / p).read_bytes() for p in parsed}
+
+
+def _written(config, title, language, contexts, *, public_api=None, parsed=None, sources=None):
+    """A module context with what a model writes the page from."""
+    assembler = ContextAssembler(config)
+    graph = nx.DiGraph()
+    ctx = assembler.assemble_module_page(title, language, contexts, graph, public_api=public_api)
+    assembler.add_writing_material(
+        ctx,
+        contexts,
+        graph,
+        public_api=public_api,
+        parsed_files=parsed,
+        source_map=sources,
+        git_meta_map=None,
+        execution_flows=(),
+        target_path=None,
+        symbol_index=None,
+    )
+    return ctx
 
 
 def _excerpt_share(ctx) -> int:
@@ -121,14 +143,14 @@ async def test_budget_drops_bodies_first_and_keeps_every_public_name(
     api = _api(parsed, "pkg/")
     budget = 1_500
     monkeypatch.setattr(facts_mod, "_FIXED_BUDGET", facts_mod.ModuleBudget(budget, 3, (500, 800)))
-    ctx = ContextAssembler(sample_config).assemble_module_page(
+    ctx = _written(
+        sample_config,
         "Pkg",
         "python",
         [_context(p) for p in files if p.endswith(".py")],
-        nx.DiGraph(),
         public_api=api,
-        parsed_files=parsed,
-        source_map=_sources(tmp_path, parsed),
+        parsed=parsed,
+        sources=_sources(tmp_path, parsed),
     )
     assert [e["name"] for e in ctx.public_api] == [e["name"] for e in api]
     # Section headings and instructions sit outside the budget; allow for them.
@@ -140,13 +162,13 @@ async def test_budget_drops_bodies_first_and_keeps_every_public_name(
 
 async def test_a_long_body_is_capped_at_sixty_lines(tmp_path, sample_config):
     parsed = _index(tmp_path, {"big.py": _many_functions(1, 100)})
-    ctx = ContextAssembler(sample_config).assemble_module_page(
+    ctx = _written(
+        sample_config,
         "Big",
         "python",
         [_context("big.py")],
-        nx.DiGraph(),
-        parsed_files=parsed,
-        source_map=_sources(tmp_path, parsed),
+        parsed=parsed,
+        sources=_sources(tmp_path, parsed),
     )
     [excerpt] = ctx.code_excerpts
     assert (excerpt["symbol"], excerpt["lines"], excerpt["truncated"]) == (
@@ -169,9 +191,7 @@ def test_public_api_names_past_the_hard_cap_are_counted(sample_config):
         }
         for i in range(6_000)
     ]
-    ctx = ContextAssembler(sample_config).assemble_module_page(
-        "A", "typescript", [_context("a.ts")], nx.DiGraph(), public_api=api
-    )
+    ctx = _written(sample_config, "A", "typescript", [_context("a.ts")], public_api=api)
     assert ctx.public_api_omitted == len(api) - len(ctx.public_api) > 0
     assert _excerpt_share(ctx) <= assembler_mod._MODULE_EXCERPT_HARD_CAP
 
@@ -252,6 +272,7 @@ def test_ranked_overloads_select_one_implementation_before_the_file_cap(tmp_path
     candidates = excerpt_candidates([], parsed, [path])
     assert [s.name for s in candidates] == ["encode", "first", "second"]
     assert not candidates[0].is_declaration
+    assert excerpt_candidates([], parsed, [path, path]) == candidates
     sources = _sources(tmp_path, parsed)
     for api in ([], [{"name": "encode", "id": candidates[0].id, "file": path}]):
         selection, *_ = module_excerpts(api, parsed, [path], sources, 10_000)
@@ -319,3 +340,23 @@ def test_names_past_the_budget_are_counted(tmp_path):
     *_, unshown, omitted = module_excerpts([], parsed, files, _sources(tmp_path, parsed), 10_000)
     assert unshown
     assert omitted == len(files) - len(unshown) > 0
+
+
+@pytest.mark.parametrize("exports", [1, 40])
+def test_a_file_is_read_once_however_much_it_exports(tmp_path, monkeypatch, exports):
+    parsed = _index(tmp_path, {"m.py": _many_functions(exports, 5)})
+    source = _sources(tmp_path, parsed)["m.py"]
+    api = [{"name": s.name, "id": s.id, "file": "m.py"} for s in parsed["m.py"].symbols]
+    whole: list[str] = []
+    decode, minified = evidence_mod._decode_text, excerpts_mod.looks_minified
+    monkeypatch.setattr(
+        evidence_mod, "_decode_text", lambda raw: whole.append("split") or decode(raw)
+    )
+    monkeypatch.setattr(
+        excerpts_mod,
+        "looks_minified",
+        lambda text, limits: whole.append("minified") or minified(text, limits),
+    )
+    selection, *_ = module_excerpts(api, parsed, ["m.py"], {"m.py": source}, 100_000)
+    assert len(selection.included) == exports
+    assert whole == ["minified", "split"]

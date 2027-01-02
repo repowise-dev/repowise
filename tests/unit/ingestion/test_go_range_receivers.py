@@ -213,11 +213,19 @@ class TestResolution:
         edges = {(caller, callee) for caller, callee, _, _ in _edges(tmp_path, files)}
         assert ("gin.go::Engine::handle", "tree.go::node::getValue") in edges
 
+    def test_range_follows_underlying_named_slice(self, tmp_path: Path) -> None:
+        """Named has the same slice element type as Commands."""
+        body = (
+            "type Named Commands\n\n"
+            "func find(xs Named) {\n\tfor _, sub := range xs {\n" + _HAS_ALIAS_BODY_END
+        )
+        assert "a.go::Command::HasAlias" in _callees(tmp_path, body)
+
     @pytest.mark.parametrize(
         "declaration",
         [
-            # Another named type, not a container spelled on the line.
-            "type Named Commands",
+            # An unknown underlying type supplies no element type.
+            "type Named Missing",
             # A generic type: its element is a type parameter.
             "type Named[T any] []T",
             # A struct of the name walks nothing.

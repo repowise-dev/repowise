@@ -116,25 +116,25 @@ describe("StepBand", () => {
     expect(onRestore).toHaveBeenCalledOnce();
   });
 
-  it("reads stale in the warning tone, with the command open as the refresh", () => {
+  it("reads stale as one line, with the command on request and no hosted tip", () => {
     const stale = { ...open, rule: "coverage_stale", state: "stale" as const };
     render(
-      <StepBand step={stale} prompt={() => ""} labels={LABELS} dismissed={false} onDismiss={() => {}} onRestore={() => {}} />,
+      <StepBand step={stale} prompt={() => ""} labels={LABELS} dismissed={false} onDismiss={() => {}} onRestore={() => {}} secondary={{ label: "Hosted tip", href: "https://example.com" }} />,
     );
     const band = screen.getByRole("region", { name: stale.title });
     expect(band).toHaveAttribute("data-state", "stale");
-    expect(band.className).toContain("border-[var(--color-warning)]");
+    expect(screen.queryByText("Hosted tip")).toBeNull();
+    expect(screen.queryByText("repowise coverage setup")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show command" }));
     expect(screen.getByText("repowise coverage setup")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Hide command" }));
-    expect(screen.getByRole("button", { name: "Show command" })).toBeInTheDocument();
   });
 
   it("starts fresh when the step turns stale in place", () => {
     const props = { prompt: () => "", labels: LABELS, dismissed: false, onDismiss: () => {}, onRestore: () => {} };
     const { rerender } = render(<StepBand step={open} {...props} />);
-    expect(screen.queryByText("repowise coverage setup")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show command" }));
     rerender(<StepBand step={{ ...open, rule: "coverage_stale", state: "stale" }} {...props} />);
-    expect(screen.getByText("repowise coverage setup")).toBeInTheDocument();
+    expect(screen.queryByText("repowise coverage setup")).toBeNull();
   });
 
   it("moves focus to the chip on hide and back to the band on restore", () => {

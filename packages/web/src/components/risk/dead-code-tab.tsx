@@ -16,6 +16,7 @@ import {
   type DeadCodeLedeLabels,
 } from "@repowise-dev/ui/dead-code";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
+import { ReleaseNotice } from "@/components/layout/release-notice";
 import {
   getDeadCodeSummary,
   listDeadCode,
@@ -53,6 +54,7 @@ async function waitForJob(jobId: string, timeoutMessage: string): Promise<void> 
 
 export function DeadCodeTab({ repoId }: { repoId: string }) {
   const t = useTranslations("risk");
+  const tc = useTranslations("common");
   const router = useRouter();
   const ledeLabels = useLedeLabels();
   const fileCount = useRepoFileCount(repoId);
@@ -81,7 +83,19 @@ export function DeadCodeTab({ repoId }: { repoId: string }) {
     description: t("deadCodeClean.body"),
   };
 
-  return <DeadCodeView adapter={adapter} ledeLabels={ledeLabels} clean={clean} />;
+  return (
+    <div className="space-y-6">
+      <ReleaseNotice
+        id="dead-code-list"
+        version="0.66.0"
+        title={t("releaseNoticeTitle")}
+        dismissLabel={tc("dismiss")}
+      >
+        {t("releaseNoticeLine")}
+      </ReleaseNotice>
+      <DeadCodeView adapter={adapter} ledeLabels={ledeLabels} clean={clean} />
+    </div>
+  );
 }
 
 /** The lede copy from the catalog; exported for its test. */

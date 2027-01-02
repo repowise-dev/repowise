@@ -33,8 +33,9 @@ class _CollectingCallback:
 @pytest.fixture
 def clock(monkeypatch) -> SimpleNamespace:
     """The recorder's clock, moved by hand: a real one can step 16 ms at a time."""
-    clock = SimpleNamespace(now=100.0)
-    monkeypatch.setattr(phase_timing, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    clock = SimpleNamespace(now=100.0, cpu=5.0)
+    fake = SimpleNamespace(monotonic=lambda: clock.now, process_time=lambda: clock.cpu)
+    monkeypatch.setattr(phase_timing, "time", fake)
     return clock
 
 
@@ -55,10 +56,12 @@ def test_repeated_phases_accumulate(clock) -> None:
     for seconds in (0.25, 0.5):
         rec.on_phase_start("graph.metrics", None)
         clock.now += seconds
+        clock.cpu += seconds * 2  # two threads
         rec.on_phase_done("graph.metrics")
 
     # Both visits sum into a single accumulated bucket.
     assert rec.timings["graph.metrics"] == 0.75
+    assert rec.table.cpu_totals["graph.metrics"] == 1.5
 
 
 def test_delegates_to_inner_callback() -> None:

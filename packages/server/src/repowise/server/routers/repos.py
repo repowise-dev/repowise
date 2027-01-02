@@ -29,6 +29,7 @@ from repowise.core.persistence.models import (
     Repository,
 )
 from repowise.core.private_paths import servable_path
+from repowise.core.redaction import redact_secrets
 from repowise.server.auth import Action, authorize_repo, checks_repo_access, read_route
 from repowise.server.deps import (
     cross_repo_cut_inputs,
@@ -899,7 +900,9 @@ def _launch_job_task(request: Request, job_id: str, repo_id: str) -> None:
         # an async request handler so a fresh task is fine. Hold a strong ref
         # so garbage collection doesn't drop the task mid-flight.
         _t = asyncio.create_task(
-            _mark_terminal("failed", f"Failed to launch background task: {exc}")
+            _mark_terminal(
+                "failed", f"Failed to launch background task: {redact_secrets(str(exc))}"
+            )
         )
         app_state.background_tasks.add(_t)
         _t.add_done_callback(app_state.background_tasks.discard)

@@ -7,8 +7,9 @@ every public name, so existing imports are unaffected.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text, update
@@ -18,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...analysis.health.signals import HISTORY_MIN_COMMITS as _HISTORY_MIN_COMMITS
 from ...analysis.health.signals import history_basis as _history_basis
 from ...co_change import CoChangePartner, parse_partners
+from ...git_row import MEASURED_KEY
+from ..batches import chunked
 from ..models import (
     Change,
     FixEvent,
@@ -284,6 +287,7 @@ async def get_ranked_git_fields(session: AsyncSession, repository_id: str) -> di
 # not run the walk — ESSENTIAL tier, or an incremental update without the
 # tracked-file set — reports the empty default for these; overwriting blindly
 # wiped the init-computed values for exactly the files that change most.
+# A row lists the fields its pass did read (``MEASURED_KEY``): those are written, empty too.
 _WALK_FIELD_EMPTIES: dict[str, tuple] = {
     "co_change_partners_json": ("[]", "", None),
     "co_change_partner_count": (0, None),
@@ -309,11 +313,13 @@ _GIT_METADATA_COLUMNS = tuple(
 def _git_metadata_values(stored: Mapping[str, Any], meta: dict) -> dict[str, Any]:
     """The fields of *meta* to write over the row that holds *stored*."""
     values: dict[str, Any] = {}
+    # A history-tier row is whole, and never has these signals.
+    measured = _WALK_FIELD_EMPTIES if meta.get("history_only") else meta.get(MEASURED_KEY, ())
     for key, val in meta.items():
         if key not in stored:
             continue
         current = stored[key]
-        empties = _WALK_FIELD_EMPTIES.get(key)
+        empties = None if key in measured else _WALK_FIELD_EMPTIES.get(key)
         if empties is not None and val in empties and current not in (None, *empties):
             continue  # keep the previously computed signal
         if isinstance(val, datetime) and _as_aware_utc(current) == _as_aware_utc(val):
@@ -410,6 +416,31 @@ def split_blame_line_shares(connection: Connection) -> int:
             moves,
         )
     return len(moves)
+
+
+async def delete_excluded_git_metadata(
+    session: AsyncSession,
+    repository_id: str,
+    repo_path: Path | str,
+    exclude_patterns: Iterable[str],
+) -> list[str]:
+    """Delete the rows of files the git indexer leaves out; return their paths.
+
+    The ranks of the files left still count them: :func:`recompute_git_percentiles` follows.
+    """
+    from repowise.core.ingestion.traverser import _compile_gitignore, repowise_ignore_lines
+
+    lines = [*repowise_ignore_lines(Path(repo_path)), *exclude_patterns]
+    if not lines:
+        return []
+    spec = _compile_gitignore(lines)
+    of_repo = GitMetadata.repository_id == repository_id
+    stored = await session.scalars(select(GitMetadata.file_path).where(of_repo))
+    excluded = [path for path in stored if spec.match_file(path)]
+    await _batch_delete_in(
+        session, GitMetadata, GitMetadata.file_path, excluded, prefilter=(of_repo,)
+    )
+    return excluded
 
 
 async def recompute_git_percentiles(
@@ -992,27 +1023,10 @@ async def count_git_commits(
     return int(result.scalar_one() or 0)
 
 
-async def get_latest_commit_committed_at(session: AsyncSession, repository_id: str):
-    """Return the newest persisted ``committed_at`` for a repo, or None.
-
-    Bounds the incremental commit-row walk: only commits newer than this need
-    capturing on a ``repowise update``.
-    """
+async def get_git_commit_shas(session: AsyncSession, repository_id: str) -> set[str]:
+    """Every persisted commit sha of a repository."""
     result = await session.execute(
-        select(func.max(GitCommit.committed_at)).where(GitCommit.repository_id == repository_id)
-    )
-    return result.scalar_one_or_none()
-
-
-async def get_latest_commit_shas_at_timestamp(
-    session: AsyncSession, repository_id: str, committed_at: datetime
-) -> set[str]:
-    """Return all commit SHAs persisted at or after *committed_at* for a repository."""
-    result = await session.execute(
-        select(GitCommit.sha).where(
-            GitCommit.repository_id == repository_id,
-            GitCommit.committed_at >= committed_at,
-        )
+        select(GitCommit.sha).where(GitCommit.repository_id == repository_id)
     )
     return set(result.scalars().all())
 
@@ -1106,15 +1120,18 @@ async def replace_git_function_blame_for_files(
     session: AsyncSession,
     repository_id: str,
     rows: list[dict],
+    *,
+    file_paths: Iterable[str] = (),
 ) -> None:
     """Upsert *rows*, then drop the other stored rows of the files they cover.
 
-    Rows key on the function's symbol id, so a re-blamed file whose function
-    moved or vanished kept the old id's row beside the new one, and every
-    repo-wide rollup over the table (``function_mod_p80``) counted it.
+    *file_paths* names files whose rows these are in full: a file left without a
+    function has no row to say so. Rows key on the function's symbol id, so the
+    row of one that moved or vanished would stay beside the new one, and every
+    repo-wide rollup over the table (``function_mod_p80``) would count it.
     """
     keep = {row.get("symbol_id", "") for row in rows}
-    paths = sorted({row.get("file_path", "") for row in rows} - {""})
+    paths = sorted({*file_paths, *(row.get("file_path", "") for row in rows)} - {""})
     stale: list[str] = []
     for start in range(0, len(paths), _BATCH_SIZE):
         stored = await session.execute(
@@ -1173,28 +1190,32 @@ async def get_git_function_mod_counts(session: AsyncSession, repository_id: str)
 
 
 async def get_function_commit_shas(
-    session: AsyncSession, repository_id: str
+    session: AsyncSession, repository_id: str, *, file_paths: Sequence[str] | None = None
 ) -> dict[str, list[tuple[str, int, int, list[str]]]]:
     """Each file's stored ``(name, start_line, end_line, shas)`` commit sets.
 
-    One query for the repository. Rows written before the column existed carry
+    One query for the repository, or one for each batch of *file_paths*. Rows written before the column existed carry
     no set and are left out.
     """
-    result = await session.execute(
-        select(
-            GitFunctionBlame.file_path,
-            GitFunctionBlame.function_name,
-            GitFunctionBlame.start_line,
-            GitFunctionBlame.end_line,
-            GitFunctionBlame.commit_shas_json,
-        ).where(
-            GitFunctionBlame.repository_id == repository_id,
-            GitFunctionBlame.commit_shas_json.isnot(None),
-            GitFunctionBlame.history_only.is_(False),
-        )
+    query = select(
+        GitFunctionBlame.file_path,
+        GitFunctionBlame.function_name,
+        GitFunctionBlame.start_line,
+        GitFunctionBlame.end_line,
+        GitFunctionBlame.commit_shas_json,
+    ).where(
+        GitFunctionBlame.repository_id == repository_id,
+        GitFunctionBlame.commit_shas_json.isnot(None),
+        GitFunctionBlame.history_only.is_(False),
     )
+    queries = (
+        [query]
+        if file_paths is None
+        else [query.where(GitFunctionBlame.file_path.in_(batch)) for batch in chunked(file_paths)]
+    )
+    rows = [row for query in queries for row in await session.execute(query)]
     out: dict[str, list[tuple[str, int, int, list[str]]]] = {}
-    for path, name, start, end, raw in result.all():
+    for path, name, start, end, raw in rows:
         try:
             shas = json.loads(raw)
         except (TypeError, ValueError):

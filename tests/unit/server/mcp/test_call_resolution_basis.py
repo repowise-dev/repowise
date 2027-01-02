@@ -241,6 +241,66 @@ async def test_an_empty_callers_list_counts_the_undecided_calls_of_its_name(setu
     assert "No undecided call" not in basis["note"]
 
 
+@pytest.mark.asyncio
+async def test_a_short_callers_list_says_which_calls_it_may_lack(setup_mcp, session):
+    import networkx as nx
+
+    from repowise.core.ingestion.open_calls import OpenCall, stamp_open_calls
+    from repowise.core.persistence.crud import replace_open_calls
+    from repowise.server.mcp_server import get_context
+    from repowise.server.mcp_server._graph_files import reset_cache as reset_graph
+
+    async def card(target: str) -> dict:
+        reset_graph()
+        found = await get_context([target], include=["callers", "docs"], compact=False)
+        return found["targets"][target]
+
+    await _seed(session, setup_mcp)
+    path, name = _CALLED.split("::", 1)
+    own = _sym(f"{path}::beside", "b_beside", setup_mcp)
+    helper = _sym(f"{path}::helper", "b_helper", setup_mcp)
+    session.add_all([own, helper, GraphEdge(
+        id="b_own", repository_id=setup_mcp, source_node_id=own.node_id,
+        target_node_id=helper.node_id, edge_type="calls", confidence=0.95, created_at=_NOW,
+    )])
+    session.add_all(
+        GraphNode(
+            id=f"b_file_{i}", repository_id=setup_mcp, node_id=file, node_type="file",
+            language="python", created_at=_NOW,
+        )
+        for i, file in enumerate(("src/x.py", "src/callers/c0.py"))
+    )  # fmt: skip
+    await session.commit()
+    assert "callers_basis" not in await card(_CALLED)
+    assert "1 use, all in this file" in (await card(helper.node_id))["docs"]["used_by_basis"]["note"]
+
+    graph = nx.DiGraph()
+    undecided = {
+        "src/x.py": [
+            OpenCall(name, "src/x.py::a", 3, "receiver"),
+            OpenCall(name, "src/x.py::b", 9, "receiver"),
+            OpenCall("helper", "src/x.py::a", 5, "receiver"),
+        ],
+        # Already a listed caller, so it adds no place.
+        "src/callers/c0.py": [OpenCall(name, "src/callers/c0.py::c0", 4, "receiver")],
+    }
+    for file, calls in undecided.items():
+        graph.add_node(file)
+        stamp_open_calls(graph, file, calls)
+    await replace_open_calls(session, setup_mcp, graph)
+    await session.commit()
+
+    called = await card(_CALLED)
+    assert called["callers"]
+    assert called["callers_basis"] == {
+        "unresolved_call_sites": 2,
+        "note": "Could not decide the calls to this name in 2 places, so this list may be short.",
+    }
+    note = (await card(helper.node_id))["docs"]["used_by_basis"]["note"]
+    assert note.startswith("1 use found, in this file;")
+    assert note.endswith("Could not decide the calls to this name in 1 place.")
+
+
 async def _read_every_call(session, repo_id: str) -> None:
     """Record every file's calls as read, with none left undecided."""
     import networkx as nx

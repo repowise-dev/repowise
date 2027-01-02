@@ -11,13 +11,15 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, ClassVar
 
+import openai
 import structlog
 from openai import APIError as _OpenAIAPIError
 from openai import APIStatusError as _OpenAIAPIStatusError
 from openai import AsyncOpenAI
 from openai import RateLimitError as _OpenAIRateLimitError
-from tenacity import RetryError, retry
+from tenacity import RetryError
 
+from repowise.core.providers._sdk_http import async_http_client
 from repowise.core.providers.llm.base import (
     BaseProvider,
     ChatStreamEvent,
@@ -30,9 +32,7 @@ from repowise.core.providers.llm.base import (
     fallback_model_option,
     normalize_stop_reason,
     parse_tool_arguments,
-    provider_retry_stop,
-    provider_retry_wait,
-    provider_should_retry,
+    provider_retry,
     record_generation_cost,
     translate_sdk_errors,
 )
@@ -292,7 +292,13 @@ class OpenAICompatibleProvider(SdkClientOwner, BaseProvider):
         )
         self._api_key = resolved_key
         self._base_url = self._clean_base_url(resolved_base_url)
-        self._open_client(lambda: AsyncOpenAI(api_key=resolved_key, base_url=self._base_url))
+        self._open_client(
+            lambda: AsyncOpenAI(
+                api_key=resolved_key,
+                base_url=self._base_url,
+                http_client=async_http_client(openai, self.provider_id),
+            )
+        )
         self._model = model
         self._rate_limiter = rate_limiter
         self._cost_tracker = cost_tracker
@@ -369,8 +375,7 @@ class OpenAICompatibleProvider(SdkClientOwner, BaseProvider):
             self._explicit_reasoning_modes(self._model),
             detail=self.reasoning_detail,
         )
-        if self._rate_limiter:
-            await self._rate_limiter.acquire(estimated_tokens=max_tokens)
+        await self._admit(max_tokens)
 
         log.debug(
             f"{self.provider_id}.generate.start",
@@ -394,12 +399,7 @@ class OpenAICompatibleProvider(SdkClientOwner, BaseProvider):
                 f"All retries exhausted: {exc}",
             ) from exc
 
-    @retry(
-        retry=provider_should_retry,
-        stop=provider_retry_stop,
-        wait=provider_retry_wait,
-        reraise=True,
-    )
+    @provider_retry
     async def _generate_with_retry(
         self,
         system_prompt: str,

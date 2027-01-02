@@ -7,6 +7,7 @@ from pathlib import Path as _DoctorPath
 from types import SimpleNamespace
 
 from repowise.cli.helpers import console, run_async
+from repowise.core.redaction import redact_secrets
 
 from ._checks.context import CheckContext, StoreDrift, open_store
 
@@ -155,7 +156,7 @@ async def _repair_vectors(sf, repository_id: str, repo_path: _DoctorPath) -> int
         finally:
             await vs.close()
     except Exception as exc:
-        console.print(f"[yellow]Vector repair skipped: {exc}[/yellow]")
+        console.print(f"[yellow]Vector repair skipped: {redact_secrets(str(exc))}[/yellow]")
     return repaired
 
 

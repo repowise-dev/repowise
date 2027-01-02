@@ -14,6 +14,8 @@ changed by name. An unchanged file can only resolve differently when
   type references are compared with those names, not its text; in Python,
   TypeScript and JavaScript they are followed (:mod:`.moved_types`);
 * it imports a file whose default export changed;
+* its typed calls follow an import into a file no type engine reads (a component) whose
+  names changed;
 * its typed calls rest on a declaration the edit changed, or on one it now adds
   where a name was looked for in vain: the last build saved what each file read
   (:mod:`repowise.core.ingestion.type_engine.stored_reads`).
@@ -32,7 +34,11 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
 
-from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES, TEMPORAL_EDGE_TYPES
+from repowise.core.ingestion.models import (
+    CONTAINMENT_EDGE_TYPES,
+    TEMPORAL_EDGE_TYPES,
+    TS_JS_LANGUAGES,
+)
 
 from ._common import logger
 
@@ -202,22 +208,34 @@ def _dependents_of_vanishing_nodes(
     }
 
 
-def _importers(
-    seed: dict[str, Any], owners: dict[str, str], files: Collection[str]
-) -> set[str]:
-    """Files with an ``imports`` edge into one of *files*."""
-    wanted = set(files)
-    if not wanted:
-        return set()
-    return {
-        owners[source]
-        for source, target, attrs in seed.get("edges", ())
-        if target in wanted and source in owners and attrs.get("edge_type") == "imports"
-    }
+_Importers = Callable[[Iterable[str]], set[str]]
+
+
+def _importer_lookup(seed: dict[str, Any], owners: dict[str, str]) -> _Importers:
+    """The files with an ``imports`` edge into one of the files it is asked for.
+
+    The edges are read once, at the first question: a walk along the imports asks for
+    thousands of files, and a repository can have millions of edges.
+    """
+    importers: dict[str, set[str]] | None = None
+
+    def importers_of(files: Iterable[str]) -> set[str]:
+        nonlocal importers
+        wanted = set(files)
+        if not wanted:
+            return set()
+        if importers is None:
+            importers = defaultdict(set)
+            for source, target, attrs in seed.get("edges", ()):
+                if source in owners and attrs.get("edge_type") == "imports":
+                    importers[target].add(owners[source])
+        return set().union(*(importers.get(path, ()) for path in wanted))
+
+    return importers_of
 
 
 def _imported_names_seen(
-    seed: dict[str, Any], owners: dict[str, str], import_names: Iterable[tuple[str, Collection[str]]]
+    importers_of: _Importers, import_names: Iterable[tuple[str, Collection[str]]]
 ) -> set[str]:
     """The names an edited file's own imports touched, when another file imports it.
 
@@ -225,7 +243,7 @@ def _imported_names_seen(
     """
     names: set[str] = set()
     for path, touched in import_names:
-        if _importers(seed, owners, [path]):
+        if importers_of([path]):
             names |= set(touched)
     return names
 
@@ -251,8 +269,7 @@ def _rebound_by(
 
 
 def _names_typed_through(
-    seed: dict[str, Any],
-    owners: dict[str, str],
+    importers_of: _Importers,
     graph_builder: Any,
     edited: Collection[str],
     resolutions: dict[str, tuple],
@@ -288,7 +305,7 @@ def _names_typed_through(
         if fields is None:
             return None
         names |= declared_through(local, (), parsed_files[path], fields)
-        for importer in _importers(seed, owners, [path]):
+        for importer in importers_of([path]):
             bindings = [b for imp in parsed_files[importer].imports for b in imp.bindings]
             theirs = {b.local_name for b in bindings if b.exported_name in local}
             if any(b.local_name == "*" for b in bindings):
@@ -453,9 +470,9 @@ def _may_reroute(
 
 
 def _family(parsed: Any) -> str:
-    """The language whose resolver reads *parsed*'s imports; JS and TS share one."""
+    """The language whose resolver reads *parsed*'s imports; JS, TS and components share one."""
     language = parsed.file_info.language
-    return "typescript" if language == "javascript" else language
+    return "typescript" if language in TS_JS_LANGUAGES else language
 
 
 def _rerouted_files(
@@ -547,6 +564,10 @@ _MOCKED_LANGUAGES = frozenset({"typescript", "javascript"})
 
 _NAME_WORD = re.compile(r"[\w$]+")
 
+#: Languages whose files are resolved from their parse: a word of the markup or a comment
+#: binds nothing. The text only tells whether a function calls itself.
+_READ_BY_SITES = frozenset({"svelte", "astro"})
+
 # What may stand on either side of a spelled word for it to be the whole word.
 _WORD_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
@@ -562,8 +583,7 @@ def _word_pattern(words: Iterable[str], *, fold: bool = False) -> re.Pattern[byt
     that opens on a lookbehind or folds case gets no first-byte skip from the
     regex engine, and these run over every file's source.
     """
-    # ``bytes.lower`` folds ASCII only, as a case-insensitive bytes pattern does.
-    encoded = sorted({w.encode().lower() if fold else w.encode() for w in words if w}, key=len, reverse=True)
+    encoded = sorted({(w.lower() if fold else w).encode() for w in words if w}, key=len, reverse=True)
     if not encoded:
         return None
     alternation = b"|".join(map(re.escape, encoded))
@@ -591,6 +611,25 @@ def _files_spelling(
     }
 
 
+def _parsed_words(parsed: Any) -> Iterator[str]:
+    """The words of every name *parsed* can look up. An import's path is not one: it is resolved again."""
+    yield from _site_words(parsed)
+    # What a file declares it does not look up: every ``+page.svelte`` is a component ``page``.
+    others = [*parsed.export_aliases, *parsed.export_aliases.values()]
+    for site in (*parsed.calls, *parsed.references, *parsed.task_uses):
+        others += [site.namespace, *(site.argument_types or ()), *(site.argument_names or ()), *(site.supplied_props or ())]
+    others += [sym.signature.replace(sym.name, " ", 1) for sym in parsed.symbols if sym.signature]
+    others += [rel.written for rel in parsed.heritage] + [ref.qualifier for ref in parsed.type_refs]
+    for imp in parsed.imports:
+        others += [*imp.imported_names, *(name for b in imp.bindings for name in (b.local_name, b.exported_name))]
+    yield from (word for name in others if name for word in _NAME_WORD.findall(name))
+
+
+def _files_with_sites_of(parsed_files: dict[str, Any], names: Collection[str]) -> set[str]:
+    """Files whose parse holds one of *names*."""
+    return {path for path, pf in parsed_files.items() if not names.isdisjoint(_parsed_words(pf))}
+
+
 def _files_naming(parsed_files: dict[str, Any], names: Collection[str]) -> set[str]:
     """Files whose parsed sites (calls, their qualifiers, bases, types) name one of *names*."""
     if not names:
@@ -600,7 +639,7 @@ def _files_naming(parsed_files: dict[str, Any], names: Collection[str]) -> set[s
     for path, parsed in parsed_files.items():
         spelled = {c.target_name for c in parsed.calls} | {c.scope_name for c in parsed.calls}
         spelled |= {r.parent_name for r in parsed.heritage} | {t.type_name for t in parsed.type_refs}
-        if any(word in wanted for value in spelled if value for word in re.findall(r"\w+", value)):
+        if any(word in wanted for value in spelled if value for word in _NAME_WORD.findall(value)):
             found.add(path)
     return found
 
@@ -612,7 +651,8 @@ def _files_typed_by_name(
     found: set[str] = set()
     for path, parsed in parsed_files.items():
         written = (*(r.parent_name for r in parsed.heritage), *(t.type_name for t in parsed.type_refs))
-        words = {word for name in written for word in _NAME_WORD.findall(name)}
+        # The name whole too: an alias may be a raw identifier of Rust (``r#default``).
+        words = {word for name in written for word in (name, *_NAME_WORD.findall(name))}
         if not words.isdisjoint(names) or any(word.lower() in stems for word in words):
             found.add(path)
     return found
@@ -663,8 +703,10 @@ def _files_under_moved_mocks(
 
 def _site_words(parsed: Any) -> Iterator[str]:
     """The words of everything *parsed* looks up by name: calls, value references, bases, types."""
-    for site in (*parsed.calls, *parsed.references):
+    for site in (*parsed.calls, *parsed.references, *parsed.task_uses):
         while site is not None:
+            # The name whole too: ``save!`` is counted as it stands.
+            yield site.target_name
             for value in (site.target_name, site.receiver_name, getattr(site, "scope_name", None)):
                 yield from _NAME_WORD.findall(value or "")
             site = getattr(site, "receiver_call", None)
@@ -714,7 +756,12 @@ def _spells(
         return True
     if exact is not None and _spells_word(exact, text):
         return True
-    return folded is not None and _spells_word(folded, text.lower())
+    return folded is not None and _spells_word(folded, _lowered(text))
+
+
+def _lowered(text: bytes) -> bytes:
+    """*text* in lower case; ``bytes.lower`` alone folds ASCII only."""
+    return text.lower() if text.isascii() else text.decode("utf-8", "replace").lower().encode()
 
 
 def _spells_word(pattern: re.Pattern[bytes], text: bytes) -> bool:
@@ -742,14 +789,54 @@ def _widest_word(
         text = source_map.get(path) or b""
         # A word that is both a name and a stem counts once in a file.
         spelled = set(_words_spelled(exact, text)) if exact else set()
-        counts.update(spelled.union(_words_spelled(folded, text.lower())) if folded else spelled)
+        counts.update(spelled.union(_words_spelled(folded, _lowered(text))) if folded else spelled)
     if not counts:
         return None
     return min(counts, key=lambda word: (-counts[word], word)).decode()
 
 
-def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
-    """Why re-resolving *scope* cannot stand in for the full build, or ``None``."""
+#: The kinds of keys a typed call is read by, in words for the stored reason.
+_READ_KINDS = {
+    "callable": "called name",
+    "declaring": "declared name",
+    "export": "exported name",
+    "exporting": "exported name",
+    "import": "import",
+    "imports": "import",
+    "member": "type member",
+    "names": "type member",
+    "type": "type name",
+}
+
+
+def _widest_kind(
+    reached: dict[str, Collection[str]],
+    packed: bytes | None,
+    changed: Collection[tuple],
+    scope: Collection[str],
+) -> str:
+    """What brought in most of *scope*, by its kind and files: the reason names nothing from the code.
+
+    Of two kinds with one count, the first by alphabet.
+    """
+    from repowise.core.ingestion.type_engine.stored_reads import unpack_rows
+
+    rows = unpack_rows(packed) if packed and changed else {}
+    counts = Counter({kind: len(set(files).intersection(scope)) for kind, files in reached.items()})
+    for path in scope:
+        read = set(changed).intersection(rows.get(path, ()))
+        counts.update({_READ_KINDS.get(key[0], "other lookup") for key in read})
+    kind = min(counts, key=lambda kind: (-counts[kind], kind))
+    return f", widest: {kind}, {counts[kind]}"
+
+
+def _scope_refusal(
+    scope: set[str], parsed_files: dict[str, Any], widest: Callable[[], str] = str
+) -> str | None:
+    """Why re-resolving *scope* cannot stand in for the full build, or ``None``.
+
+    *widest* is asked only for a refusal by size.
+    """
     from .surface import PATCHABLE_LANGUAGES, is_inert
 
     for path in sorted(scope):
@@ -767,7 +854,7 @@ def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
     }
     share = _MAX_MEASURED_SCOPE_SHARE if languages <= _MEASURED_LANGUAGES else MAX_SCOPE_SHARE
     if len(scope) > max(SCOPE_FLOOR, share * resolvable):
-        return f"the edit reaches {len(scope)} of {resolvable} files"
+        return f"the edit reaches {len(scope)} of {resolvable} files{widest()}"
     return None
 
 
@@ -826,6 +913,30 @@ def _moved_imports(
     return moved | {("imports", path) for _, path, _ in moved}
 
 
+def _imports_without_engine(
+    plan: Any,
+    targets_of: Callable[[str], list[tuple[str, ...]]],
+    resolutions: dict[str, tuple],
+    parsed_files: dict[str, Any],
+) -> set[tuple[str, ...]]:
+    """The keys of the imports that lead to a file of ``plan.without_engine``, in any file
+    whose typed calls are kept.
+
+    A typed call asks such a file for a name, not for a declaration an engine keeps, and
+    may ask through the import of a file that passes the name on.
+    """
+    if not plan.without_engine:
+        return set()
+    edited = set(plan.scope)
+    keys: set[tuple[str, ...]] = set()
+    for path in _files_with_reads(parsed_files, ()):
+        found = targets_of(path) if path in edited else [saved[2] for saved in resolutions[path][1]]
+        for imp, targets in zip(parsed_files[path].imports, found, strict=True):
+            if not plan.without_engine.isdisjoint(targets):
+                keys.add(("import", path, imp.module_path))
+    return keys
+
+
 def expand_scope(
     graph_builder: Any,
     plan: Any,
@@ -854,17 +965,19 @@ def expand_scope(
     scope |= _dependents_of_vanishing_nodes(
         seed, owners, graph_builder._graph, plan.removed, plan.scope
     )
-    scope |= _importers(seed, owners, plan.importers_of)
+    importers_of = _importer_lookup(seed, owners)
+    importers = importers_of(plan.importers_of)
+    scope |= importers
     targets_of = _import_lookup(graph_builder, resolutions)
     rerouted, carried = _rerouted_files(
         parsed_files, targets_of, set(plan.scope), resolutions, plan.unindexed_moved
     )
     scope |= rerouted
     # What a file passes on through its imports reaches only its importers.
-    passing = [p for p in plan.module_imports_changed if _importers(seed, owners, [p])]
+    passing = [p for p in plan.module_imports_changed if importers_of([p])]
     carried |= _passed_on_names(parsed_files, resolutions, targets_of, passing)
     rebound = _rebound_by(plan, parsed_files, resolutions, targets_of)
-    typed = _names_typed_through(seed, owners, graph_builder, set(plan.scope), resolutions, rebound)
+    typed = _names_typed_through(importers_of, graph_builder, set(plan.scope), resolutions, rebound)
     if typed is None:
         return PatchPlan(False, reason="a file a switched import passes through has no field record")
     if GO_CONTAINER_FIELD in typed:
@@ -872,7 +985,7 @@ def expand_scope(
     embedded = _hierarchy(typed, _class_index(parsed_files.values())[1]) if typed else set()
     carried |= _fields_of(resolutions, plan.retyped | embedded)
     carried |= _with_inherited_members(typed, parsed_files.values()) if typed else typed
-    names = set(plan.names) | carried | _imported_names_seen(seed, owners, plan.import_names)
+    names = set(plan.names) | carried | _imported_names_seen(importers_of, plan.import_names)
     # A changed default export travels under whatever name a re-export gives
     # it; ``default`` itself is spelled by syntax, not by the code reaching it.
     seeds = names | {"default"} if plan.importers_of else names
@@ -894,11 +1007,18 @@ def expand_scope(
         if pf.file_info.language not in READS_KEPT or pf.file_info.language in _C_LANGUAGES
     }
     kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
-    spelling = _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
+    read_by_text = {p: pf for p, pf in unread.items() if pf.file_info.language not in _READ_BY_SITES}
+    spelling = _files_spelling(read_by_text, source_map, names - include_only, plan.stems, scope)
+    at_sites = {p: pf for p, pf in unread.items() if p not in read_by_text}
+    spelling |= _files_with_sites_of(at_sites, names - include_only)
+    # Only a type is ever looked up by a file's name.
+    spelling |= _files_typed_by_name(at_sites, (), plan.stems)
     edited = {*plan.scope, *rerouted}
     scope |= _without_other_languages(spelling, plan, edited, parsed_files, source_map)
     exact = {p: pf for p, pf in kept.items() if pf.file_info.language in EXACT_TYPE_LANGUAGES}
-    targets = _edited_targets(seed, resolutions, plan.moved_types.by_file)
+    targets = _edited_targets(
+        seed, resolutions, {*plan.moved_types.by_file, *plan.moved_types.renamed}
+    )
     scope |= files_led_elsewhere(exact, plan.moved_types, plan.stems, targets)
     by_name = {p: pf for p, pf in kept.items() if p not in exact}
     scope |= _files_typed_by_name(by_name, names, plan.stems)
@@ -908,13 +1028,25 @@ def expand_scope(
     scope |= _files_naming(parsed_files, plan.site_names)
     scope |= _files_naming(unread, plan.value_members)
     changed = plan.declarations | _moved_imports(plan, rerouted, targets_of, resolutions, parsed_files)
+    changed |= _imports_without_engine(plan, targets_of, resolutions, parsed_files)
     resting = _files_resting_on(parsed_files, engine_reads, changed, scope)
     if resting is None:
         return PatchPlan(False, reason="no record of what typed calls were read from")
     scope |= resting
     # An unedited file that resolves nothing has no edges to redo.
     scope = {path for path in scope if path in plan.scope or _resolvable(parsed_files[path])}
-    reason = _scope_refusal(scope, parsed_files)
+
+    def widest_kind() -> str:
+        reached = {
+            "edited": plan.scope,
+            "importers": importers,
+            "import led elsewhere": rerouted,
+            "spelled names": spelling,
+        }
+        reached["other"] = scope.difference(resting, *reached.values())
+        return _widest_kind(reached, engine_reads, changed, scope)
+
+    reason = _scope_refusal(scope, parsed_files, widest_kind)
     logger.info(
         "graph_patch_scope",
         edited=len(plan.scope),
@@ -1027,7 +1159,8 @@ def with_root_changes(
     if not widen:
         return plan
     scope = set(plan.scope) | widen
-    reason = _scope_refusal(scope, parsed_files)
+    reached = {"package roots": widen, "other": plan.scope}
+    reason = _scope_refusal(scope, parsed_files, lambda: _widest_kind(reached, None, (), scope))
     logger.info("graph_patch_roots_changed", roots=len(plan.roots_changed), widened=len(widen), refused=reason)
     if reason is not None:
         return PatchPlan(False, reason=reason)

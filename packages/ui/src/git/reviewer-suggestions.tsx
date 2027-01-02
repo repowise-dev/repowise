@@ -91,6 +91,9 @@ export function ReviewerSuggestions({
                     {s.co_change_paths.length > 0 && (
                       <span>· co-changes {s.co_change_paths.length}</span>
                     )}
+                    {!!s.other_emails?.length && (
+                      <span>· {[s.email, ...s.other_emails].filter(Boolean).join(", ")}</span>
+                    )}
                   </div>
                 </div>
                 <div className="h-1 w-16 overflow-hidden rounded-full bg-[var(--color-bg-inset)]">

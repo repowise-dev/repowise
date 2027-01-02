@@ -13,6 +13,7 @@ from repowise.core.analysis.function_test_map import (
     decode_tests,
     encode_tests,
     function_test_map,
+    nearest_in_files,
     runnable_selector,
 )
 from repowise.core.analysis.health import HealthAnalyzer
@@ -200,6 +201,7 @@ def test_the_stored_form_round_trips_and_rejects_garbage() -> None:
     assert decode_tests("[]") == ()
     assert decode_tests(None) is None
     assert decode_tests("{") is None
+    assert decode_tests('[["tests/test_a.py::test_a",1],[42,1]]') is None
 
 
 def test_the_analyzer_maps_tests_over_the_whole_graph() -> None:
@@ -253,10 +255,15 @@ async def test_tests_are_stamped_on_every_row_and_read_back_nearest_first(store)
     from sqlalchemy import event
 
     from repowise.core.persistence.crud import tests_for_functions, write_function_facts
+    from repowise.core.persistence.models import GraphNode
 
     session, repo = store
     near = (MappedTest(f"{T}::test_a", 1), MappedTest(f"{T}::test_b", 2))
     rows = [{"symbol_id": "a.py::f"}, {"symbol_id": "a.py::g"}, {"symbol_id": "b.py::h"}]
+    session.add_all(
+        GraphNode(repository_id=repo, node_id=symbol, node_type="symbol", file_path=symbol[:4])
+        for symbol in ("a.py::f", "a.py::g", "b.py::h")
+    )
     await write_function_facts(session, repo, rows)
     assert await tests_for_functions(session, repo, ["a.py::f"]) == {}
     await write_function_facts(session, repo, rows, tests={"a.py::f": near, "a.py::g": ()})
@@ -290,14 +297,7 @@ async def test_tests_are_stamped_on_every_row_and_read_back_nearest_first(store)
     assert (await tests_for_functions(session, repo, ["a.py::g"]))["a.py::g"] == near[1:]
 
     from repowise.core.persistence.crud.analysis.function_facts import tests_in_files
-    from repowise.core.persistence.models import GraphNode
 
-    for symbol in ("a.py::f", "a.py::g", "b.py::h"):
-        path = symbol.split("::", 1)[0]
-        session.add(
-            GraphNode(repository_id=repo, node_id=symbol, node_type="symbol", file_path=path)
-        )
-    await session.flush()
     assert await tests_in_files(session, repo, ["a.py"]) == {"a.py::f": near, "a.py::g": near[1:]}
 
 
@@ -494,3 +494,23 @@ async def test_validation_inputs_carry_spans_and_tests_for_files_that_are_no_hub
         _extract(), inputs.measured, inputs.inferred, evidence=inputs.evidence, order_tests=False
     )
     assert plan.tests == [f"{T}::test_parse"]
+
+
+def test_the_test_of_a_file_does_not_hang_on_the_order_of_its_functions() -> None:
+    tests = {
+        "rules/fees.py::small": (MappedTest("tests/test_b.py::test_b", 1),),
+        "rules/fees.py::whole": (MappedTest("tests/test_a.py::test_a", 1),),
+        "rules/fees.py::far": (MappedTest("tests/test_0.py::test_0", 2),),
+        "rules/fees.py::none": (),
+        "rules/tolls.py::toll": (
+            MappedTest("tests/test_tolls.py::test_x", 1),
+            MappedTest("tests/test_a.py::test_x", 1),
+        ),
+        "rules/tolls.py::other": (MappedTest("tests/test_a.py::test_x", 1),),
+    }
+    found = nearest_in_files(tests)
+    assert {path: test.selector for path, test in found.items()} == {
+        "rules/fees.py": "tests/test_a.py::test_a",
+        "rules/tolls.py": "tests/test_tolls.py::test_x",
+    }
+    assert nearest_in_files(dict(reversed(tests.items()))) == found

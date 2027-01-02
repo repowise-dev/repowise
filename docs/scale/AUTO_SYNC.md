@@ -227,12 +227,17 @@ off for any checkout someone edits.
 1. Diff the new `HEAD` against the last synced commit (or `--since <ref>`).
 2. Re-parse and rebuild the dependency graph, re-index git metadata for the
    changed files, and refresh dead code, health and decision markers.
-3. Pick the affected wiki pages: the changed files' pages plus their direct
-   importers, within a budget scaled to the size of the change
-   (`--cascade-budget N` to override).
+3. Pick the affected wiki pages. In a wiki built from code: the changed files'
+   pages, and those of the files they start or stop using, or are used by. In a
+   wiki a model writes: the changed files' pages plus their direct importers,
+   within a budget scaled to the size of the change (`--cascade-budget N` to
+   override).
 4. Regenerate those pages with the LLM, when the repo was indexed with docs.
-   Affected pages beyond the budget are marked stale.
+   Affected pages beyond the budget are marked stale, and so are the pages of
+   files a change starts or stops importing.
    `repowise update --full` refreshes them all, pricing the model's pages first.
+   Once a week, with the health re-score of every file, an update renders the
+   whole of a wiki built from code.
 5. In a workspace, re-run the cross-repo analysis.
 6. Save the new `HEAD` as the last synced commit.
 

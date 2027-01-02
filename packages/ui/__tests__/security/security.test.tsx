@@ -173,3 +173,30 @@ describe("FindingsByDirectory (deprecated)", () => {
     expect(screen.getByRole("rowheader", { name: /^src\/\s?app$/ })).toBeInTheDocument();
   });
 });
+
+describe("the kind of a finding", () => {
+  it("reads in words, and a search finds it by either name", () => {
+    render(
+      <SecurityFindingsTable
+        findings={[finding("src/auth.ts", "low", "security_sensitive_symbol"), finding("src/run.py", "high", "my_rule")]}
+      />,
+    );
+    expect(screen.getAllByText("Security-sensitive name").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("my rule").length).toBeGreaterThan(0);
+    expect(screen.queryByText("security_sensitive_symbol")).toBeNull();
+
+    for (const query of ["sensitive name", "security_sensitive"]) {
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: query } });
+      expect(screen.getAllByText("Security-sensitive name").length).toBeGreaterThan(0);
+      expect(screen.queryByText("my rule")).toBeNull();
+    }
+  });
+
+  it("shows the commit column only when a finding has a commit", () => {
+    const plain = finding("src/a.ts", "low");
+    const { rerender } = render(<SecurityFindingsTable findings={[plain]} />);
+    expect(screen.queryByText("Committed")).toBeNull();
+    rerender(<SecurityFindingsTable findings={[plain, { ...finding("src/b.ts", "low"), commit_at: "2026-10-01T00:00:00Z" }]} />);
+    expect(screen.getByText("Committed")).toBeInTheDocument();
+  });
+});

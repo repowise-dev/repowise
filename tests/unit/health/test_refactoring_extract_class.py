@@ -191,6 +191,21 @@ def test_detector_without_finding_still_emits_with_zero_impact():
     assert sugs[0].impact_delta == 0.0
 
 
+def test_no_module_label_is_read():
+    """What an index keeps of the graph for this plan holds none (``graph_reads``)."""
+
+    class Unread(dict):
+        def _read(self, *_args):
+            raise AssertionError("a label was read")
+
+        get = __getitem__ = __iter__ = __contains__ = __len__ = items = values = _read
+
+    ctx = _ctx(_walk(_TWO_JOB_CLASS))
+    plans = ExtractClassDetector().detect(ctx)
+    ctx.community_label_map = Unread()
+    assert ExtractClassDetector().detect(ctx) == plans != []
+
+
 def test_detector_output_is_stable_ordered():
     # Two splittable classes; output sorts by recovered impact desc, then name.
     src = (

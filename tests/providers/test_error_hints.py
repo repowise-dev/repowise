@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from repowise.core.providers.llm.base import ProviderError, RateLimitError
+from repowise.core.providers.llm.base import AccountRefusedError, ProviderError, RateLimitError
 from repowise.core.providers.llm.error_hints import describe_provider_error
 
 
@@ -31,6 +31,13 @@ def test_rate_limit():
 
     assert hint is not None and hint.kind == "rate_limit"
     assert "openai" in hint.message
+
+
+def test_a_refused_account_is_not_called_a_rate_limit():
+    hint = describe_provider_error(AccountRefusedError("openai", "insufficient_quota"))
+
+    assert hint is not None and hint.kind == "account"
+    assert "openai" in hint.message and "credit" in hint.message
 
 
 def test_missing_model_names_the_model_when_known():

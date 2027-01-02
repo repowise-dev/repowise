@@ -14,7 +14,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,7 +29,7 @@ from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.open_calls import OpenCalls
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
-from ...ingestion.traverser import TEMPLATE_REASON
+from ...ingestion.traverser import CYTHON_EXTENSIONS, TEMPLATE_REASON
 from ...one_file import only_this_file
 from ..published_packages import PUBLISHED_ROOTS
 from .apex_reachability import ApexLiveness, settle_apex_findings
@@ -80,7 +80,6 @@ from .file_reachability import (
     build_package_file_map,
 )
 from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
-    _LINES_UNKNOWN,
     _csharp_exports,
     _is_synthetic_node,
     _names_by_file,
@@ -116,6 +115,8 @@ from .passes.unused_internals import UnusedInternalPass
 from .passes.unused_methods import UnusedMethodPass
 from .passes.zombie_packages import ZombiePackagePass
 from .published_api import BuildFacts, demote_published_api
+from .python_class_hooks import withhold_hooked_classes
+from .python_module_reads import withhold_handed_on_modules
 from .risk_factors import (
     RISK_CAP_CONFIDENCE,
     Doubt,
@@ -175,6 +176,35 @@ _UNINDEXED_SPECIFIER_RE = re.compile(rb"""["'](?:\.{1,2}/|[@~]/)*([\w@-][\w@.-]*
 logger = structlog.get_logger(__name__)
 
 
+def unread_texts(
+    repo_root: Path | None, files: Iterable[tuple[str, str]], pages_too: bool = False
+) -> Iterator[tuple[str, bytes, bool]]:
+    """``(path, text, is_template)`` of each of the skipped *files*, within the read budget.
+
+    *pages_too* also reads a page skipped as minified (one long inline
+    script line), whose script tags still load files.
+    """
+    if repo_root is None:
+        return
+    budget = _UNINDEXED_SCAN_TOTAL_BYTES
+    for rel_path, reason in files:
+        # A minified bundle is the one skipped file that must NOT be read.
+        # It is machine-packed and carries its whole dependency tree
+        # inlined, so a single 700 KB vendor bundle contributes tens of
+        # thousands of identifiers and would clamp most of the report.
+        if reason == "minified" and not (pages_too and rel_path.lower().endswith(PAGE_SUFFIXES)):
+            continue
+        if budget <= 0:
+            break
+        try:
+            with open(repo_root / rel_path, "rb") as handle:
+                blob = handle.read(min(_UNINDEXED_SCAN_PER_FILE_BYTES, budget))
+        except OSError:
+            continue
+        budget -= len(blob)
+        yield rel_path, blob, reason == TEMPLATE_REASON
+
+
 class DeadCodeAnalyzer:
     """Detects unreachable files, unused exports, unused internals, and
     zombie packages using the dependency graph and git metadata.
@@ -226,7 +256,7 @@ class DeadCodeAnalyzer:
         # subset. Empty when a caller has no source access, which is what makes
         # that check skip rather than guess.
         self._source_map: dict[str, bytes] = source_map or {}
-        self.mentions = Mentions(self._source_map)
+        self.mentions = Mentions(self._source_map | self._take_cython_texts())
         # Three prepasses below each scan every indexed file for text markers.
         # ``source_map`` is ingestion's ``{repo_relative_path: raw bytes}`` for
         # the same file set, so passing it turns three full-repo disk passes
@@ -519,7 +549,9 @@ class DeadCodeAnalyzer:
         )
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
-        return apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
+        findings = apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
+        findings = withhold_handed_on_modules(findings, self.graph, self._parsed_files, self._source_map)
+        return withhold_hooked_classes(findings, self._parsed_files, self._source_map)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges."""
@@ -660,31 +692,25 @@ class DeadCodeAnalyzer:
         self._unindexed_tokens = tokens
         return self._unindexed_tokens
 
-    def _unread_texts(self, pages_too: bool = False) -> Iterator[tuple[str, bytes, bool]]:
-        """``(path, text, is_template)`` of each skipped file, within the read budget.
+    def _take_cython_texts(self) -> dict[str, bytes]:
+        """The unindexed Cython files, taken over as texts that write names like indexed code.
 
-        *pages_too* also reads a page skipped as minified (one long inline
-        script line), whose script tags still load files.
+        Cython uses a Python module by import and a C header by path, so what it
+        writes speaks for whole files too, not for symbols alone. They have a read
+        budget of their own. Without the other sources nothing is searched, and
+        they stay with the unread files.
         """
-        if self._repo_root is None:
-            return
-        budget = _UNINDEXED_SCAN_TOTAL_BYTES
-        for rel_path, reason in self._unindexed_source_files:
-            # A minified bundle is the one skipped file that must NOT be read.
-            # It is machine-packed and carries its whole dependency tree
-            # inlined, so a single 700 KB vendor bundle contributes tens of
-            # thousands of identifiers and would clamp most of the report.
-            if reason == "minified" and not (pages_too and rel_path.lower().endswith(PAGE_SUFFIXES)):
-                continue
-            if budget <= 0:
-                break
-            try:
-                with open(self._repo_root / rel_path, "rb") as handle:
-                    blob = handle.read(min(_UNINDEXED_SCAN_PER_FILE_BYTES, budget))
-            except OSError:
-                continue
-            budget -= len(blob)
-            yield rel_path, blob, reason == TEMPLATE_REASON
+        everything = self._unindexed_source_files
+        cython = [f for f in everything if f[0].lower().endswith(tuple(CYTHON_EXTENSIONS))]
+        if not cython or not self._source_map:
+            return {}
+        self._unindexed_source_files = cython
+        texts = {path: blob for path, blob, _ in self._unread_texts()}
+        self._unindexed_source_files = [f for f in everything if f[0] not in texts]
+        return texts
+
+    def _unread_texts(self, pages_too: bool = False) -> Iterator[tuple[str, bytes, bool]]:
+        return unread_texts(self._repo_root, self._unindexed_source_files, pages_too)
 
     def _clamp_for_unindexed_importers(
         self, findings: list[DeadCodeFindingData]

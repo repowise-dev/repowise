@@ -62,11 +62,16 @@ describe("buildCoChangePairAiPrompt", () => {
   });
 
   it("names a hidden coupling when no contract joins the files", () => {
-    const p = buildCoChangePairAiPrompt({
-      pair: pair(),
-      structure: { pairLinks: [], repoLinksTotal: 180, repoLinksByType: { http: 178, code: 2 } },
-    });
+    const structure = { pairLinks: [], repoLinksTotal: 180, repoLinksByType: { http: 178, code: 2 } };
+    const p = buildCoChangePairAiPrompt({ pair: { ...pair(), frequency: 5 }, structure });
     expect(p).toContain("hidden coupling");
+    expect(p).not.toContain("it may be a coincidence");
+    expect(p).toContain("check the other in the same change");
+
+    const few = buildCoChangePairAiPrompt({ pair: { ...pair(), frequency: 4 }, structure });
+    expect(few).toContain("With so few shared sessions it may be a coincidence");
+    expect(few).not.toContain("hidden coupling");
+    expect(few).not.toContain("check the other in the same change");
     expect(p).toContain("180 contract links (178 http, 2 code), none through these two files");
   });
 
@@ -107,7 +112,7 @@ describe("buildCoChangePairAiPrompt", () => {
     expect(p).toContain("6 commits in 90 days, churn percentile 73, 3 prior bug fixes, a hotspot");
     expect(p).toContain('2b6e6c44 "fix: scope"');
     expect(p).toContain("under an hour apart");
-    expect(p).toContain("does not record which sessions");
+    expect(p).toContain("the commits that formed them are not recorded");
   });
 
   it("points the MCP flavor at repowise tools", () => {
@@ -118,7 +123,7 @@ describe("buildCoChangePairAiPrompt", () => {
 });
 
 describe("buildCoChangeRepoPairAiPrompt", () => {
-  it("ranks the evidence, caps the list and names recurring files", () => {
+  it("keeps the order of the evidence, caps the list and names recurring files", () => {
     const pairs = Array.from({ length: MAX_PROMPT_PAIRS + 3 }, (_, i) =>
       pair({ target_file: `src/f${i}.ts`, strength: 0.3 + i / 100 }),
     );
@@ -128,10 +133,12 @@ describe("buildCoChangeRepoPairAiPrompt", () => {
       pairs,
       caps: { truncatedBy: "per_repo_pair", perRepoPairCap: 18, totalCap: 200 },
     });
-    expect(p).toContain("File pairs: **18** (the miner keeps the strongest 18 for each repository pair");
+    expect(p).toContain("File pairs: **18** (only the 18 with the most shared sessions are kept for each repository pair, tests and docs last");
     expect(p).toContain("...and 3 more file pairs not listed.");
-    // Strongest first.
-    expect(p.indexOf("src/f17.ts")).toBeLessThan(p.indexOf("src/f16.ts"));
+    // In the order given, whatever the strength.
+    expect(p).toContain("src/f0.ts");
+    expect(p.indexOf("src/f0.ts")).toBeLessThan(p.indexOf("src/f1.ts"));
+    expect(p).toContain("Strongest pair: 47%");
     expect(p).toContain("`backend` `app/models/schemas/repos.py` appears in 18 pairs");
   });
 
@@ -143,7 +150,7 @@ describe("buildCoChangeRepoPairAiPrompt", () => {
       caps: { truncatedBy: "per_repo_pair", perRepoPairCap: 50, totalCap: 200 },
     });
     expect(p).toContain("File pairs: **1**");
-    expect(p).not.toContain("the miner keeps");
+    expect(p).not.toContain("are kept");
   });
 });
 
@@ -173,10 +180,10 @@ describe("capRule", () => {
   it("names the cap the server says applied", () => {
     expect(capRule({ truncatedBy: null, perRepoPairCap: 50, totalCap: 200 })).toBeNull();
     expect(capRule({ truncatedBy: "per_repo_pair", perRepoPairCap: 50, totalCap: 200 })).toBe(
-      "the miner keeps the strongest 50 for each repository pair",
+      "only the 50 with the most shared sessions are kept for each repository pair, tests and docs last",
     );
     expect(capRule({ truncatedBy: "total", perRepoPairCap: 50, totalCap: 200 })).toBe(
-      "the miner keeps the strongest 200 across the workspace, and at most 50 for any one repository pair",
+      "only the 200 with the most shared sessions are kept across the workspace, tests and docs last, and at most 50 for any one repository pair",
     );
   });
 
@@ -187,6 +194,6 @@ describe("capRule", () => {
       pairs: [pair()],
       caps: { truncatedBy: "total", perRepoPairCap: 50, totalCap: 200 },
     });
-    expect(p).toContain("File pairs: **1** (the miner keeps the strongest 200 across the workspace");
+    expect(p).toContain("File pairs: **1** (only the 200 with the most shared sessions are kept across the workspace");
   });
 });

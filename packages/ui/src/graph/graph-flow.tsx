@@ -37,6 +37,7 @@ import {
   type GraphNodeFilterCopy,
 } from "./graph-toolbar";
 import { GRAPH_LEGEND_COPY, GraphLegend, type GraphLegendCopy } from "./graph-legend";
+import { deadCountText, hotCountText } from "./overlay-count";
 import { GraphNodeFilter } from "./graph-toolbar";
 import { GraphCanvasShell } from "./graph-canvas-shell";
 import { GraphContextMenu } from "./graph-context-menu";
@@ -1562,10 +1563,10 @@ export function GraphFlow(props: GraphFlowProps) {
               {showOverlayCounts && overlayStats && (
                 <span role="status" aria-live="polite" className="flex flex-wrap items-center gap-x-3">
                   {isDeadView && (
-                    <OverlayCountChip kind="dead" inView={overlayStats.deadInView} total={deadTotal} />
+                    <OverlayCountChip text={deadCountText(overlayStats.deadInView, deadTotal)} />
                   )}
                   {isHotView && (
-                    <OverlayCountChip kind="hot" inView={overlayStats.hotInView} total={hotTotal} />
+                    <OverlayCountChip text={hotCountText(overlayStats.hotInView)} />
                   )}
                 </span>
               )}
@@ -1644,26 +1645,7 @@ export function GraphFlow(props: GraphFlowProps) {
   );
 }
 
-/** Caption for a dead/hot view: "12 of 37 dead files in view" when the backend
- *  supplies repo-wide totals, or just the in-view count when it does not. */
-function OverlayCountChip({
-  kind,
-  inView,
-  total,
-}: {
-  kind: "dead" | "hot";
-  inView: number;
-  total: number | null;
-}) {
-  const noun = kind === "dead" ? "dead files" : "hot files";
-  let text: string;
-  if (total != null && inView < total) {
-    text = `${inView} of ${total} ${noun} in view; the rest are outside the loaded node set`;
-  } else if (total != null) {
-    text = `Showing all ${total} ${noun}`;
-  } else {
-    text = `${inView} ${noun} in view`;
-  }
+function OverlayCountChip({ text }: { text: string }) {
   // No role here: the footer wrapper is already the live region, and nesting
   // one inside another gets the text announced twice.
   return <span className="text-[11px] text-[var(--color-text-secondary)]">{text}</span>;

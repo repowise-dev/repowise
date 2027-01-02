@@ -215,7 +215,7 @@ A repo links to another when a manifest points into it by path, or names a packa
 
 ### Co-change detection
 
-Files in different repos link when the same author changes both within 24 hours, in at least two separate sessions. Use it to find dependencies no code shows. It is a hint, never counted as a call.
+Files in different repos link when the same author changes both within 24 hours, in at least two separate sessions. Pairs with the most shared sessions come first, and pairs with a test or a doc after the rest. At most 50 are kept for two repos and 200 in all, and the page says how many were left out. Use it to find dependencies no code shows. It is a hint, never counted as a call.
 
 ### External systems
 
@@ -351,8 +351,8 @@ The Conformance page shows the same as a matrix of services, and lists the rules
 | Figure | Meaning |
 |---|---|
 | Architecture score | 1 to 10, higher is better. It falls with the three figures below and with broken rules |
-| Propagation cost | The share of other services the average service reaches. Lower is better |
-| Cyclic core | The largest group of services that depend on each other in a circle |
+| Propagation cost | The share of other services the average service reaches. Lower is better. The page calls it the reach of a change |
+| Cyclic core | The largest group of services that depend on each other in a circle. The page calls it the largest circular group |
 | Cycles | How many circles there are |
 | Role | **Core**: in the cyclic core. **Shared**: many depend on it. **Control**: it depends on many. **Peripheral**: few links either way |
 

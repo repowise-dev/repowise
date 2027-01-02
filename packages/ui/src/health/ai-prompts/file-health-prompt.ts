@@ -2,6 +2,7 @@ import { formatScore } from "@repowise-dev/types/health";
 import type { PerformanceOpportunity } from "@repowise-dev/types/health";
 
 import { biomarkerInfo, CATEGORY_LABEL, splitByOrigin } from "../biomarker-glossary";
+import { dependVerb, usersUnknownText } from "../../files/dependents-text";
 import { performanceCauseLine } from "./performance-causes";
 import { findingEntries, historyContextBlock, rankByImpact, remainderRollup } from "./findings";
 import {
@@ -71,6 +72,7 @@ export interface FileHealthPromptSignals {
   bug_magnet?: boolean | null;
   last_fix_at?: string | null;
   in_degree?: number | null;
+  import_unit?: string | null;
   out_degree?: number | null;
   age_days?: number | null;
 }
@@ -231,12 +233,19 @@ function churnFacts(signals: FileHealthPromptSignals): (string | null)[] {
   ];
 }
 
+function inboundFact({ in_degree: count, import_unit: unit }: FileHealthPromptSignals): string | null {
+  if (count == null) return null;
+  if (unit && count === 0) return `Its ${usersUnknownText(unit)}`;
+  const consequence = unit
+    ? "which of them use this file is not known"
+    : "so changing its public surface reaches all of them";
+  return `${count} ${dependVerb(count, unit)}, ${consequence}`;
+}
+
 /** Where the file sits in the import graph, and how long it has existed. */
 function topologyFacts(signals: FileHealthPromptSignals): (string | null)[] {
   return [
-    signals.in_degree != null
-      ? `${signals.in_degree} ${signals.in_degree === 1 ? "file depends" : "files depend"} on this one, so changing its public surface reaches all of them`
-      : null,
+    inboundFact(signals),
     signals.out_degree != null ? `It depends on ${signals.out_degree} others` : null,
     signals.age_days != null ? `First seen ${signals.age_days} days ago` : null,
   ];

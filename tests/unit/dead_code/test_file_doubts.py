@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+from repowise.core.analysis.dead_code import DeadCodeAnalyzer, analyzer
 from repowise.core.analysis.dead_code.c_name_uses import _pasted_affixes
 from repowise.core.analysis.dead_code.decorator_rules import written_marks
 from repowise.core.analysis.dead_code.mentions import Mentions, any_casing
@@ -37,6 +37,7 @@ def _analyze(root: Path, files: dict[str, str]) -> Found:
         parsed_files=builder._parsed_files,
         source_map=source_map,
         repo_root=root,
+        unindexed_source_files=builder.traversal_stats.unindexed_source_files(),
         build_units=builder.build_units,
     ).analyze({"min_confidence": 0.0})
     return {(f.file_path, f.symbol_name): f for f in report.findings}
@@ -267,6 +268,58 @@ def test_a_script_block_or_front_matter_left_open_is_read_once():
     assert written_marks("a/Card.vue", "vue", lambda: open_block)[0] == (1, "@Register")
     open_front = "---" + "\n" * 20_000 + "@Register"
     assert written_marks("a/Card.astro", "astro", lambda: open_front) == []
+
+
+# -- Cython, which is not indexed ------------------------------------------------
+
+
+@pytest.mark.parametrize("suffix", ["pyx", "pxd", "pxi"])
+def test_a_python_file_that_cython_imports_is_in_doubt(tmp_path, suffix):
+    cython = {f"fast/loop.{suffix}": "from app.lonely import solitary\n\nsolitary()\n"}
+    found = _analyze(tmp_path, {**_LONE, "app/other.py": "def unused_one(): ...\n", **cython})
+    file, export = found["app/lonely.py", None], found["app/lonely.py", "solitary"]
+    assert file.confidence == export.confidence == RISK_CAP_CONFIDENCE
+    assert _says(file, f"Its name 'lonely' is written in fast/loop.{suffix}")
+    assert _says(export, f"'solitary' is written at fast/loop.{suffix}")
+    assert found["app/other.py", None].confidence == WEAK_DOUBT_CONFIDENCE
+
+
+@pytest.mark.parametrize("cython", ["a/loop.pyx", "z/loop.pyx"])
+@pytest.mark.parametrize("limit", ["files", "bytes"])
+def test_cython_takes_no_room_from_the_other_unread_files(tmp_path, monkeypatch, cython, limit):
+    """500 exports, each named in one ``.xml`` file alone: as many files as the walk keeps."""
+    names = [f"lonely_{n:03}" for n in range(500)]
+    texts = {f"m/{name}.xml": f'<bean class="{name}"/>' for name in names}
+    if limit == "bytes":
+        size = sum(map(len, texts.values()))
+        monkeypatch.setattr(analyzer, "_UNINDEXED_SCAN_TOTAL_BYTES", size)
+    core = "def run(): ...\n" + "".join(f"def {name}(): ...\n" for name in names)
+    found = _analyze(
+        tmp_path, {**_APP, "app/core.py": core, **texts, cython: "cdef int unrelated_one\n" * 99}
+    )
+    rows = [found["app/core.py", name] for name in names]
+    assert {row.confidence for row in rows} == {RISK_CAP_CONFIDENCE}
+    assert not any(row.safe_to_delete for row in rows)
+
+
+def test_a_c_header_that_cython_declares_from_is_used(tmp_path):
+    header = "static inline int {0}(int a) {{ return a; }}\nstatic inline int {0}_old(int a) {{ return a; }}\n"
+    found = _analyze(
+        tmp_path,
+        {
+            "include/fast_ops.h": header.format("fast_sum"),
+            "include/slow_ops.h": header.format("slow_sum"),
+            "lib/loop.pyx": (
+                'cdef extern from "fast_ops.h":\n    int fast_sum(int a)\n\n'
+                "def run(a):\n    return fast_sum(a)\n"
+            ),
+        },
+    )
+    assert ("include/fast_ops.h", "fast_sum") not in found
+    assert found["include/fast_ops.h", None].confidence == RISK_CAP_CONFIDENCE
+    assert _says(found["include/fast_ops.h", None], "Its path is written in lib/loop.pyx")
+    for name in ("include/fast_ops.h", "fast_sum_old"), ("include/slow_ops.h", "slow_sum"):
+        assert name in found
 
 
 # -- languages -------------------------------------------------------------------

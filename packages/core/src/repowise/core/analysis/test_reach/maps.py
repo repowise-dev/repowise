@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Collection, Generator, Mapping
 from dataclasses import dataclass
-from pathlib import PurePosixPath
 from typing import Any, Literal, NamedTuple, TypeVar
 
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES, FILE_DEPENDENCY_EDGE_TYPES
@@ -132,7 +131,7 @@ class ImportGraph:
         files = set(self.importers) | {s for srcs in self.importers.values() for s in srcs}
         inits = {
             f for f in files
-            if PurePosixPath(f).name == "__init__.py" and not is_test_related_path(f)
+            if f.rpartition("/")[2] == "__init__.py" and not is_test_related_path(f)
         }  # fmt: skip
         if not inits:
             return self
@@ -140,8 +139,10 @@ class ImportGraph:
         for f in files:
             if not f.endswith(".py"):
                 continue
-            for parent in PurePosixPath(f).parents:
-                init = (parent / "__init__.py").as_posix()
+            directory = f
+            while directory:
+                directory = directory.rpartition("/")[0]
+                init = f"{directory}/__init__.py" if directory else "__init__.py"
                 if init in inits and init != f:
                     out.setdefault(init, []).append(f)
         return ImportGraph({t: tuple(sorted(set(s))) for t, s in out.items()})

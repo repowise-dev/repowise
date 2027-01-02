@@ -6,11 +6,18 @@
 
 import type { WorkspaceCoChangeEntry } from "@repowise-dev/types/workspace";
 
-/** The miner's session window: an author's commits chain into one session while under this gap. */
+/** An author's commits chain into one session while under this gap. */
 export const SESSION_WINDOW_HOURS = 24;
 
 /** Reconstructed commit pairs shown in the drawer and listed in the prompt. */
 export const MAX_COMMIT_PAIRS = 8;
+
+/** Below this many shared sessions a pair may have met by chance, and the wording says so. */
+const FEW_SHARED_SESSIONS = 5;
+
+export function mayBeCoincidence(pair: WorkspaceCoChangeEntry): boolean {
+  return pair.frequency < FEW_SHARED_SESSIONS;
+}
 
 export const STRENGTH_DEFINITION =
   "Share of the less active file's recent work sessions that also touched its partner, weighted toward recent sessions. 100% would mean they always change together. A work pattern from git history, not a verified dependency.";
@@ -56,10 +63,10 @@ export interface CoChangeStructureFacts {
 }
 
 /**
- * The hidden-coupling finding in prose, for a pair no contract joins.
+ * What the missing link means in prose, for a pair no contract joins.
  * `name` formats a repository name (the prompt wraps it in backticks).
  */
-export function hiddenCouplingSentence(
+export function noContractSentence(
   pair: WorkspaceCoChangeEntry,
   s: CoChangeStructureFacts,
   name: (repo: string) => string = (r) => r,
@@ -70,7 +77,10 @@ export function hiddenCouplingSentence(
     s.repoLinksTotal > 0
       ? `Between ${a} and ${b} there are ${s.repoLinksTotal} contract links (${byTypePhrase(s.repoLinksByType)}), none through these two files.`
       : `No contract links ${a} and ${b} at all.`;
-  return `No contract repowise extracted connects these two files, so nothing declared explains why they move together: a hidden coupling. ${repoPart}`;
+  const reading = mayBeCoincidence(pair)
+    ? ". With so few shared sessions it may be a coincidence."
+    : ": a hidden coupling.";
+  return `No contract repowise extracted connects these two files, so nothing declared explains why they move together${reading} ${repoPart}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -96,8 +106,8 @@ export interface NearbyCommitPair {
  * Pair each source commit with the closest target commit by the same author
  * inside the session window, newest first.
  *
- * A reconstruction, not the miner's record: the miner keeps a session count
- * and a date, never the commits, and the inputs here are each file's recent
+ * A reconstruction, not a record: the index keeps a session count and a date,
+ * never the commits, and the inputs here are each file's recent
  * significant commits, so a real shared session can be missing from the result.
  */
 export function nearbyCommits(
@@ -129,22 +139,25 @@ export function nearbyCommits(
 // Scope
 // ---------------------------------------------------------------------------
 
-/** Which of the miner's caps trimmed the stored pairs, as the server reports it. */
+/** Which cap trimmed the stored pairs, as the server reports it. */
 export interface CoChangeCaps {
   truncatedBy: "total" | "per_repo_pair" | null;
   perRepoPairCap: number | null;
   totalCap: number | null;
 }
 
-/** The rule that trimmed the list, as a clause; null when nothing was dropped. */
+/**
+ * The rule that trimmed the list, as a clause; null when nothing was dropped. The server keeps
+ * pairs by shared sessions, then strength, those with a test or a doc after the rest.
+ */
 export function capRule(c: CoChangeCaps): string | null {
   if (c.truncatedBy === "per_repo_pair" && c.perRepoPairCap) {
-    return `the miner keeps the strongest ${c.perRepoPairCap} for each repository pair`;
+    return `only the ${c.perRepoPairCap} with the most shared sessions are kept for each repository pair, tests and docs last`;
   }
   if (c.truncatedBy === "total" && c.totalCap) {
-    return `the miner keeps the strongest ${c.totalCap} across the workspace${
+    return `only the ${c.totalCap} with the most shared sessions are kept across the workspace, tests and docs last${
       c.perRepoPairCap ? `, and at most ${c.perRepoPairCap} for any one repository pair` : ""
     }`;
   }
-  return c.truncatedBy ? "the miner keeps only the strongest" : null;
+  return c.truncatedBy ? "only those with the most shared sessions are kept, tests and docs last" : null;
 }

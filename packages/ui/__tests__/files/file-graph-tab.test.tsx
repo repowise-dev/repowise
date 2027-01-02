@@ -36,6 +36,23 @@ const fileHref = (path: string) => `/files/${path}`;
 const symbolHref = (symbolId: string) => `/symbols/${symbolId}`;
 
 describe("FileGraphTab", () => {
+  it.each([
+    [13, "13 files depend on its package"],
+    [0, "its own users are not known"],
+  ])("says %i importers of a Go file are its package's", (in_degree, said) => {
+    const { container } = render(
+      <FileGraphTab
+        graph={makeGraph({ in_degree, import_unit: "package" })}
+        filePath="model/user.go"
+        linkPrefix="/repos/1"
+        fileHref={fileHref}
+        symbolHref={symbolHref}
+      />,
+    );
+    expect(container.textContent).toContain(said);
+    expect(container.textContent).not.toContain("on this one");
+  });
+
   it("links a regular file neighbor to its file page", () => {
     const graph = makeGraph({
       dependencies: [makeNeighbor({ node_id: "src/util.ts" })],

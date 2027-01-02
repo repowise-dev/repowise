@@ -597,6 +597,9 @@ async def _store(
         if compared is not None:
             payload["compare"] = compared
             notices.print(_comparison_markup(compared))
+    elif payload.get("skipped", {}).get("sites_not_read"):
+        # The warning above says why and what to run: no path or name is wrong.
+        notices.print("[red]Nothing was stored.[/red]")
     elif payload["reason"] == "mostly_unmapped":
         refuse_partial(
             "evidence file",

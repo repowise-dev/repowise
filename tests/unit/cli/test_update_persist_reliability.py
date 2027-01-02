@@ -303,6 +303,9 @@ def test_reingest_keeps_nothing_from_a_partial_mapping(tmp_path: Path, monkeypat
     assert coverage.authoritative is True
     assert coverage.files == []
     assert coverage.coverage_map == {}
+    # Why nothing is stored, and what an update that adds the file reads it again for.
+    assert coverage.provenance.mapping_partial is True
+    assert coverage.provenance.unmatched_path_count == 2
 
 
 def _write_lcov(path: Path, *sources: str) -> None:

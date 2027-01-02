@@ -156,3 +156,60 @@ def test_a_restyle_settles_its_style_and_no_edit_made_before_it(tmp_path, monkey
     assert config["wiki_style"] == "caveman"
     changes = classify_config_changes(tmp_path, load_state(tmp_path), config)
     assert changes.generation_changed is bool(edited)
+
+
+def test_a_restyle_ranks_symbols_by_their_stored_complexity(tmp_path, monkeypatch):
+    """Restyle parses again, and a parse alone leaves every symbol at complexity 1."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import repowise.cli.commands.upgrade_flow as upgrade_flow
+    import repowise.core.pipeline as pipeline
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_session,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.models import WikiSymbol
+    from repowise.core.pipeline.resume import rehydrate
+
+    url = f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}"
+    monkeypatch.setenv("REPOWISE_DB_URL", url)
+
+    async def _store() -> None:
+        engine = create_engine(url)
+        await init_db(engine)
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await upsert_repository(session, name=tmp_path.name, local_path=str(tmp_path))
+            session.add(
+                WikiSymbol(
+                    repository_id=repo.id,
+                    file_path="a.py",
+                    symbol_id="a.py::f",
+                    name="f",
+                    qualified_name="a.f",
+                    kind="function",
+                    complexity_estimate=7,
+                )
+            )
+        await engine.dispose()
+
+    asyncio.run(_store())
+    symbol = SimpleNamespace(id="a.py::f", name="f", complexity_estimate=1)
+    parsed = SimpleNamespace(file_info=SimpleNamespace(path="a.py"), symbols=[symbol])
+    ranked_by: list[int] = []
+
+    async def generate(**kwargs):
+        ranked_by.append(kwargs["parsed_files"][0].symbols[0].complexity_estimate)
+        return []
+
+    monkeypatch.setattr(upgrade_flow, "_reparse", lambda *_a: ([parsed], {}, None))
+    monkeypatch.setattr(pipeline, "rehydrate_graph_builder", AsyncMock())
+    monkeypatch.setattr(pipeline, "run_generation", generate)
+    monkeypatch.setattr(rehydrate, "rehydrate_git_meta_map", AsyncMock(return_value={}))
+    provider, config = SimpleNamespace(), SimpleNamespace(max_concurrency=1)
+    asyncio.run(restyle_cmd._run_restyle(tmp_path, provider, config, exclude_patterns=[]))
+    assert ranked_by == [7]

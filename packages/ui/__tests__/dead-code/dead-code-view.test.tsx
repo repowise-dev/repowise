@@ -376,6 +376,36 @@ describe("DeadCodeView", () => {
     expect(String(toastError.mock.calls[0]?.[0])).toMatch(/Another job is already running/);
   });
 
+  it("lists the symbols of a dead file once its row is answered", async () => {
+    const file: DeadCodeFinding = {
+      ...FINDINGS[0]!,
+      kind: "unreachable_file",
+      symbol_name: null,
+      safe_to_delete: false,
+    };
+    const inside: DeadCodeFinding = {
+      ...file,
+      id: "inside",
+      kind: "unused_export",
+      symbol_name: "helper",
+    };
+    // The server lists a dead file's symbols only while the file's row is open.
+    let open = [file];
+    const adapter = makeAdapter({
+      listFindings: vi.fn(async () => open),
+      patchFinding: vi.fn(async (_id, patch) => {
+        open = [inside];
+        return { ...file, status: patch.status };
+      }),
+    });
+    renderView(<DeadCodeView adapter={adapter} />);
+
+    fireEvent.click(await findRowButton(`Resolve ${file.file_path}`));
+    fireEvent.click(await screen.findByRole("button", { name: "Resolve" }));
+
+    expect((await screen.findAllByText("helper")).length).toBeGreaterThan(0);
+  });
+
   it("undo puts the row back on screen, not just in the database", async () => {
     const adapter = makeAdapter();
     renderView(<DeadCodeView adapter={adapter} />);

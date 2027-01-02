@@ -15,7 +15,9 @@ Key design decisions:
 from __future__ import annotations
 
 import difflib
+import os
 import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -24,6 +26,7 @@ from typing import TYPE_CHECKING, Literal
 import structlog
 
 from ..author_identity import clean_git_text
+from ..fsutils import link_leaves
 from .models import FileInfo, ParsedFile, Symbol
 from .traverser import _detect_language, is_candidate_source_path, is_repowise_output
 
@@ -72,8 +75,9 @@ class FileDiff:
     trigger_commit_message: str | None = None
     trigger_commit_author: str | None = None
     diff_text: str | None = None  # unified diff, capped at 4K chars
-    # A claimed document still on disk that can no longer be indexed, so its
-    # "deleted" status must outweigh the file's presence when rows are pruned.
+    # A claimed document still on disk that can no longer be indexed, or a tracked file
+    # deleted with an uncommitted edit in its rows: "deleted" must outweigh disk and git
+    # when rows are pruned.
     unindexable: bool = False
 
 
@@ -171,7 +175,8 @@ class ChangeDetector:
             log.warning("git diff failed", base=base_ref, until=until_ref, error=str(exc))
             raise
 
-        return [self._file_diff_from_item(item) for item in diff_items if self._item_in_scope(item)]
+        diffs = [self._file_diff_from_item(i) for i in diff_items if self._item_in_scope(i)]
+        return diffs + self._link_diffs(diffs)
 
     def get_working_tree_changes(self) -> list[FileDiff]:
         """Return FileDiffs for changes that are in the working tree, not in git.
@@ -232,7 +237,70 @@ class ChangeDetector:
                 continue
             results.append(self._added_from_disk(path, abs_path))
 
-        return results
+        return results + self._link_diffs(results)
+
+    def _link_diffs(self, diffs: list[FileDiff]) -> list[FileDiff]:
+        """A diff for each tracked symbolic link to a file of *diffs*.
+
+        The index holds a link as a file of its own, and git reports only the file it
+        points at.
+
+        Ceiling: *diffs* lacks an uncommitted change that leaves a file no index would
+        read (an edit of ``data.dat``, a rename to it), so its link waits for the commit,
+        as the file itself does.
+        """
+        known = {path for diff in diffs for path in (diff.path, diff.old_path) if path}
+        out: list[FileDiff] = []
+        for link in self._links_to(known) - known:
+            abs_path = self.repo_path / link
+            if abs_path.is_file() and not link_leaves(abs_path, self.repo_path):
+                diff = self._added_from_disk(link, abs_path, status="modified")
+                out.append(self._unindexable_as_deleted(diff))
+            else:
+                out.append(FileDiff(link, "deleted", link, None, None, None, unindexable=True))
+        return sorted(out, key=lambda diff: diff.path)
+
+    def _links_to(self, paths: set[str]) -> set[str]:
+        """The tracked symbolic links that lead to one of *paths*, through other links too."""
+        if not paths:
+            return set()
+        scope = ("--", self._prefix) if self._prefix else ()
+        listing = self._get_repo().git.ls_files("--stage", "-z", *scope)
+        entries = (e.partition("\t") for e in listing.split("\0") if e.startswith("120000 "))
+        # A name that is not valid UTF-8 is in no index.
+        names = (path for _, _, path in entries if clean_git_text(path) == path)
+        links = filter(None, map(self._within, names))
+        wanted = set(map(_folded, paths))
+        return {
+            link
+            for link in links
+            if not wanted.isdisjoint(map(_folded, self._link_steps(link)))
+        }
+
+    def _link_steps(self, link: str) -> set[str]:
+        """Every path of the index that *link* goes through to its file, each link on the
+        way and the file itself included, whether it exists or not."""
+        root = here = Path(os.path.realpath(self.repo_path))
+        ahead = list(reversed(PurePosixPath(link).parts))
+        steps: set[str] = set()
+        hops = 0
+        while ahead and hops <= 40:  # where Linux gives a loop up
+            part = ahead.pop()
+            if part == "..":
+                here = here.parent
+                continue
+            here /= part
+            if here.is_relative_to(root):
+                steps.add(here.relative_to(root).as_posix())
+            if here.is_symlink():
+                hops += 1
+                try:
+                    target = Path(os.readlink(here).removeprefix("\\\\?\\"))
+                except OSError:
+                    break  # Gone since the look above.
+                here = Path(os.path.realpath(target.anchor)) if target.is_absolute() else here.parent
+                ahead += reversed(target.relative_to(target.anchor).parts)
+        return steps
 
     def get_content_changes(
         self, baseline: dict[str, str], current: dict[str, str]
@@ -303,6 +371,26 @@ class ChangeDetector:
                 )
         return stale
 
+    def with_undone_commits(
+        self, file_diffs: list[FileDiff], base_ref: str, synced: str | None, head: str
+    ) -> list[FileDiff]:
+        """*file_diffs* plus the files the index holds as of *synced* that went back since.
+
+        A run may diff from an older commit than the one the index was written at, to repair
+        a failed update or to catch the pages up. A file changed between the two and reverted
+        after is in no such diff, yet the index holds its rows.
+        """
+        if not synced or synced in (base_ref, head):
+            return file_diffs
+        known = {path for diff in file_diffs for path in (diff.path, diff.old_path) if path}
+        moved = {
+            path
+            for diff in self.get_changed_files(synced, head)
+            for path in (diff.path, diff.old_path)
+            if path
+        }
+        return file_diffs + self.stale_working_tree_diffs(sorted(moved), known)
+
     def unsettled_working_tree_paths(
         self, previous_paths: Iterable[str], file_diffs: list[FileDiff]
     ) -> list[str]:
@@ -318,17 +406,26 @@ class ChangeDetector:
         reread = {path for diff in file_diffs for path in (diff.path, diff.old_path) if path}
         if reread.isdisjoint(previous):
             return previous
+        uncommitted = self.uncommitted_paths()
+        if uncommitted is None:
+            return previous
+        return [path for path in previous if path not in reread or path in uncommitted]
+
+    def uncommitted_paths(self) -> set[str] | None:
+        """Every path whose file on disk is not ``HEAD``'s, None when git cannot say."""
         repo = self._get_repo()
         if repo is None:
-            return previous
+            return None
         try:
-            status = repo.git.status("--porcelain", "-z", "--no-renames", "--untracked-files=all")
+            # Not ``git status``: it names a staged edit whose file on disk is ``HEAD``'s again.
+            differ = repo.git.diff("HEAD", "--name-only", "--no-renames", "-z").split("\0")
+            # git names each path from its root.
+            paths = {path for path in map(self._within, differ) if path}
+            paths.update(self._untracked_files(repo))
+            return paths | self._links_to(paths)
         except Exception as exc:
             log.warning("working tree status failed", error=str(exc))
-            return previous
-        # Each entry is two status letters, a space and a path from the git root.
-        uncommitted = {self._within(entry[3:]) for entry in status.split("\0") if entry}
-        return [path for path in previous if path not in reread or path in uncommitted]
+            return None
 
     def with_claim_changes(
         self, file_diffs: list[FileDiff], changes: ClaimChanges | None
@@ -987,6 +1084,12 @@ def has_working_tree_changes(repo_path: Path) -> bool:
         return False
     finally:
         repo.close()
+
+
+def _folded(path: str) -> str:
+    """*path* as a disk reads it that ignores case or the way an accent is written:
+    there a link to ``Core.py`` leads to ``core.py``."""
+    return unicodedata.normalize("NFC", path).casefold()
 
 
 def _counts_as_change(

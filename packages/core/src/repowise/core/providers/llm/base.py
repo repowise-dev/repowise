@@ -14,15 +14,25 @@ Adding a new provider:
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
+import time
 import weakref
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_checkable
 
+from tenacity import retry
+
+from repowise.core.providers.llm.specs import PROVIDER_SPECS
 from repowise.core.reasoning import ReasoningMode, normalize_reasoning
+from repowise.core.redaction import redact_secrets
 
+if TYPE_CHECKING:
+    from repowise.core.rate_limiter import RateLimiter
+
+_T = TypeVar("_T")
 CacheSegment = Literal["system", "user_prefix"]
 ModelOptionSource = Literal["api", "local", "fallback"]
 
@@ -266,10 +276,20 @@ class BaseProvider(ABC):
     # (Ollama): :func:`light_reasoning` then keeps ``auto``.
     auto_reasoning_is_lightest: bool = False
 
+    _rate_limiter: RateLimiter | None = None
+    _account_hold: AccountHold
+
+    async def _admit(self, max_tokens: int) -> None:
+        """Wait for a slot, or raise at once while the account is refused."""
+        self._account_hold.check()
+        if self._rate_limiter:
+            await self._rate_limiter.acquire(estimated_tokens=max_tokens)
+
     def __new__(cls, *args: Any, **kwargs: Any) -> BaseProvider:
         # Every provider is known to ``close_provider_clients``, so one that
         # gains a client later is closed without having to remember to register.
         provider = super().__new__(cls)
+        provider._account_hold = AccountHold()
         _LIVE_PROVIDERS.add(provider)
         return provider
 
@@ -435,7 +455,8 @@ class ProviderError(Exception):
     ) -> None:
         self.provider = provider
         self.status_code = status_code
-        super().__init__(f"[{provider}] {message}")
+        # Vendors quote the key or the URL they were sent, and this text is stored and logged.
+        super().__init__(f"[{provider}] {redact_secrets(message)}")
 
 
 class RateLimitError(ProviderError):
@@ -463,6 +484,71 @@ class RateLimitError(ProviderError):
         super().__init__(provider, message, status_code=status_code)
 
 
+class AccountRefusedError(RateLimitError):
+    """The provider refuses the account: no credit left, or a spend limit reached.
+
+    Vendors often answer this with the status of a rate limit, but no wait
+    fixes it, so it is never retried (see ``provider_retry``).
+    """
+
+    def __init__(self, provider: str, detail: str, status_code: int | None = 429) -> None:
+        self.detail = detail
+        super().__init__(
+            provider,
+            f"The account is out of credit or over its usage limit, so calls stop here. {detail}",
+            status_code=status_code,
+        )
+
+
+#: Seconds a refused account keeps later calls of the same provider from being
+#: sent. Short, so a long-lived server works again soon after a top-up.
+ACCOUNT_REFUSAL_HOLD_S = 60.0
+
+
+class AccountHold:
+    """A refused account, remembered for the calls that follow.
+
+    A run makes hundreds of calls, and each would be refused the same way.
+    """
+
+    def __init__(self) -> None:
+        self._refused: tuple[float, AccountRefusedError] | None = None
+
+    def remember(self, refusal: AccountRefusedError) -> None:
+        # A copy: the one that was raised keeps its traceback, and with it the request.
+        copy = AccountRefusedError(refusal.provider, refusal.detail, refusal.status_code)
+        self._refused = (time.monotonic(), copy)
+
+    def check(self) -> None:
+        """Raise while the account was refused less than the hold ago."""
+        if self._refused is None:
+            return
+        refused_at, refusal = self._refused
+        if time.monotonic() - refused_at < ACCOUNT_REFUSAL_HOLD_S:
+            raise AccountRefusedError(refusal.provider, refusal.detail, refusal.status_code)
+
+
+# ``None``: an error inside a stream, which carries no status.
+_ACCOUNT_REFUSAL_STATUS = frozenset({None, 400, 402, 403, 429})
+
+
+def is_account_refusal(
+    provider: str, text: str, status_code: int | None, retry_after: float | None = None
+) -> bool:
+    """Whether *provider* refuses the account itself, not the pace of the calls.
+
+    Reads the vendor's own codes and phrases (``ProviderSpec.account_refusals``).
+    An answer that names a wait, or that nobody listed, is not a refusal.
+    """
+    if retry_after is not None:
+        return False
+    spec = PROVIDER_SPECS.get(provider)
+    if spec is None or status_code not in _ACCOUNT_REFUSAL_STATUS:
+        return False
+    text = text.lower()
+    return any(marker in text for marker in spec.account_refusals)
+
+
 def parse_retry_after(headers: Any) -> float | None:
     """Best-effort parse of a ``retry-after`` header value in seconds.
 
@@ -482,14 +568,37 @@ def parse_retry_after(headers: Any) -> float | None:
         return None
 
 
+def _retry_after_of(exc: BaseException) -> float | None:
+    return parse_retry_after(getattr(getattr(exc, "response", None), "headers", None))
+
+
+def _status_of(exc: BaseException) -> int | None:
+    status = getattr(exc, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def is_account_refusal_error(provider: str, exc: BaseException) -> bool:
+    """:func:`is_account_refusal` for an SDK exception."""
+    # The vendor's code may be missing from the text: an error inside a stream
+    # keeps it in ``body``, and LiteLLM leaves it on the exception it wrapped.
+    told = (exc, getattr(exc, "body", None), exc.__cause__ or exc.__context__)
+    text = " ".join(str(part) for part in told if part)
+    return is_account_refusal(provider, text, _status_of(exc), _retry_after_of(exc))
+
+
 def rate_limit_error_from(provider: str, exc: BaseException) -> RateLimitError:
     """Wrap an SDK 429 exception, keeping the ``retry-after`` it carried."""
-    return RateLimitError(
-        provider,
-        str(exc),
-        status_code=429,
-        retry_after=parse_retry_after(getattr(getattr(exc, "response", None), "headers", None)),
-    )
+    if is_account_refusal_error(provider, exc):
+        return AccountRefusedError(provider, str(exc))
+    return RateLimitError(provider, str(exc), status_code=429, retry_after=_retry_after_of(exc))
+
+
+def provider_error_from(
+    provider: str, exc: BaseException, message: str | None = None
+) -> ProviderError:
+    """Wrap any other SDK exception, keeping the HTTP status it carried."""
+    error = AccountRefusedError if is_account_refusal_error(provider, exc) else ProviderError
+    return error(provider, message or str(exc), status_code=_status_of(exc))
 
 
 @contextlib.contextmanager
@@ -512,11 +621,9 @@ def translate_sdk_errors(
     except rate_limit_error as exc:
         raise rate_limit_error_from(provider, exc) from exc
     except status_error as exc:
-        raise ProviderError(provider, str(exc), status_code=exc.status_code) from exc  # type: ignore[attr-defined]
+        raise provider_error_from(provider, exc) from exc
     except wrapped_api_errors as exc:
-        raise ProviderError(
-            provider, str(exc), status_code=getattr(exc, "status_code", None)
-        ) from exc
+        raise provider_error_from(provider, exc) from exc
 
 
 async def record_generation_cost(
@@ -574,7 +681,7 @@ def _retry_exc(retry_state: Any) -> BaseException | None:
 def provider_should_retry(retry_state: Any) -> bool:
     """tenacity ``retry`` predicate: retry 429s and transient errors only."""
     exc = _retry_exc(retry_state)
-    if not isinstance(exc, ProviderError):
+    if not isinstance(exc, ProviderError) or isinstance(exc, AccountRefusedError):
         return False
     if isinstance(exc, RateLimitError):
         return True
@@ -610,6 +717,27 @@ def provider_retry_wait(retry_state: Any) -> float:
             wait = min(2.0**attempt + random.uniform(0, 1), _RATE_LIMIT_MAX_WAIT)
         return wait * _WAIT_SCALE
     return (min(2.0 ** (attempt - 1), 4.0) * random.uniform(0.5, 1.0) + 0.5) * _WAIT_SCALE
+
+
+def provider_retry(call: Callable[..., Awaitable[_T]]) -> Callable[..., Awaitable[_T]]:
+    """Retry a provider's request method, and remember a refused account."""
+
+    @functools.wraps(call)
+    async def attempt(self: BaseProvider, *args: Any, **kwargs: Any) -> _T:
+        # Another call may have been refused while this one waited for its turn.
+        self._account_hold.check()
+        try:
+            return await call(self, *args, **kwargs)
+        except AccountRefusedError as exc:
+            self._account_hold.remember(exc)
+            raise
+
+    return retry(
+        retry=provider_should_retry,
+        stop=provider_retry_stop,
+        wait=provider_retry_wait,
+        reraise=True,
+    )(attempt)
 
 
 def light_reasoning(provider: Any) -> ReasoningMode:

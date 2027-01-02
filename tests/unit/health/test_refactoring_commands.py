@@ -12,6 +12,7 @@ from repowise.core.analysis.health.refactoring.batches import stage_batches
 from repowise.core.analysis.health.refactoring.commands import (
     commands_for_tests,
     js_root_runs,
+    plan_runs,
     runs_for_tests,
 )
 from repowise.core.analysis.health.refactoring.recommendations import (
@@ -347,3 +348,9 @@ def test_python_package_without_pytest_config_keeps_root_fallback(tmp_path: Path
     assert commands_for_tests(tests, runs=_runs(tmp_path, tests)) == [
         "pytest pkg/tests/test_cart.py::test_total",
     ]
+
+
+def test_the_stored_runs_keep_one_order_whatever_the_hash_seed() -> None:
+    tests = [f"web/{name}.test.ts" for name in "hcfagbed"]
+    runs = {test: ["npm test --", test] for test in tests}
+    assert list(plan_runs(tests, runs)) == sorted(tests)

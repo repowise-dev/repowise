@@ -303,6 +303,7 @@ def export_command(
             if full_export and fmt == "json":
                 from sqlalchemy import select
 
+                from repowise.core.persistence.crud.decision_private import servable_rows
                 from repowise.core.persistence.models import (
                     DeadCodeFinding,
                     DecisionRecord,
@@ -312,7 +313,8 @@ def export_command(
                 # Decisions
                 dr = await session.execute(
                     select(DecisionRecord).where(
-                        DecisionRecord.repository_id == repo.id
+                        DecisionRecord.repository_id == repo.id,
+                        await servable_rows(session),
                     )
                 )
                 extra_data["decisions"] = [

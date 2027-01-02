@@ -967,7 +967,7 @@ def test_unclaimed_compilation_unit_is_low_tier_with_its_basis() -> None:
     assert unit.reason == "No build file lists this source file"
     assert "No build file" in unit.evidence[0]
     # A header keeps the ordinary importer basis.
-    assert by_path["src/orphan.h"].reason == "File has no importers (in_degree=0)"
+    assert by_path["src/orphan.h"].reason == "No file was found that imports this one"
 
 
 def test_unreal_rules_files_are_never_dead() -> None:

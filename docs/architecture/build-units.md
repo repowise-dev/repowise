@@ -216,7 +216,9 @@ local stores. Migration `0164_build_unit_facts` adds `build_units.facts_json`:
   the last build that read them.
 - **Replaced whole.** `replace_build_units` deletes the repository's rows in
   each table and bulk-inserts the new index, so a deleted file or a removed
-  workspace member leaves no row and no separate prune is needed.
+  workspace member leaves no row and no separate prune is needed. The
+  three tables change together or not at all, and an update that failed to
+  write them covers its commits again next time.
 - **A failed reader keeps its rows.** For each ecosystem in
   `failed_ecosystems`, the stored units of that ecosystem are read back and
   merged in place of whatever the fallback produced at their roots. Kept file

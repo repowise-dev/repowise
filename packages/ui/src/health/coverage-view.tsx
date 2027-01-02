@@ -259,6 +259,7 @@ function CoverageBody({
         };
         const dependents = num(d.dependents_count);
         if (dependents != null) entry.dependents_count = dependents;
+        if (typeof d.dependents_of === "string") entry.dependents_of = d.dependents_of;
         if (cov?.health_score != null) entry.health_score = cov.health_score;
         return entry;
       }),

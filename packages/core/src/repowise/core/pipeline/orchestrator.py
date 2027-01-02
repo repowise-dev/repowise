@@ -128,6 +128,9 @@ class PipelineResult:
     """Exclude patterns of a walk that left nothing else out and took in no
     submodule or nested repo; None for any other walk (:mod:`.held_files`)."""
 
+    uncommitted_at_start: dict[str, bool] = field(default_factory=dict)
+    """Files not as committed when the run began, and whether each was on disk."""
+
     # Detected tech stack (languages, frameworks, databases, infra).
     # Stored as plain dicts (``{"name", "version", "category"}``) so the
     # persistence layer can serialise without importing the editor_files
@@ -410,6 +413,7 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         generated_pages=run.generated_pages,
         traversal_stats=run.traversal_stats,
         walk_excludes=run.walk_excludes,
+        uncommitted_at_start=run.uncommitted_at_start,
         repo_name=run.repo_path.name,
         file_count=len(parsed_files),
         symbol_count=symbol_count,

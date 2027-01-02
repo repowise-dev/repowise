@@ -20,7 +20,6 @@ from .test_update_store_parity import _INIT, _commit, _git, _invoke, _write
 _READERS = (
     "repowise.core.ingestion.traverser",
     "repowise.core.analysis.decisions.adr",
-    "repowise.core.analysis.decisions.extractor",
     "repowise.core.analysis.decisions.source_files",
     "repowise.core.generation.concept_tree.vocabulary",
     "repowise.core.generation.flow_entries",

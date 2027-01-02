@@ -12,7 +12,7 @@ from httpx import AsyncClient
 
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
-from repowise.core.persistence.models import DecisionAlias
+from repowise.core.persistence.models import DecisionAlias, DecisionRecord
 from tests.unit.server.conftest import create_test_repo
 
 
@@ -281,3 +281,27 @@ async def test_confirm_with_a_reason_accepts_and_stores_it(client: AsyncClient, 
     body = resp.json()
     assert body["status"] == "active"
     assert body["rationale"] == "Reviewers read the fix in place."
+
+
+@pytest.mark.asyncio
+async def test_a_decision_mined_from_a_private_file_can_only_be_retired(
+    client: AsyncClient, app
+) -> None:
+    repo = await create_test_repo(client)
+    decision_id = await _seed_decision(app.state.session_factory, repo["id"])
+    async with get_session(app.state.session_factory) as session:
+        rec = await session.get(DecisionRecord, decision_id)
+        text = rec.decision
+        rec.source, rec.evidence_file = "inline_marker", "deploy/prod.env"
+    url = f"/api/repos/{repo['id']}/decisions"
+
+    assert (await client.get(f"{url}/{decision_id}")).status_code == 404
+    edit = await client.patch(f"{url}/{decision_id}", json={"affected_files": ["a.py"]})
+    assert edit.status_code == 404
+    assert decision_id not in (await client.get(f"{url}/graph")).text
+
+    resp = await client.patch(f"{url}/{decision_id}", json={"status": "dismissed"})
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "dismissed"
+    assert resp.json()["title"] == ""
+    assert text not in resp.text

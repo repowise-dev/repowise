@@ -161,6 +161,10 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   finishes the job. The mark is set when the repository is indexed, so a plan
   ranked live is not marked.
 
+- Java exceptions: the helper's header repeats the host's `throws` types and
+  adds the checked ones a `try` around the lines catches, since the lines may
+  throw them. A note says which were added, and to leave out what the lines do
+  not throw.
 - Language refusals: a TypeScript span is not offered when the helper would
   lose a narrowing the span relies on (`if (!tc.result) continue;` before
   `tc.result.id`), or would assign an outer name without taking or returning
@@ -174,7 +178,10 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   (`by_ref_lost`), or when it awaits and its helper would take or return a
   `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`). A C or C++ span is not
   offered when it takes `sizeof` of a local array the helper would receive as
-  a parameter, where the array is only a pointer (`array_decays`).
+  a parameter, where the array is only a pointer (`array_decays`). A Java span
+  is not offered when its helper would take or return a name a pattern
+  declares (`o instanceof String s`), since elsewhere in the method the same
+  name can be a field (`pattern_variable`).
 - COBOL (`extract_paragraph.py`): the span moves into a new paragraph that the
   host `PERFORM`s, with no parameters or returns, since paragraphs share
   WORKING-STORAGE. A span is whole statements at one nesting level with their

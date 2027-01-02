@@ -40,16 +40,19 @@ def seen(monkeypatch):
             return DecisionExtractionReport(total_found=0, decisions=[], by_source={})
 
         async def scan_inline_markers(self, *, restrict_to_files):
+            assert restrict_to_files == ["new.py"]
             return []
 
         async def rescan_adrs(self, changed_files):
+            assert changed_files == ["new.py"]
             return []
 
     monkeypatch.setattr(extractor_mod, "DecisionExtractor", _Extractor)
     monkeypatch.setattr(extractor_shim, "DecisionExtractor", _Extractor)
     monkeypatch.setattr(evolution, "commits_in_range", lambda *_a: {"bbbb2222"})
 
-    def _evolution(*_a, provider, **_k):
+    def _evolution(_repo, file_diffs, *_a, provider, **_k):
+        assert [diff.path for diff in file_diffs] == ["new.py"]
         calls.append(("evolution", provider))
         return None
 
@@ -71,7 +74,11 @@ def _run(tmp_path: Path, cfg: dict):
         config=SimpleNamespace(git_changed=True, traversal_changed=False, generation_changed=False),
         git_meta_map={"new.py": {"significant_commits_json": '[{"sha": "bbbb2222"}]'}},
         graph_builder=SimpleNamespace(graph=lambda: None),
-        file_diffs=[SimpleNamespace(path="new.py", status="modified")],
+        # The second is there for a repair, which no pass may ask a model about.
+        file_diffs=[
+            SimpleNamespace(path=path, status="modified") for path in ("new.py", "repaired.py")
+        ],
+        repair_only=frozenset({"repaired.py"}),
         parsed_files=[],
         source_map={"new.py": ""},
         degraded=[],
@@ -110,6 +117,7 @@ def test_update_mining_on_hands_every_pass_the_provider(tmp_path, seen):
 
     run, _ = _run(tmp_path, {"decisions": {"update_mining": True}})
     assert run.docs.git_history_remined is True
+    assert run.degraded == []
     names = [name for name, p in seen if p is not None]
     # Re-run, new-history mining, marker rescan, ADR re-read, and evolution.
     assert names.count("extractor") == 4

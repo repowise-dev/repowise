@@ -350,6 +350,16 @@ def test_a_url_a_shell_would_read_is_not_put_in_the_printed_command(tmp_path, ur
     assert f"requests to {url}, which" in message
 
 
+def test_a_key_inside_an_address_is_not_printed(tmp_path):
+    made_up = "sk-madeup1234567890abcd"
+    for url in (f"https://gw.example/v1?api_key={made_up}", f"https://gw.example/{made_up}/v1"):
+        repo = _repo(tmp_path, f"provider: ollama\nollama:\n  base_url: '{url}'\n")
+        with pytest.raises(resolve.UntrustedBaseUrlError) as info:
+            llm_provider_kwargs(resolve_llm(repo), repo)
+        assert made_up not in str(info.value)
+        assert "`repowise config set ollama.base_url <url>`" in str(info.value)
+
+
 def test_keyless_loopback_and_environment_urls_need_no_confirmation(tmp_path, monkeypatch):
     repo = _repo(tmp_path, "provider: ollama\nollama:\n  base_url: http://127.0.0.1:11434\n")
     assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "http://127.0.0.1:11434"

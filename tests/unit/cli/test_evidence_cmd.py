@@ -21,6 +21,7 @@ from repowise.core.persistence.models import (
     EvidenceRun,
     EvidenceSymbolCost,
     FunctionFact,
+    GraphNode,
     HealthFileMetric,
     Repository,
     SymbolHotness,
@@ -294,6 +295,8 @@ def test_a_profile_stamps_lineage_and_body_and_rebuilds_hotness(indexed) -> None
         (await session.get(Repository, "r1")).head_commit = head
         session.add(FunctionFact(repository_id="r1", symbol_id="src/app.py::build",
                                  body_digest="d" * 32, lineage_id="L" * 16))
+        session.add(GraphNode(repository_id="r1", node_id="src/app.py::build",
+                              node_type="symbol"))
 
     _db(root, at_head)
     result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",
@@ -630,6 +633,21 @@ def test_a_mostly_unmapped_file_stores_nothing_unless_allowed(indexed) -> None:
     assert allowed.exit_code == 0
     (run,), _ = _stored(root)
     assert run.mapping_partial is True
+
+
+def test_statements_the_index_never_looked_for_are_not_blamed_on_the_file(indexed) -> None:
+    root, head = indexed
+    path = root / "queries.json"
+    path.write_text(json.dumps({
+        "format": "repowise-evidence-v1", "kind": "query_count",
+        "queries": [{"scope": {"kind": "test", "id": "t1"}, "query": "select 1",
+                     "statement_fp": "0123456789abcdef", "count": 1}],
+    }))
+    result = _add(str(path), "--workload", "w", "--class", "unit_test", "--commit", head)
+    assert result.exit_code == 1
+    said = " ".join(result.output.split())
+    assert "Run `repowise update`" in said and "Nothing was stored." in said
+    assert "--allow-partial" not in said and "relative to the repository root" not in said
 
 
 def test_a_file_over_the_size_cap_is_refused_before_it_is_read(indexed) -> None:

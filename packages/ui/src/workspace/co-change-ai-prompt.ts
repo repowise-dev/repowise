@@ -1,6 +1,6 @@
 /**
  * Agent prompts for cross-repo co-changes: one file pair, and one repository
- * pair with its strongest file pairs as evidence.
+ * pair with its first file pairs as evidence.
  *
  * Same shape as the health and contract builders (role, evidence, tasks,
  * constraints, what to hand back). Co-change is a work pattern read from git
@@ -22,8 +22,9 @@ import {
 import type { WorkspaceCoChangeEntry } from "@repowise-dev/types/workspace";
 import {
   gapPhrase,
-  hiddenCouplingSentence,
+  noContractSentence,
   MAX_COMMIT_PAIRS,
+  mayBeCoincidence,
   SESSION_WINDOW_HOURS,
   capRule,
   type CoChangeCaps,
@@ -110,7 +111,7 @@ function structureLine(pair: WorkspaceCoChangeEntry, s: CoChangeStructureFacts |
       .join("; ");
     return `Declared link: these files are joined by ${s.pairLinks.length === 1 ? "a contract" : `${s.pairLinks.length} contracts`}: ${ids}. The co-change is at least partly explained; judge whether the contract is the right shape.`;
   }
-  return `Declared link: **none**. ${hiddenCouplingSentence(pair, s, (r) => `\`${r}\``)}`;
+  return `Declared link: **none**. ${noContractSentence(pair, s, (r) => `\`${r}\``)}`;
 }
 
 function commitLine(c: NearbyCommitPair, pair: WorkspaceCoChangeEntry): string {
@@ -157,7 +158,7 @@ export function buildCoChangePairAiPrompt({
           "",
           bulletList(shownCommits.map((c) => commitLine(c, pair))),
           "",
-          "Reconstructed from each file's recent significant commits: the miner does not record which sessions it counted, so some may be missing.",
+          "Reconstructed from each file's recent significant commits. Shared sessions are counted, but the commits that formed them are not recorded, so some may be missing.",
           "",
         ])
       : "",
@@ -172,7 +173,9 @@ export function buildCoChangePairAiPrompt({
     ...closingSections(
       [
         "**Diagnose before changing.** Name the shared concept and cite the lines on both sides before proposing anything.",
-        "**When you edit either file, check the other in the same change.** Until the coupling is removed, a change to one is half a change.",
+        ...(structure?.pairLinks.length === 0 && mayBeCoincidence(pair)
+          ? []
+          : ["**When you edit either file, check the other in the same change.** Until the coupling is removed, a change to one is half a change."]),
         "Keep the contract between the repositories stable. Do not move code across a repository boundary without saying why the boundary is wrong.",
         "Preserve behavior. Add or update a test or check that fails when the two drift apart.",
         "If the evidence turns out to be coincidence (unrelated work in one sitting), say so and stop.",
@@ -195,7 +198,7 @@ export function buildCoChangePairAiPrompt({
 export interface BuildCoChangeRepoPairPromptOptions {
   repo1: string;
   repo2: string;
-  /** Every file pair shown for this repository pair; ranked here by strength. */
+  /** Every file pair shown for this repository pair, in the order of the page. The prompt keeps it. */
   pairs: WorkspaceCoChangeEntry[];
   flavor?: AiPromptFlavor;
   /** Which cap trimmed the mined pairs, when the server says. */
@@ -229,7 +232,8 @@ export function buildCoChangeRepoPairAiPrompt({
   flavor = "generic",
   caps,
 }: BuildCoChangeRepoPairPromptOptions): string {
-  const ranked = pairs.slice().sort((a, b) => b.strength - a.strength || b.frequency - a.frequency);
+  const ranked = pairs; // in the order of the page
+  const strongest = ranked.reduce((s, p) => Math.max(s, p.strength), 0);
   const shown = ranked.slice(0, MAX_PROMPT_PAIRS);
   const hidden = ranked.length - shown.length;
   const latest = ranked.reduce((d, p) => (p.last_date > d ? p.last_date : d), "");
@@ -253,12 +257,12 @@ export function buildCoChangeRepoPairAiPrompt({
     bulletList([
       `Repositories: \`${repo1}\` and \`${repo2}\``,
       `File pairs: **${ranked.length}**${capped ? ` (${rule}, so there are likely more)` : ""}`,
-      ranked[0] ? `Strongest pair: ${pct(ranked[0].strength)}` : null,
+      ranked[0] ? `Strongest pair: ${pct(strongest)}` : null,
       latest ? `Latest shared session: ${latest.slice(0, 10)}` : null,
       "Source: repowise cross-repo co-change mining over git history. Treat it as a lead.",
     ]),
     "",
-    "## Strongest file pairs",
+    "## File pairs, most shared sessions first, tests and docs last",
     "",
     shown
       .map(

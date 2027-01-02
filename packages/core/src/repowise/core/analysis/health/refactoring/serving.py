@@ -20,8 +20,10 @@ from repowise.core.analysis.health import queue_rules
 from repowise.core.analysis.health.effort import EFFORT_ORDER
 from repowise.core.analysis.health.queue_rules import Facet, FilterRule, SortKeys
 from repowise.core.analysis.health.rows import detail_map, field
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 from .commands import stored_runs
+from .models import shown_evidence
 from .recommendations import _loads_dict
 
 # ``refactoring_view`` predates the opportunity. Both old values keep working
@@ -482,6 +484,8 @@ def serialize(
     for key in ("file_nloc", "dependents"):
         if isinstance(details.get(key), int):
             payload[key] = details[key]
+    if "dependents" in payload and (unit := REGISTRY.import_unit(field(row, "file_path") or "")):
+        payload["dependents_of"] = unit
     if details.get("leaves_above_bar"):
         payload["leaves_above_bar"] = details["leaves_above_bar"]
     if steps_limit is not None:
@@ -556,7 +560,7 @@ def plan_payload(row: Any) -> dict[str, Any]:
         "line_start": field(row, "line_start"),
         "line_end": field(row, "line_end"),
         "plan": _loads_dict(field(row, "plan_json")),
-        "evidence": _loads_dict(field(row, "evidence_json")),
+        "evidence": shown_evidence(_loads_dict(field(row, "evidence_json"))),
         "blast_radius": _loads_dict(field(row, "blast_radius_json")),
         "impact_delta": field(row, "impact_delta"),
         "effort_bucket": field(row, "effort_bucket"),

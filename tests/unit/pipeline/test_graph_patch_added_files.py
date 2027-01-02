@@ -407,3 +407,18 @@ def test_a_file_only_the_patched_build_opens_rebuilds() -> None:
     assert _opened_verdict(builder, {"a.py"}) is None
     assert "conf/x.cfg" in _opened_verdict(builder, {"a.py", "conf/x.cfg"}).refusal
     assert "Conf/x.cfg" in _opened_verdict(builder, {"Conf/x.cfg"}).refusal
+
+
+def test_a_script_without_an_extension_counts_under_its_name(tmp_path: Path) -> None:
+    """A type is looked up by file name, and a second file of the name leaves it undecided."""
+    tree = {
+        **_TS,
+        "src/show.ts": "export function show(w: Widget) { return w.id; }\n",
+        "tool/main.py": "print(1)\n",
+    }
+    repo = PatchedRepo(tmp_path, tree)
+    for step in ({**tree, "bin/widget": "#!/usr/bin/env python3\nprint(2)\n"}, tree):
+        plan, wrong, moved = repo.update(step)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+        assert "src/show.ts" in moved

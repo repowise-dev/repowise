@@ -7,7 +7,7 @@ import { cn } from "../lib/cn";
 import { formatNumber } from "../lib/format";
 import { splitPath } from "../lib/path-parts";
 import { riskySpots, type Reach } from "./blast-map-model";
-import { missingPartners, missingPartnersTotal, ownerName } from "./blast-prompt-input";
+import { missingPartners, missingPartnersTotal, ownerEmails, ownerName } from "./blast-prompt-input";
 import { ACTION, DIM, H3, HealthText, INK, NameBreaks, PathRef, SECTION, useShowAll, type Href } from "./review-parts";
 import { count } from "./review-status";
 import type { ReachResult } from "./use-reach";
@@ -75,15 +75,16 @@ function spotRows(reach: Reach, fileHref: Href) {
 function ownerRows(result: ReachResult, changed: number) {
   const of = result.changed_owners;
   const people = of
-    ? of.map((o) => ({ email: o.email, name: ownerName(o), why: `owns ${formatNumber(o.files)} of the ${count(changed, "changed file")}` }))
-    : result.recommended_reviewers.map((r) => ({ email: r.email, name: ownerName(r), why: "owns code that depends on this" }));
+    ? of.map((o) => ({ owner: o, name: ownerName(o), why: `owns ${formatNumber(o.files)} of the ${count(changed, "changed file")}` }))
+    : result.recommended_reviewers.map((r) => ({ owner: r, name: ownerName(r), why: "owns code that depends on this" }));
   return people.map((p) => ({
-    key: p.email,
+    key: p.owner.email,
     body: (
       <>
-        <span className={INK} title={p.email}>
+        <span className={INK} title={ownerEmails(p.owner)}>
           {p.name}
         </span>{" "}
+        {p.owner.other_emails?.length ? <span className={DIM}>({ownerEmails(p.owner)}) </span> : null}
         {p.why}
       </>
     ),

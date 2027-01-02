@@ -19,6 +19,7 @@ from pathlib import PurePosixPath
 
 import structlog
 
+from ..ingestion.languages.registry import REGISTRY
 from ..support_paths import DOC_EXTENSIONS
 from .concept_tree.vocabulary import HouseTerm
 from .house_vocabulary import SelectedTerm, cell, clamp, select_terms
@@ -85,7 +86,7 @@ def build_package_table(package_stats: list[dict]) -> str | None:
         "|---|---|---|---|",
     ]
     for pkg in package_stats:
-        langs = ", ".join(pkg.get("languages") or []) or "—"
+        langs = ", ".join(REGISTRY.display_name(tag) for tag in pkg.get("languages") or []) or "—"
         lines.append(f"| {pkg['name']} | `{pkg['path']}` | {pkg.get('files', 0)} | {langs} |")
     log.debug("overview_package_table_built", packages=len(package_stats))
     return "\n".join(lines)

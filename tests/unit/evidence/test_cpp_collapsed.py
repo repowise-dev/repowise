@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from repowise.core.evidence.profile_formats import profile_formats
@@ -237,11 +239,7 @@ def test_a_vendored_copy_makes_a_name_ambiguous_but_is_never_chosen() -> None:
     symbols = _symbols()
     copy = next(s for s in symbols["src/tree.cpp"] if s.name == "sHelper")
     vendored = "third_party/lib/helper.cpp"
-    symbols[vendored] = [
-        copy.__class__(
-            **{**copy.__dict__, "file_path": vendored, "symbol_id": f"{vendored}::sHelper"}
-        )
-    ]
+    symbols[vendored] = [replace(copy, file_path=vendored, symbol_id=f"{vendored}::sHelper")]
     lines = {
         **{k: v.decode().splitlines() for k, v in SOURCES.items()},
         vendored: SOURCES["src/tree.cpp"].decode().splitlines(),

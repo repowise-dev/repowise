@@ -5,7 +5,7 @@ from __future__ import annotations
 from tree_sitter import Node
 
 from ...models import HeritageRelation
-from ...type_names import bare_type_name
+from ...type_names import bare_type_name, qualified_spelling
 from ..helpers import node_text
 
 
@@ -24,6 +24,7 @@ def _impl_relation(def_node: Node, line: int, src: str, out: list[HeritageRelati
                 parent_name=trait_name,
                 kind="trait_impl",
                 line=line,
+                written=qualified_spelling(node_text(trait_node, src)),
             )
         )
 
@@ -69,6 +70,7 @@ def _emit_bounds(
                     parent_name=parent,
                     kind="extends",
                     line=line,
+                    written=qualified_spelling(node_text(child, src)),
                 )
             )
 

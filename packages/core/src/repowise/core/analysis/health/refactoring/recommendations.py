@@ -38,6 +38,7 @@ from repowise.core.analysis.test_reach.model import (
     rank_reaching,
 )
 from repowise.core.code_origin import ship_rank
+from repowise.core.ingestion.cohesion import ReferenceKind
 from repowise.core.ingestion.resolution_basis import RETIRED_GUESSES
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.core.perf_measure import verify_measure
@@ -45,7 +46,7 @@ from repowise.core.test_paths import is_test_support_path, names_test_for, paire
 
 from .annotations import PlanAnnotations, partner_rows
 from .commands import TestRuns, commands_for_tests, keeps_runs, plan_runs
-from .models import RefactoringSuggestion
+from .models import RefactoringSuggestion, shown_evidence
 from .render import list_plan
 
 RecommendationView = Literal["canonical", "file_spread"]
@@ -186,13 +187,37 @@ def blast_size(suggestion: RefactoringSuggestion) -> int:
     return max(counts, default=max(0, len(affected_files(suggestion)) - 1))
 
 
+#: The plans whose ``callers`` is :func:`callers_of_files`. Move Method counts its method's own.
+SUMMED_CALLERS: frozenset[str] = frozenset({"extract_helper", "break_cycle"})
+
+
+def callers_of_files(blast: Mapping[str, Any], dependents: Mapping[str, float]) -> int | None:
+    """The users of the files a plan changes, summed. ``None`` when it names no file."""
+    files = _string_list(blast.get("files"))
+    return sum(int(dependents.get(path, 0.0) or 0.0) for path in files) if files else None
+
+
+def users_now(
+    refactoring_type: str, file_path: str, blast: Mapping[str, Any], dependents: Mapping[str, float]
+) -> dict[str, int]:
+    """The counts of users in *blast* that *dependents* answers, as they are now."""
+    if refactoring_type == "extract_class":
+        return {"dependents_count": int(dependents.get(file_path, 0.0) or 0.0)}
+    if refactoring_type not in SUMMED_CALLERS:
+        return {}
+    callers = callers_of_files(blast, dependents)
+    return {} if callers is None else {"callers": callers}
+
+
 def enrich_blast_radius(suggestion: RefactoringSuggestion, centrality: Mapping[str, float]) -> None:
     """Preserve the legacy caller rollup while centrality has one owner."""
     blast = dict(suggestion.blast_radius or {})
-    if "callers" not in blast and "dependents_count" not in blast:
-        files = _string_list(blast.get("files"))
-        if files:
-            blast["callers"] = sum(int(centrality.get(path, 0.0) or 0.0) for path in files)
+    if (
+        "callers" not in blast
+        and "dependents_count" not in blast
+        and (callers := callers_of_files(blast, centrality)) is not None
+    ):
+        blast["callers"] = callers
     suggestion.blast_radius = blast
 
 
@@ -351,6 +376,9 @@ class ValidationEvidence:
     ``symbols`` is each file's symbol ids with their line spans, ``symbol_reach``
     how close each test gets to a symbol, and ``imports`` the names each test
     imports from a file. Empty, the order falls back to name and directory.
+    ``import_kinds`` is how a test's code refers to each of those names, and to
+    the file under ``""``, for the words of a reason only: a test in ``imports``
+    and not here has just a framework link.
     ``function_tests`` is each mapped function's nearest test functions
     (``function_facts.tests_json``); an absent id was never mapped.
     ``hubs`` are the files no reach walk passes through (:func:`hub_files`), and
@@ -363,6 +391,9 @@ class ValidationEvidence:
     symbols: Mapping[str, Sequence[SymbolSpan]] = field(default_factory=dict)
     symbol_reach: Mapping[str, Mapping[str, ReachDistance]] = field(default_factory=dict)
     imports: Mapping[str, Mapping[str, frozenset[str]]] = field(default_factory=dict)
+    import_kinds: Mapping[str, Mapping[str, Mapping[str, ReferenceKind]]] = field(
+        default_factory=dict
+    )
     function_tests: Mapping[str, tuple[MappedTest, ...]] = field(default_factory=dict)
     hubs: frozenset[str] = frozenset()
     siblings: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -529,10 +560,14 @@ def _test_reason(
     named_import: str | None,
     reach: ReachDistance | None,
     imported: frozenset[str] | None,
+    kinds: Mapping[str, ReferenceKind],
     named: bool,
     shared: list[str],
 ) -> str:
-    """The strongest single piece of evidence, in the order the key ranks it."""
+    """The strongest single piece of evidence, in the order the key ranks it.
+
+    Empty when only a framework links the two: the test may never name the file.
+    """
     if hits:
         return f"covers {_line_span(hits)}" if lines is not None else f"covers {name}"
     if edited:
@@ -542,15 +577,20 @@ def _test_reason(
         suffix = f" from {callers} test functions" if callers > 1 else ""
         return f"calls {_symbol_label(nearest[2])}{suffix}"
     if named_import is not None:
-        return f"imports {_symbol_label(named_import)}"
+        # An import names the class, never its method.
+        owner = _symbol_label(named_import).split(".", 1)[0]
+        if owner in kinds:
+            return f"{kinds[owner]} {owner}"
     if nearest is not None:
         return f"reaches {_symbol_label(nearest[2])} in {nearest[0]} calls"
     if reach is not None:
         return f"calls into {name}" if reach.hops == 1 else f"reaches {name} in {reach.hops} calls"
-    if imported is not None:
-        return f"imports {name.rsplit('.', 1)[0]}"
+    if "" in kinds:
+        return f"{kinds['']} {name.rsplit('.', 1)[0]}"
     if named:
         return f"named for {name}"
+    if imported is not None:
+        return ""
     if shared:
         return f"shares {'/'.join(shared)}"
     return f"reaches {name}"
@@ -581,6 +621,7 @@ def _rank_target_tests(
     name = target.name
     file_reach = reached.reach if reached is not None and reached.reach else {}
     imports = evidence.imports.get(file_path, {})
+    import_kinds = evidence.import_kinds.get(file_path, {})
     out: dict[str, RankedTest] = {}
     for label in labels:
         path = label.split("::", 1)[0]
@@ -639,6 +680,7 @@ def _rank_target_tests(
                 named_import=named_import,
                 reach=reach,
                 imported=imported,
+                kinds=import_kinds.get(path, {}),
                 named=named,
                 shared=shared,
             ),
@@ -974,7 +1016,7 @@ def build_validation_plan(
         )
     else:
         shown = ordered_tests[:cap]
-        reasons = {test: best[test][1] for test in shown}
+        reasons = {test: reason for test in shown if (reason := best[test][1])}
         commands = commands_for_tests(
             shown, total=aggregate_total, runs=facts.test_runs
         )
@@ -1164,7 +1206,7 @@ class Recommendation:
             "line_end": suggestion.line_end,
             # Rendered texts stay on detail (:meth:`detail_dict`).
             "plan": list_plan(suggestion.plan or {}),
-            "evidence": suggestion.evidence or {},
+            "evidence": shown_evidence(suggestion.evidence or {}),
             "impact_delta": round(float(suggestion.impact_delta or 0.0), 3),
             "effort_bucket": suggestion.effort_bucket,
             "blast_radius": suggestion.blast_radius or {},

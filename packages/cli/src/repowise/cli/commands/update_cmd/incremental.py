@@ -12,6 +12,7 @@ from typing import Any
 
 from repowise.cli.helpers import console, run_async
 from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.redaction import redact_secrets
 
 
 def _build_update_vector_store(
@@ -45,7 +46,7 @@ def _build_update_vector_store(
         return build_vector_store(repo_path, embedder, summaries=summaries)
     except Exception as exc:
         if degraded is not None:
-            degraded.append(f"Decision vector store: {type(exc).__name__}: {exc}")
+            degraded.append(f"Decision vector store: {type(exc).__name__}: {redact_secrets(str(exc))}")
         if required:
             raise
         return None
@@ -297,6 +298,13 @@ def _load_stored_file_signals(repo_path: Any) -> dict[str, Any] | None:
     return run_async(load_stored_file_signals(repo_path, log=console.print))
 
 
+def _load_unanswered_doc_names(repo_path: Any) -> dict[str, int] | None:
+    """The names in documents the last run could not look up."""
+    from repowise.core.pipeline.incremental import load_unanswered_doc_names
+
+    return run_async(load_unanswered_doc_names(repo_path, log=console.print))
+
+
 def _load_stored_performance_callers(repo_path: Any, file_diffs: list[Any]) -> set[str] | None:
     """Old-side caller evidence for changed/deleted performance sinks."""
     from repowise.core.pipeline.incremental import load_stored_performance_callers
@@ -320,6 +328,8 @@ def _run_partial_analysis(
     stored_file_signals: dict[str, Any] | None = None,
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
+    health: bool = True,
+    measured: set[str] | None = None,
     base_ref: str | None = None,
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
@@ -332,12 +342,26 @@ def _run_partial_analysis(
     """
     from repowise.core.pipeline.incremental import (
         load_stored_coverage_map,
+        load_stored_model_reads,
         run_partial_analysis,
     )
 
-    # Same row as the caller's stored reads: the table accumulates repeats.
-    with timed(timings, "analysis.stored_reads"):
-        coverage_map = run_async(load_stored_coverage_map(repo_path, log=console.print))
+    coverage: dict[str, Any] = {}
+    # Only health reads these, and a re-score of every file reads the reports itself.
+    if health:
+        # Same row as the caller's stored reads: the table accumulates repeats.
+        with timed(timings, "analysis.stored_reads"):
+            coverage["coverage_map"], coverage["coverage_moved"] = run_async(
+                load_stored_coverage_map(
+                    repo_path,
+                    indexed={pf.file_info.path for pf in parsed_files},
+                    added=any(diff.status in ("added", "renamed") for diff in file_diffs),
+                    log=console.print,
+                )
+            )
+            coverage["stored_model_reads"] = run_async(
+                load_stored_model_reads(repo_path, log=console.print)
+            )
     return run_partial_analysis(
         repo_path,
         graph_builder,
@@ -350,10 +374,12 @@ def _run_partial_analysis(
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
         stored_file_signals=stored_file_signals,
-        coverage_map=coverage_map,
+        **coverage,
         log=console.print,
         timings=timings,
         dead_code=dead_code,
+        health=health,
+        measured=measured,
         base_ref=base_ref,
     )
 
@@ -366,6 +392,7 @@ def _run_doc_drift_partial(
     timings: PhaseTimings | None = None,
     base_ref: str | None = None,
     file_diffs: Sequence[Any] = (),
+    unanswered_names: dict[str, int] | None,
 ) -> Any | None:
     """Re-check the repo's markdown against the tree. Delegates to core."""
     from repowise.core.pipeline.incremental import DocDriftUpdate, run_doc_drift_partial
@@ -376,5 +403,5 @@ def _run_doc_drift_partial(
         repo_path=repo_path,
         log=console.print,
         timings=timings,
-        update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs),
+        update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs, unanswered_names),
     )

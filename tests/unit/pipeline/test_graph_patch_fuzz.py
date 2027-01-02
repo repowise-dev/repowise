@@ -37,6 +37,9 @@ _REBUILT = {
 #: across files. One that starts to must also make the planner see it.
 _UNREAD = {
     "c": {"return_type", "initialiser"},
+    # A field of a class in a component's script types no receiver.
+    "svelte": {"field_type"},
+    "astro": {"field_type"},
 }
 
 #: Languages whose engine reads what a function without a written return gives back

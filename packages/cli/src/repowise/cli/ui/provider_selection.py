@@ -316,18 +316,17 @@ def confirm_address(console: Console, refusal: UntrustedBaseUrlError) -> bool:
     console means nobody to ask, so the answer is no.
     """
     from repowise.cli._stdio import stdin_is_console
-    from repowise.core.providers.llm.resolve import trust_base_url
+    from repowise.core.providers.llm.resolve import displayed_url, trust_base_url
 
     if not stdin_is_console():
         return False
-    shown = refusal.url if refusal.url.isprintable() else repr(refusal.url)
     console.print()
     console.print(
         f"  The settings of {escape(str(refusal.repo_path))} send {refusal.provider} requests, "
         "with your code and API key, to this address:",
         soft_wrap=True,
     )
-    console.print(f"  [{VALUE}]{escape(shown)}[/]", soft_wrap=True)
+    console.print(f"  [{VALUE}]{escape(displayed_url(refusal.url))}[/]", soft_wrap=True)
     if not click.confirm("  Use this address?", default=False):
         return False
     trust_base_url(refusal.repo_path, refusal.url)

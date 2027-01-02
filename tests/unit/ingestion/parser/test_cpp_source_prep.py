@@ -12,6 +12,7 @@ from repowise.core.ingestion.lang_helpers.source_prep import (
     prepare_cpp_source,
 )
 from repowise.core.ingestion.parser import ASTParser
+from tests.unit._timing import assert_linear_growth
 from tests.unit.ingestion.parser._helpers import _make_file_info
 
 EXPORTED_CLASS = b"""namespace leveldb {
@@ -406,20 +407,19 @@ class TestClassBodyRecovery:
         assert prepare_cpp_source(source) is source
 
     def test_many_class_words_scan_in_linear_time(self) -> None:
-        source = b"class [[a]] " * 20000
-        start = time.perf_counter()
-        prepare_cpp_source(source)
-        assert time.perf_counter() - start < 2.0
+        heads = b"class [[a]] "
+        assert_linear_growth(prepare_cpp_source, heads * 2000, heads * 8000)
 
-    def test_commented_class_head_scans_in_linear_time(self) -> None:
+    def test_commented_class_head_does_not_blow_up(self) -> None:
         # Doc comments after ``class`` used to let a specifier start inside any word.
+        # Each line then doubled the work, so any limit on the CPU time tells.
         source = (
             b"/// class\n"
             + b"///\t\tADD_BASE_CLASS(Bar, Foo) // DO JUST ADD BASE CLASS EVERY TIME\n" * 40
         )
-        start = time.perf_counter()
+        start = time.process_time()
         prepare_cpp_source(source)
-        assert time.perf_counter() - start < 1.0
+        assert time.process_time() - start < 5
 
 
 HEAD_MACRO_METHODS = b"""#define JPH_INLINE inline
@@ -452,9 +452,8 @@ class TestFunctionHeadMacro:
 
     def test_many_head_lines_scan_in_linear_time(self) -> None:
         """A template argument never reaches past its line, so each candidate scans once."""
-        started = time.perf_counter()
-        prepare_cpp_source(b"API Vec<T\n" * 8000)
-        assert time.perf_counter() - started < 1.0
+        head = b"API Vec<T\n"
+        assert_linear_growth(prepare_cpp_source, head * 2000, head * 8000)
 
 
 def test_a_function_template_instantiated_elsewhere_is_blanked() -> None:

@@ -183,6 +183,8 @@ export interface FileDetailGraph {
   symbol_count: number;
   pagerank: number;
   pagerank_percentile: number;
+  /** What an import of this file names instead of it ("package", "module"): `in_degree` is then that unit's. */
+  import_unit?: string | null;
   in_degree: number;
   out_degree: number;
   community_id: number;
@@ -292,7 +294,8 @@ export interface FileDetailResponse {
   wiki_page: FileWikiPageRef | null;
   document_symbols?: DocumentSymbolRef[];
   document_symbol_count?: number;
-  health: FileDetailHealth;
+  /** Null for a file health was never read for, such as a README or a config file. */
+  health: FileDetailHealth | null;
   git: FileDetailGit | null;
   coverage: FileDetailCoverage | null;
   graph: FileDetailGraph | null;

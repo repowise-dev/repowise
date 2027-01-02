@@ -13,6 +13,7 @@ import { SeverityMark } from "../health/severity-mark";
 import type { Severity } from "../health/tokens";
 import { formatDate, formatDateTime, formatNumber } from "../lib/format";
 import { FilePath } from "../shared/file-path";
+import { securityKindLabel } from "./kind-label";
 import { securityLevel, type SecurityLevel } from "./posture";
 import type { SecurityFinding } from "@repowise-dev/types";
 import { RelativeTime } from "../shared/relative-time";
@@ -77,7 +78,7 @@ function FindingLocation({ finding }: { finding: SecurityFinding }) {
   // The file name leads; the directory clips before it, and the tooltip and
   // accessible name keep the whole `path:line`.
   return (
-    <span className="flex min-w-[14rem] max-w-[28rem] items-baseline text-[var(--color-text-primary)]">
+    <span className="flex min-w-[14rem] max-w-[24rem] items-baseline text-[var(--color-text-primary)]">
       <FilePath
         path={finding.file_path}
         line={line}
@@ -93,6 +94,22 @@ function FindingLocation({ finding }: { finding: SecurityFinding }) {
     </span>
   );
 }
+
+/** When the introducing commit landed. A working-tree finding has none, hence the dash. */
+const committedColumn: ResponsiveColumn<SecurityFinding> = {
+  key: "commit_at",
+  header: "Committed",
+  headerClassName: "w-28",
+  priority: 3,
+  render: (f) => (
+    <span
+      className="text-xs tabular-nums text-[var(--color-text-tertiary)]"
+      title={f.commit_at ? formatDateTime(f.commit_at) : undefined}
+    >
+      <RelativeTime date={f.commit_at} fallback="—" />
+    </span>
+  ),
+};
 
 export interface SecurityFindingsTableProps {
   findings: SecurityFinding[];
@@ -134,11 +151,10 @@ export function SecurityFindingsTable({
     if (sev !== "all") items = items.filter((f) => securityLevel(f.severity) === sev);
     if (q) {
       const needle = q.toLowerCase();
-      items = items.filter(
-        (f) =>
-          f.file_path.toLowerCase().includes(needle) ||
-          f.kind.toLowerCase().includes(needle) ||
-          (f.snippet ?? "").toLowerCase().includes(needle),
+      items = items.filter((f) =>
+        [f.file_path, f.kind, securityKindLabel(f.kind), f.snippet ?? ""].some((text) =>
+          text.toLowerCase().includes(needle),
+        ),
       );
     }
     // What to do first: shipped source before tests before docs, then severity.
@@ -148,6 +164,10 @@ export function SecurityFindingsTable({
         LEVEL_RANK[securityLevel(a.severity)] - LEVEL_RANK[securityLevel(b.severity)],
     );
   }, [findings, q, sev]);
+
+  // Only history findings carry an introducing commit: with none, the column is dashes
+  // that push the row's action past the edge.
+  const dated = useMemo(() => findings.some((f) => f.commit_at), [findings]);
 
   const columns = useMemo(() => {
     const cols: ResponsiveColumn<SecurityFinding>[] = [
@@ -166,7 +186,12 @@ export function SecurityFindingsTable({
         key: "kind",
         header: "Kind",
         headerClassName: "w-40",
-        render: (f) => <span className="text-xs text-[var(--color-text-secondary)]">{f.kind}</span>,
+        // The raw kind is what `security.ignore_kinds` takes, so it stays on hover.
+        render: (f) => (
+          <span className="text-xs text-[var(--color-text-secondary)]" title={f.kind}>
+            {securityKindLabel(f.kind)}
+          </span>
+        ),
       },
       {
         key: "snippet",
@@ -181,22 +206,7 @@ export function SecurityFindingsTable({
           </span>
         ),
       },
-      {
-        key: "commit_at",
-        header: "Committed",
-        headerClassName: "w-28",
-        priority: 3,
-        // Only history findings carry an introducing commit; a working-tree
-        // finding has no commit to date, hence the dash.
-        render: (f) => (
-          <span
-            className="text-xs tabular-nums text-[var(--color-text-tertiary)]"
-            title={f.commit_at ? formatDateTime(f.commit_at) : undefined}
-          >
-            <RelativeTime date={f.commit_at} fallback="—" />
-          </span>
-        ),
-      },
+      ...(dated ? [committedColumn] : []),
       {
         key: "detected_at",
         header: "Detected",
@@ -219,7 +229,7 @@ export function SecurityFindingsTable({
       });
     }
     return cols;
-  }, [onGeneratePrompt, promptLabel]);
+  }, [dated, onGeneratePrompt, promptLabel]);
 
   if (findings.length === 0) {
     return (

@@ -37,7 +37,8 @@ from repowise.core.analysis.decisions.policy import (
 from repowise.core.analysis.decisions.scope import resolve_module_nodes
 from repowise.core.analysis.git_cli import _git
 from repowise.core.forges import detect_forge, get_forge
-from repowise.core.fsutils import link_leaves
+from repowise.core.private_paths import is_private_path, servable_path
+from repowise.core.redaction import redact_secrets
 
 from .adr import (
     _ADR_STATUS_MAP,
@@ -549,7 +550,9 @@ class DecisionExtractor:
         return decisions
 
     def _read_adr(self, path: Path) -> tuple[str, str] | None:
-        """An ADR's repo-relative path and its first 50k chars, or None when unreadable."""
+        """An ADR's repo-relative path and its first 50k chars, or None when unreadable or private."""
+        if is_private_path(self._rel_path(path)):
+            return None
         try:
             content = path.read_text(encoding="utf-8", errors="replace")
         except (OSError, UnicodeDecodeError):
@@ -880,8 +883,13 @@ class DecisionExtractor:
         *,
         on_step: Any | None = None,
         enabled_sources: Collection[str] | None = None,
+        timeout: float | None = None,
     ) -> DecisionExtractionReport:
         """Run all capture sources in parallel. LLM failures are caught per-source.
+
+        *timeout* is how many seconds the sources get together. One still
+        running then is stopped and named in ``failures``; the finished ones
+        keep what they found.
 
         *on_step* is an optional callable invoked with the source name as each
         sub-extractor finishes (the names in :data:`SOURCE_NAMES`). Used by the
@@ -898,18 +906,26 @@ class DecisionExtractor:
 
         failures: dict[str, str] = {}
         self._failed_calls.clear()
+        # One moment for all: a source that starts late gets no extra time.
+        deadline = None if timeout is None else asyncio.get_running_loop().time() + timeout
 
         async def _safe_source(name: str, coro_fn: Any) -> list[ExtractedDecision]:
+            limit = asyncio.timeout_at(deadline)
             try:
                 logger.info("decision_extractor.starting", source=name)
-                result = await coro_fn()
+                async with limit:
+                    result = await coro_fn()
                 logger.info("decision_extractor.finished", source=name, count=len(result))
                 return result
             except Exception as exc:
                 # Recorded as well as logged: the CLI pins core logging to
                 # ERROR, so the report is where a failed source shows up.
-                failures[name] = f"{type(exc).__name__}: {exc}"
-                logger.warning("decision_extractor.source_failed", source=name, error=str(exc))
+                if limit.expired():
+                    error = f"stopped at the {timeout:g} s limit"
+                else:
+                    error = f"{type(exc).__name__}: {redact_secrets(str(exc))}"
+                failures[name] = error
+                logger.warning("decision_extractor.source_failed", source=name, error=error)
                 return []
             finally:
                 if on_step:
@@ -978,9 +994,13 @@ class DecisionExtractor:
           No tree walk and no per-file read. Paths are POSIX (``FileInfo.path``),
           matching the graph node keys the neighbour lookup joins against.
         * the tree walk, for callers that pass no ``source_map``.
+
+        A private file is never read.
         """
         if restrict_to_files:
             for rel_path in restrict_to_files:
+                if is_private_path(rel_path):
+                    continue
                 text = self._read_source_text(rel_path)
                 if text is not None:
                     yield rel_path, text
@@ -988,6 +1008,8 @@ class DecisionExtractor:
 
         if self._source_map is not None:
             for rel_path, source in self._source_map.items():
+                if is_private_path(rel_path):
+                    continue
                 yield rel_path, source.decode("utf-8", errors="replace")
             return
 
@@ -1021,8 +1043,8 @@ class DecisionExtractor:
             source = self._source_map.get(rel_path)
             if source is not None:
                 return source.decode("utf-8", errors="replace")
-        abs_path = self._repo_path / rel_path
-        if not abs_path.is_file() or link_leaves(abs_path, self._repo_path):
+        abs_path = servable_path(self._repo_path, rel_path)
+        if abs_path is None or not abs_path.is_file():
             return None
         try:
             return abs_path.read_text(encoding="utf-8", errors="replace")

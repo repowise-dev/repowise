@@ -20,7 +20,7 @@ def _extract_scala_heritage(
     for child in def_node.children:
         if child.type != "extends_clause":
             continue
-        for separator, parent in type_runs(child, src, _SEPARATORS, _SKIP):
+        for separator, parent, written in type_runs(child, src, _SEPARATORS, _SKIP):
             if parent == name:
                 continue
             out.append(
@@ -29,5 +29,6 @@ def _extract_scala_heritage(
                     parent_name=parent,
                     kind="implements" if separator == "with" else "extends",
                     line=line,
+                    written=written,
                 )
             )

@@ -114,17 +114,29 @@ class _Types:
     def sqlalchemy(self, name: str | None) -> str | None:
         """The model's key; None for a name that is not its class name (an
         ``import ... as`` alias): the fix names the class as the file spells it."""
+        if name:
+            self.index.note(self.path, "sqlalchemy", name)
         key = self.index.sqlalchemy_model(self.path, name) if name else None
         return key if key is not None and key.rsplit("::", 1)[-1] == name else None
 
     def django(self, name: str | None) -> str | None:
-        typed = name in self.index.models and name not in self.index.custom_managers
-        return name if typed else None
+        if name:
+            self.index.note(self.path, "django", name)
+        return name if name and self.index.django_model(name) else None
 
-    def relations(self, model: str, orm: str) -> dict[str, Relation]:
-        if orm == "sqlalchemy":
-            return self.index.sqlalchemy_relations(model)
-        return self.index.relations.get(model, {})
+    def relations(self, model: str, orm: str) -> Callable[[str], Relation | None]:
+        """What an attribute of the *model* is, noting which ones the file asks for."""
+        relations = (
+            self.index.sqlalchemy_relations(model)
+            if orm == "sqlalchemy"
+            else self.index.relations.get(model, {})
+        )
+
+        def relation(attr: str) -> Relation | None:
+            self.index.note(self.path, orm, model.rsplit("::", 1)[-1], attr)
+            return relations.get(attr)
+
+        return relation
 
 
 def collect_lazy_loads(
@@ -163,7 +175,10 @@ def _file_hits(
     if info.language != "python":
         return []
     source = read_source(info.abs_path)
-    if source is None or not any(h in source for h in _ITER_HINTS):
+    if source is None:
+        index.note(info.path, "unread")
+        return []
+    if not any(h in source for h in _ITER_HINTS):
         return []
     from ..dataflow.parsing import parse_source  # deferred: dataflow imports perf
 
@@ -736,7 +751,7 @@ def _unsafe_parent(nodes: list[Node], kind: str) -> bool:
 def _is_lazy_access(
     node: Node,
     target: str,
-    relations: dict[str, Relation],
+    relation_of: Callable[[str], Relation | None],
     orm: str,
     loaded: Callable[[str, str], bool],
 ) -> str | None:
@@ -747,7 +762,7 @@ def _is_lazy_access(
     if ident(obj) != target:
         return None
     attr = field_text(node, "attribute")
-    relation = relations.get(attr)
+    relation = relation_of(attr)
     if relation is None or not relation.lazy or relation.orm != orm:
         return None
     if _is_write_target(node) or loaded(attr, relation.kind):
@@ -761,14 +776,14 @@ def _is_lazy_access(
 def _find_access(
     nodes: list[Node],
     target: str,
-    relations: dict[str, Relation],
+    relation_of: Callable[[str], Relation | None],
     orm: str,
     loaded: Callable[[str, str], bool],
 ) -> tuple[Node, str] | None:
     best: tuple[Node, str, tuple[int, int]] | None = None
     for root in nodes:
         for node in walk(root, _SCOPES):
-            attr = _is_lazy_access(node, target, relations, orm, loaded)
+            attr = _is_lazy_access(node, target, relation_of, orm, loaded)
             if attr is None:
                 continue
             pos = (node.start_point[0], node.start_point[1])
@@ -841,18 +856,16 @@ def _loop_hit(
     if typed is None:
         return None
     model, orm = typed
-    relations = scan.types.relations(model, orm)
-    if not relations:
-        return None
+    relation_of = scan.types.relations(model, orm)
     scan_nodes = _scan_scope(loop)
     if not scan_nodes or _target_reassigned(scan_nodes, target):
         return None
     eager_nodes = _eager_candidate_nodes(iterable_expr, fn, loop)
-    access = _find_access(scan_nodes, target, relations, orm, _eager_check(orm, eager_nodes))
+    access = _find_access(scan_nodes, target, relation_of, orm, _eager_check(orm, eager_nodes))
     if access is None:
         return None
     node, attr = access
-    relation = relations[attr]
+    relation = relation_of(attr)
     if relation.orm == "django" and _unsafe_parent(eager_nodes, relation.kind):
         return None
     manager = relation.orm == "django" and relation.kind == "collection"

@@ -125,7 +125,7 @@ def _affinity(function_id: str, selector: str) -> tuple[int, int, str]:
     name = function_id.rsplit("::", 1)[-1].lstrip("_").lower()
     test_name = selector.rsplit("::", 1)[-1].lower()
     names_it = len(name) >= _MIN_NAME_MATCH and name in test_name
-    test_file = PurePosixPath(file_of_symbol(selector)).name
+    test_file = file_of_symbol(selector).rpartition("/")[2]
     return (
         0 if names_it else 1,
         0 if test_file in _paired(file_of_symbol(function_id)) else 1,
@@ -243,6 +243,23 @@ def function_test_map(
     return out
 
 
+def nearest_in_files(tests: Mapping[str, tuple[MappedTest, ...]]) -> dict[str, MappedTest]:
+    """The nearest test of any function of each file. The order of *tests* does not decide."""
+    best: dict[str, tuple[int, str, MappedTest]] = {}
+    for symbol, found in tests.items():
+        if not found:
+            continue
+        path, test = file_of_symbol(symbol), found[0]
+        was = best.get(path)
+        if was is None or test.hops <= was[0]:
+            new = (test.hops, symbol, test)
+            best[path] = min(
+                (new, was) if was else (new,),
+                key=lambda t: (t[0], _affinity(t[1], t[2].selector)),
+            )
+    return {path: test for path, (_, _, test) in best.items()}
+
+
 def encode_tests(tests: Iterable[MappedTest]) -> str:
     """The stored form: ``[[selector, hops], ...]``, compact."""
     return json.dumps([[test.selector, test.hops] for test in tests], separators=(",", ":"))
@@ -256,16 +273,16 @@ def decode_tests(value: str | None) -> tuple[MappedTest, ...] | None:
         rows = json.loads(value)
     except (TypeError, ValueError):
         return None
-    if not isinstance(rows, list):
-        return None
-    return tuple(
-        MappedTest(row[0], row[1])
-        for row in rows
-        if isinstance(row, list)
+    # One row of another shape makes the whole list unknown, not shorter.
+    if not isinstance(rows, list) or not all(
+        isinstance(row, list)
         and len(row) == 2
         and isinstance(row[0], str)
         and isinstance(row[1], int)
-    )
+        for row in rows
+    ):
+        return None
+    return tuple(MappedTest(*row) for row in rows)
 
 
 def encoded_map(tests: Mapping[str, tuple[MappedTest, ...]]) -> dict[str, str]:

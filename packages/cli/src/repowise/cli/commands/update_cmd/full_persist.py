@@ -21,6 +21,7 @@ from repowise.core.pipeline.incremental.persist_index import (
     DOCUMENT_SECTIONS_STEP,
     INDEX_STEPS,
     PLUGIN_RECORDS_STEP,
+    REFACTORING_QUEUE_STEP,
     IncrementalPersist,
     index_doc_sections_fts,
     persist_knowledge_graph,
@@ -342,6 +343,9 @@ CONFIG_REBUILD_CHECK = Step("Config rebuild check", check_config_rebuild, guarde
 
 INDEX_SAVE_STEPS: tuple[Step, ...] = (
     *INDEX_STEPS,
+    # Committed before the pages are written, so it cannot wait for the docs write's
+    # governance pass, which composes again when it moves a finding.
+    REFACTORING_QUEUE_STEP,
     Step("Pages being rewritten", mark_rewritten_pages, guarded=False),
     Step(
         "Dependent page decay",

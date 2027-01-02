@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from repowise.core.analysis.health.effort import effort_bucket
@@ -18,6 +19,7 @@ from repowise.core.analysis.health.worth import (
     worst_after,
 )
 from repowise.core.analysis.next_call import ActionCommand
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 from . import text
 from ._files import _action, _Files, _finish_shaped, _health_gain, _ShapeRank, _size_facts
@@ -37,6 +39,8 @@ from .model import (
     FixConfidence,
     FixEffortEstimate,
     FixFact,
+    FixFirstQueue,
+    FixItem,
     FixSource,
     FixStep,
     FixTarget,
@@ -64,14 +68,13 @@ def _finding_rank(finding: Any, files: _Files) -> _ShapeRank:
         gain=files.gain(finding),
         # Breaking up the whole function takes out its whole CCN.
         ccn_removed=shape.get("ccn", 0) if sized else 0,
+        path=path,
         dependents=deps,
         credited=credited,
     )
 
 
-def _finding_unit(
-    lead: Any, files: _Files, first: FixStep | None, validate: Validate | None
-) -> _Unit:
+def _finding_unit(lead: Any, files: _Files, first: FixStep | None) -> _Unit:
     path = field(lead, "file_path")
     marker = field(lead, "biomarker_type") or ""
     function = field(lead, "function_name")
@@ -112,10 +115,14 @@ def _finding_unit(
                 text.first_sentence(suggestion_for(marker)), (first,) if first else (), False
             ),
             "gain": _health_gain(rank.gain, ceiling=True),
-            "risk": _risk(1, files.dependents(path), function=function is not None),
-            "verify": _verify(
-                validate(path, function, line, field(lead, "line_end")) if validate else None
+            "risk": _risk(
+                1,
+                files.dependents(path),
+                function=function is not None,
+                unit=REGISTRY.import_unit(path),
             ),
+            # Unknown until :func:`with_finding_tests`.
+            "verify": _verify(None),
             "context": files.context(path, function),
             "effort": effort,
             **_finding_plan_fields(led, path, public_id),
@@ -131,6 +138,22 @@ def _finding_unit(
         improves=_one_of(biomarker_dimension(marker), FIX_IMPROVES, "defect"),
         fields=fields,
     )
+
+
+def with_finding_tests(queue: FixFirstQueue, validate: Validate) -> FixFirstQueue:
+    """*queue* with the tests *validate* gives each finding item it lists.
+
+    Apart from the build, so a loader reads tests only for the files listed.
+    """
+
+    def tested(item: FixItem) -> FixItem:
+        if item.kind != "finding":
+            return item
+        at = item.target
+        profile = validate(at.file_path, at.symbol, at.line_start, at.line_end)
+        return replace(item, verify=_verify(profile))
+
+    return replace(queue, items=tuple(map(tested, queue.items)))
 
 
 def _finding_title(

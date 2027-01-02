@@ -50,9 +50,12 @@ _TEMP_SUFFIX = ".pkltmp"
 ORPHAN_TEMP_SECONDS = 3600
 # ``<cache name><token>.pkltmp``, the token 16 hex chars from make_temp_file.
 # Earlier releases wrote ``<cache>.pkl<8 chars>.pkltmp`` (mkstemp) and named the
-# second temp ``<cache name><token>.tmp``, so those orphans go too. Every name
+# second temp ``<cache name><token>.tmp``, so those orphans go too, as does the
+# bare ``<token>.tmp`` of atomic_write_text (``state.json``). Every name
 # needs the writer's token, so a file someone named by hand is left alone.
-_ORPHAN_TEMP_NAME = re.compile(r".+(?:[0-9a-f]{16}|\.pkl[a-z0-9_]{8})\.(?:pkltmp|tmp)")
+_ORPHAN_TEMP_NAME = re.compile(
+    r".+(?:[0-9a-f]{16}|\.pkl[a-z0-9_]{8})\.(?:pkltmp|tmp)|[0-9a-f]{16}\.tmp"
+)
 
 
 def _key_path() -> Path:

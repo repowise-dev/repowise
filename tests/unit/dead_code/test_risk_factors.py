@@ -80,22 +80,22 @@ def test_path_risk_factors(path: str, expected: set[str]) -> None:
 def test_effective_safe_downgrades_risk_file() -> None:
     """A high-confidence config/db file is never effectively safe."""
     # Ordinary high-confidence file → safe.
-    assert effective_safe_to_delete(0.9, "src/dead_module.py", stored_safe=True) is True
+    assert effective_safe_to_delete(0.9, "src/dead_module.py", stored_safe=True, kind="unused_export") is True
     # Same confidence, but a database/environment file → not safe.
     assert (
-        effective_safe_to_delete(0.9, "src/database/environment.db.js", stored_safe=True) is False
+        effective_safe_to_delete(0.9, "src/database/environment.db.js", stored_safe=True, kind="unused_export") is False
     )
 
 
 def test_effective_safe_is_monotonic() -> None:
     """Never upgrades: already-unsafe or low-confidence stays unsafe."""
-    assert effective_safe_to_delete(0.9, "src/foo.py", stored_safe=False) is False
+    assert effective_safe_to_delete(0.9, "src/foo.py", stored_safe=False, kind="unused_export") is False
     assert (
-        effective_safe_to_delete(SAFE_CONFIDENCE_THRESHOLD - 0.01, "src/foo.py", stored_safe=True)
+        effective_safe_to_delete(SAFE_CONFIDENCE_THRESHOLD - 0.01, "src/foo.py", stored_safe=True, kind="unused_export")
         is False
     )
     assert (
-        effective_safe_to_delete(SAFE_CONFIDENCE_THRESHOLD, "src/foo.py", stored_safe=True) is True
+        effective_safe_to_delete(SAFE_CONFIDENCE_THRESHOLD, "src/foo.py", stored_safe=True, kind="unused_export") is True
     )
 
 
@@ -164,4 +164,4 @@ def test_a_service_worker_says_it_is_loaded_at_runtime() -> None:
 def test_effective_safe_downgrades_persisted_service_worker() -> None:
     """Read-time re-derivation, so an index built before this fix is corrected
     without a re-index."""
-    assert effective_safe_to_delete(1.0, "src/sw.js", stored_safe=True) is False
+    assert effective_safe_to_delete(1.0, "src/sw.js", stored_safe=True, kind="unused_export") is False

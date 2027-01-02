@@ -27,9 +27,11 @@ simple synchronous API).
 
 from __future__ import annotations
 
+from typing import Any
+
 from ..complexity.dispatch import judged_ccn, judged_leaves_out
 from ..models import Severity
-from .base import BiomarkerResult, FileContext, shape_details
+from .base import BiomarkerResult, FileContext, shape_details, users_details
 
 
 class BrainMethodDetector:
@@ -50,6 +52,14 @@ class BrainMethodDetector:
             return self._DEPENDENTS_THRESHOLD
         return min(self._DEPENDENTS_THRESHOLD, max(p80, self._CENTRALITY_MIN_FLOOR))
 
+    def gate(self, ctx: FileContext) -> dict[str, Any] | None:
+        """What a finding says of the file's place in the repository, ``None`` when it
+        is not central enough for one."""
+        floor = self._centrality_floor(ctx)
+        if ctx.dependents_count < floor:
+            return None
+        return {**users_details(ctx), "centrality_floor": floor}
+
     @classmethod
     def severity_for(cls, ccn: int, nloc: int) -> Severity | None:
         """The severity a function of this shape earns in a file that already
@@ -65,10 +75,13 @@ class BrainMethodDetector:
         )
 
     def detect(self, ctx: FileContext) -> list[BiomarkerResult]:
-        floor = self._centrality_floor(ctx)
-        if ctx.dependents_count < floor:
+        central = self.gate(ctx)
+        if central is None:
             return []
 
+        unit = central.get("dependents_of") or "file"
+        others = "others" if unit == "file" else "files"
+        used_by = f"in a {unit} used by {ctx.dependents_count} {others}"
         out: list[BiomarkerResult] = []
         for fn in ctx.all_functions:
             judged = judged_ccn(fn)
@@ -96,11 +109,10 @@ class BrainMethodDetector:
                     line_end=fn.end_line,
                     details={
                         **details,
-                        "dependents_count": ctx.dependents_count,
-                        "centrality_floor": floor,
+                        **central,
                         **shape_details(fn),
                     },
-                    reason=f"{reason}, in a file used by {ctx.dependents_count} others",
+                    reason=f"{reason}, {used_by}",
                 )
             )
         return out
