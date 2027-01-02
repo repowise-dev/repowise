@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import Select, func, not_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -953,6 +953,22 @@ async def get_refactoring_summary(
     return await session.get(RefactoringSummary, repository_id)
 
 
+async def _withheld_plans(session: AsyncSession, repository_id: str) -> int:
+    """The live plans the finalizer counted whose type the registry withholds."""
+    from .refactoring import registry_shown_plan
+
+    p = RefactoringSuggestion
+    counted = await session.scalar(
+        select(func.count()).where(
+            p.repository_id == repository_id,
+            p.refactoring_type != _PERF_TYPE,
+            p.status.in_(tuple(_LIVE_PLAN_STATUSES)),
+            not_(registry_shown_plan()),
+        )
+    )
+    return int(counted or 0)
+
+
 async def served_refactoring_rollup(
     session: AsyncSession, repository_id: str, *, include_unverified: bool = False
 ) -> dict[str, Any]:
@@ -962,7 +978,8 @@ async def served_refactoring_rollup(
     The stored counts include what a gate holds back (test files, say) and
     predate triage since the index, so a headline read from them alone names
     more work than any list holds. The plan inventory (``plans_total`` and its
-    evidence, unattached and design shares) stays as the index wrote it.
+    evidence, unattached and design shares) stays as the index wrote it, less
+    the plans the registry withholds.
     """
     from ....analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
     from ....analysis.health.refactoring.serving import UNAVAILABLE, summary_payload
@@ -1015,8 +1032,16 @@ async def served_refactoring_rollup(
         mechanical += int(auto_n or 0)
         judgment += int(judged_n or 0)
     total = by_type.total()
+    # No opportunity claims a withheld plan, so each is in both counts.
+    withheld = await _withheld_plans(session, repository_id)
+    inventory = {
+        key: max(int(payload[key]) - withheld, 0)
+        for key in ("plans_total", "unattached_plans_total")
+        if key in payload
+    }
     return {
         **payload,
+        **inventory,
         "opportunities_total": total,
         # One opportunity is one file's work.
         "files_total": total,

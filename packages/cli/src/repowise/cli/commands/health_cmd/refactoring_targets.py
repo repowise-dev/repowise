@@ -595,10 +595,11 @@ def _render_opportunities_md(opportunities: list[dict], plan_by_id: dict) -> Non
 def _render_unattached_console(plans: list[dict]) -> None:
     """Plans no opportunity claims.
 
-    A file whose only plans are advisory cycles or splits with an unnamed group publishes no opportunity, so without this the CLI
-    would print a smaller number than the analyzer found and call it the
-    total. They are listed as observations, under their own heading, rather
-    than folded back in as work.
+    A file whose only plans are advisory cycles or splits with an unnamed
+    group publishes no opportunity, so without this the CLI would print a
+    smaller number than the analyzer found and call it the total. They are
+    listed as observations, under their own heading, rather than folded back
+    in as work.
     """
     if not plans:
         return

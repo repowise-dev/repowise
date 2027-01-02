@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
+
 import pytest
 
 from repowise.core.analysis.health.refactoring import RefactoringSuggestion, compose_opportunities
@@ -67,3 +70,32 @@ def test_no_opportunity_holds_one_as_step_or_evidence() -> None:
     (opportunity,) = compose_opportunities([_plan("extract_helper"), _plan("extract_method")])
     assert [s.refactoring_type for s in opportunity.steps] == ["extract_method"]
     assert opportunity.evidence == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finalized_before_the_hold", [False, True])
+async def test_the_plan_inventory_leaves_it_out(
+    async_session, monkeypatch, finalized_before_the_hold
+) -> None:
+    from repowise.core.analysis import finding_registry
+    from repowise.core.persistence.crud.analysis import get_refactoring_summary
+    from repowise.core.persistence.crud.analysis.refactoring_opportunities import (
+        finalize_refactoring_opportunities,
+        served_refactoring_rollup,
+    )
+
+    repo = await insert_repo(async_session)
+    # As the detector writes it: the clone marker, which was hidden already.
+    helper = replace(_plan("extract_helper"), source_biomarker="dry_violation")
+    plans = [helper, _plan("extract_method"), _plan("break_cycle")]
+    plans[2] = replace(plans[2], file_path="src/b.py", source_biomarker="")
+    await save_refactoring_suggestions(async_session, repo.id, plans)
+    with monkeypatch.context() as patch:
+        if finalized_before_the_hold:
+            patch.delitem(finding_registry.REGISTRY, "extract_helper")
+        await finalize_refactoring_opportunities(async_session, repo.id)
+
+    stored = json.loads((await get_refactoring_summary(async_session, repo.id)).summary_json)
+    assert (stored["plans_total"], stored["unattached_plans_total"]) == (3, 2)
+    served = await served_refactoring_rollup(async_session, repo.id)
+    assert (served["plans_total"], served["unattached_plans_total"]) == (2, 1)
