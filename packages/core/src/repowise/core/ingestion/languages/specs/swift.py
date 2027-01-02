@@ -20,6 +20,7 @@ SPEC = LanguageSpec(
         {"class_declaration", "protocol_declaration", "extension_declaration"}
     ),
     manifest_files=("Package.swift",),
+    build_config_manifests=("project.pbxproj",),
     builtin_calls=frozenset(
         {
             "print",

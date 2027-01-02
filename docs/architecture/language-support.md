@@ -263,8 +263,10 @@ a distributable unit, because such files appear in directories that are not
 packages and each one becomes a false root that fragments the rollup. The shipped
 cases are the .NET `Directory.Build.props` / `global.json` family (measured in
 135 non-package directories), `vite.config.js` / `nuxt.config.ts`,
-`svelte.config.js`, Cabal's `Setup.hs`, `lean-toolchain`, and the CMake and
-Bazel files C and C++ declare (`CMakeLists.txt`, `BUILD`, `BUILD.bazel`,
+`svelte.config.js`, Cabal's `Setup.hs`, `lean-toolchain`, Xcode's
+`project.pbxproj` (Swift and Objective-C, listed in `build_config_manifests`
+only, so it is no manifest to other readers), and the CMake and Bazel files C
+and C++ declare (`CMakeLists.txt`, `BUILD`, `BUILD.bazel`,
 `MODULE.bazel`, `WORKSPACE`, `WORKSPACE.bazel`): every CMake subdirectory and
 Bazel package carries one, so their presence says nothing about where a unit
 starts.

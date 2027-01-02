@@ -4,8 +4,8 @@ A build unit is one thing a build tool declares: a .NET project, a Cargo
 crate, an npm workspace package, a Gradle project, a Go module, a Maven
 module, a Python distribution, a Dart package, a Swift package, a Composer
 package, a Delphi or Lazarus project or package, a Ruby gem, an sbt project, a
-CMake target. `repowise.core.build_units` reads them once, from the resolver
-indexes the graph build already holds, and stores one answer to three
+CMake target, an Xcode target. `repowise.core.build_units` reads them once,
+from the resolver indexes the graph build already holds, and stores one answer to three
 questions:
 
 - What units does this repo build?
@@ -38,12 +38,12 @@ Paths are relative to `packages/core/src/repowise/core/`.
 
 | Field | Meaning |
 |---|---|
-| `id` | Ecosystem-prefixed and stable across runs: `dotnet:<manifest>`, `cargo:<crate>`, `npm:<package>`, `gradle:<project path>` (`gradle::` for the root project), `go:<module path>`, `maven:<groupId>:<artifactId>`, `python:<PEP 503 name>`, `swift:<package name>`, `pascal:<project name>` (`pascal:<manifest>` when several projects share the name), `dart:<package name>`, `php:<composer name>` / `php:<dir>` when unnamed, `ruby:<gem name>`, `scala:<project name>`, `cmake:<target>`, `manifest:<root>` (`manifest:.` at the repo root) |
-| `ecosystem` | `dotnet`, `cargo`, `npm`, `gradle`, `go`, `maven`, `python`, `dart`, `swift`, `php`, `pascal`, `ruby`, `scala`, `cmake` or `manifest` |
+| `id` | Ecosystem-prefixed and stable across runs: `dotnet:<manifest>`, `cargo:<crate>`, `npm:<package>`, `gradle:<project path>` (`gradle::` for the root project), `go:<module path>`, `maven:<groupId>:<artifactId>`, `python:<PEP 503 name>`, `swift:<package name>`, `pascal:<project name>` (`pascal:<manifest>` when several projects share the name), `dart:<package name>`, `php:<composer name>` / `php:<dir>` when unnamed, `ruby:<gem name>`, `scala:<project name>`, `cmake:<target>`, `xcode:<project path>:<target name>` (`xcode:ios/App.xcodeproj:App`, with `#<object id>` added when the project repeats the name), `manifest:<root>` (`manifest:.` at the repo root) |
+| `ecosystem` | `dotnet`, `cargo`, `npm`, `gradle`, `go`, `maven`, `python`, `dart`, `swift`, `php`, `pascal`, `ruby`, `scala`, `cmake`, `xcode` or `manifest` |
 | `name` | The name the build tool uses (assembly, crate, package, module path, artifactId, target) |
 | `root` | Repo-relative POSIX directory, `""` at the repo root |
 | `manifest` | Repo-relative path of the file that declares the unit |
-| `source` | The reader that produced it: `msbuild`, `cargo`, `gradle`, `npm-workspace`, `go-mod`, `maven`, `pyproject`, `pubspec`, `swiftpm`, `composer`, `pascal`, `sbt`, `cmake`, `manifest-root` |
+| `source` | The reader that produced it: `msbuild`, `cargo`, `gradle`, `npm-workspace`, `go-mod`, `maven`, `pyproject`, `pubspec`, `swiftpm`, `composer`, `pascal`, `sbt`, `cmake`, `xcodeproj`, `manifest-root` |
 | `deps` | Sorted ids of the in-repo units this one depends on. Third-party dependencies are not units |
 | `facts` | `UnitFacts`: the runtime and framework versions the unit's build files declare. Empty when they declare none |
 
@@ -69,7 +69,8 @@ the same rows.
    them: a .NET project's compiled sources, a Gradle project's source-set
    directories (which may sit outside the project, `srcDirs("../shared/src")`),
    a CMake target's sources and the headers under its public include
-   directories. A listed file is owned by every unit listing it.
+   directories, an Xcode target's sources. A listed file is owned by every
+   unit listing it.
 2. **Otherwise the deepest unit root.** Any other file is owned by the units
    whose `root` is the deepest directory above it. A unit declared in a
    build file (a manifest the language registry lists as build config, such
@@ -79,7 +80,9 @@ the same rows.
    that may own it. Code is every language the registry does not class as
    config, markup or data, parsed or not. Its own build file, files in its
    languages and files in no code language (`*.cmake`, a README) stay with
-   it.
+   it. An Xcode target owns only the files it lists and its
+   `project.pbxproj`: a file the project leaves out, a resource or a README
+   beside it goes on to the next root that may own it, or has no owner.
 3. **Several owners are normal.** Two units at one root (a `Web.csproj` and a
    workspace `package.json` side by side) both own its unlisted files, such as
    `index.ts`. The C# files the .NET project lists are owned by that project
@@ -127,12 +130,13 @@ Which units exist is decided per manifest:
 | Scala | `ScalaProjectIndex` (`ingestion/resolvers/scala_build.py`) | One unit per `project.in(file(...))` definition in `build.sbt` | `dependsOn` arguments matching other subprojects by identifier |
 | Delphi, Lazarus | `PascalProjectIndex` (`ingestion/resolvers/pascal.py`) | One unit per readable `.dpr`, `.dpk`, `.lpr` and `.lpk`, listing the files its `uses` and `contains` clauses reach | `.dpk` `requires`, `.lpk` `RequiredPkgs`, `.lpi` `RequiredPackages`, and `.dproj` `DCC_UsePackage` under `UsePackages`, matched by name to packages of the same toolchain, the requiring project's directory first |
 | CMake | `CppWorkspaceIndex` (`ingestion/resolvers/cpp_workspace.py`), its CMake targets only | One unit per `add_library` / `add_executable` target, rooted at the directory of the `CMakeLists.txt` declaring it; sources, named headers and headers under its PUBLIC or INTERFACE include directories listed | `target_link_libraries` names matching another target |
+| Xcode | `read_targets` (`ingestion/resolvers/xcode_project.py`) | One unit per native target of a checked-in `.xcodeproj` with at least one indexed source, test targets included, rooted at the folder holding the `.xcodeproj`. Listed are the files of its sources phases and the compiled files (Swift, Objective-C, C, C++) of its synchronized folders, less their exceptions | Target dependencies inside the same project, matched by object id |
 | Fallback | `scan_package_manifests` over the language registry's package manifest names | One `manifest:` unit per undecided package root | None |
 
 ### Ceilings
 
-Each adapter's module docstring states its limits. The ones that change an
-answer:
+Each adapter's module docstring states its limits, except Xcode's, which are
+all listed here. The ones that change an answer:
 
 - **Gradle edges from any build mode are kept.** A `project()` dependency
   inside a property-gated branch (`when (testMode) { KSP -> ... }`) counts: a
@@ -193,6 +197,20 @@ answer:
   `CMakeLists.txt` is build config, not a package manifest, so the fallback
   never covers a CMake directory. A CMake File API reply in the build tree is
   the upgrade path, and the index already prefers it when present.
+- **Xcode targets are read from `project.pbxproj` only.**
+  - Headers are not sources, so they get no Xcode owner.
+  - Dependencies on another project or on a Swift package product are not
+    linked. An implicit dependency (linking a product without a target
+    dependency) gives no edge.
+  - Aggregate and legacy targets are not units, so App → aggregate → Kit
+    gives no App → Kit edge.
+  - A target with only resources, Metal or assembly files is no unit, because
+    those files are not indexed.
+  - Exceptions a synchronized folder makes for one build phase are not read.
+  - A project that XcodeGen or Tuist generates and nobody checks in is not
+    seen. Neither is one in a folder the index ignores, such as a gitignored
+    `Pods/`, or in a host folder of a Flutter app (`ios/`, `macos/`), which
+    is part of the Flutter package.
 - **The fallback has no deps.** Ecosystems without an adapter get correct
   roots and ownership but no edges until an adapter is added.
 
@@ -253,7 +271,7 @@ units yet the directories alone.
   service.
 - A folder whose code is a test, an example, vendored or tooling
   (`code_origin.NON_SERVING_ORIGINS`) is not a service.
-- A target of a build file (CMake, Bazel) is not a service: it is part of a
+- A target of a build file (CMake, Bazel, Xcode) is not a service: it is part of a
   program, not a package root.
 
 `RepoServices.name_of` says what a service is called, and every surface asks it,

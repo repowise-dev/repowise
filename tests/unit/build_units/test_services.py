@@ -216,3 +216,14 @@ def test_paths_alone_place_a_file_the_same_way():
         assert rebuilt.service_of(path) == services.service_of(path)
     assert rebuilt.fingerprint() == services.fingerprint()
     assert rebuilt.fingerprint() != RepoServices(("api",)).fingerprint()
+
+
+def test_an_xcode_target_is_not_a_service():
+    app = BuildUnit(
+        id="xcode:ios/App.xcodeproj:App", ecosystem="xcode", name="App", root="ios",
+        manifest="ios/App.xcodeproj/project.pbxproj", source="xcodeproj",
+    )
+    package = BuildUnit(
+        id="npm:ui", ecosystem="npm", name="ui", root="ui", manifest="ui/package.json", source="t"
+    )
+    assert services_from_units([app, package], {}, []).paths == ("ui",)

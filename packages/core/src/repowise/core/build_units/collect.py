@@ -25,6 +25,7 @@ from repowise.core.build_units.adapters import (
     ruby,
     scala,
     swift,
+    xcode,
 )
 from repowise.core.build_units.model import BuildUnit, BuildUnitIndex, build_file_languages
 from repowise.core.ingestion.resolvers.context import ResolverContext
@@ -48,6 +49,7 @@ _ADAPTERS: tuple[tuple[str, Callable[[ResolverContext], Found]], ...] = (
     ("scala", scala.units),
     ("dart", dart.units),
     ("swift", swift.units),
+    ("xcode", xcode.units),
     ("pascal", pascal.units),
     ("elixir", elixir.units),
     ("cmake", cmake.units),

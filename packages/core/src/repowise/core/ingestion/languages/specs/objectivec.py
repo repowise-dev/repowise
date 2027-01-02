@@ -32,7 +32,7 @@ SPEC = LanguageSpec(
     # CMake and Bazel build Objective-C alongside C and C++, so a target
     # declared in one of their build files owns the ``.m`` and ``.mm`` files
     # under its root. Not ``manifest_files``: a build file marks no package.
-    build_config_manifests=BUILD_CONFIG_MANIFESTS,
+    build_config_manifests=(*BUILD_CONFIG_MANIFESTS, "project.pbxproj"),
     grammar_package="tree_sitter_objc",
     scm_file="objectivec.scm",
     heritage_node_types=frozenset({"class_interface"}),
