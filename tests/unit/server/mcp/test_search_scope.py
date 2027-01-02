@@ -173,6 +173,17 @@ async def test_a_document_that_names_a_symbol_defined_elsewhere_is_listed(monore
     assert result["complete"] is True
 
 
+async def test_a_file_outside_the_scope_does_not_make_its_lines_incomplete(monorepo, tmp_path):
+    _commit_files(tmp_path, {"packages/uikit/jobs.yaml": "run: settle_account\n"})
+
+    everywhere = await _search("settle_account")
+    scoped = await _search("settle_account", scope="packages/api")
+
+    assert everywhere["reasons"] == ["an unscanned file names it: packages/uikit/jobs.yaml"]
+    assert {r["path"] for r in scoped["lines"]} == {_API}
+    assert scoped["complete"] is True
+
+
 async def test_every_name_of_the_query_is_read_in_the_scope(monorepo, tmp_path):
     _commit_files(tmp_path, {"packages/ui/d.py": "foo_bar = settle_account()\nfoo_bar += 1\n"})
 

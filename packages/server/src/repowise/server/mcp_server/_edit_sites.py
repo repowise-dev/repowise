@@ -61,6 +61,7 @@ from repowise.server.mcp_server._meta import (
     read_live_head,
     uncommitted_targets,
 )
+from repowise.server.mcp_server._search_scope import searched
 from repowise.server.mcp_server._verify import _MIN_GATE_NAME_LEN, name_at_line, relocate_symbol
 
 MAX_SITES = 200
@@ -2030,6 +2031,8 @@ def _unscanned_reasons(
     output): nobody edits them by hand, so they hold no site to change. A file
     defining its own symbol of the name is left out too, except a
     same-family file naming a member, which may still call the target's.
+    A file outside the running search's scope is left out as well: the
+    lines are complete for the scope, not for the repository.
     """
     member = node.kind in _MEMBER_KINDS or node.node_id.count("::") > 1
     exts = REGISTRY.extensions_for(_language_family(language)) if member else ()
@@ -2037,7 +2040,7 @@ def _unscanned_reasons(
         return ["member: calls through untyped receivers are not scanned"]
     if held is None:
         return []
-    candidates = [rel for rel in sorted(held - scanned) if _may_hold_a_site(rel)]
+    candidates = [rel for rel in sorted(held - scanned) if _may_hold_a_site(rel) and searched(rel)]
     member_hit, others, more = _unscanned_hits(root, node, candidates, exts if member else None)
     return _unscanned_phrases(member_hit, others, more)
 
