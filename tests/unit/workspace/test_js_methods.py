@@ -198,6 +198,16 @@ CASES = [
         {"PUT /pin", "DELETE /pin"},
         id="two constants for a wrapper of this file",
     ),
+    pytest.param(
+        LOCAL + 'export const pin = (on) => apiFetch("/pin", { method: on ? "PUT" : "DELETE", headers: { ...auth } });',
+        {"PUT /pin", "DELETE /pin"},
+        id="a spread in the headers names no verb",
+    ),
+    pytest.param(
+        'const base = { method: "PUT" };\nexport const act = () => fetch("/act", { ...base, ["method"]: "GET" });',
+        {"GET /act"},
+        id="a key in brackets",
+    ),
 ]
 
 
@@ -238,6 +248,7 @@ async def test_the_verb_is_the_one_the_call_sends(
         LOCAL + 'export const act = (o) => apiFetch("/act", { method: o.method ?? HttpMethod.POST });',
         LOCAL + 'export const act = (o) => apiFetch("/act", { method: "POST", ...o.init });',
         LOCAL + 'export function act(o) {\n  const init = { method: "POST", ...o.init };\n  return apiFetch("/act", init);\n}',
+        'export const act = (on) => fetch("/act", on ? { method: "OPTIONS" } : undefined);',
         LOCAL + 'const edit = { method: "PUT" };\n'
         'export const act = (on) => apiFetch("/act", { method: "POST", ...(on && edit) });',
         LOCAL + "export function act(verb: string) { return apiFetch('/act', { method: verb }); }",

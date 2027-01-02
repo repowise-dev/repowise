@@ -16,9 +16,10 @@ from .dialect import method_from_callee
 _BLOCK_COMMENT_RE = re.compile(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/")
 # A `method` key anywhere in an expression, whose value may be a verb: `on && { method }`.
 _NAMES_A_METHOD_RE = re.compile(
-    r"""(?<![\w$.])(['"]?)method\1\s*(?:[,}]|:\s*(?!['"`](?!(?:get|post|put|patch|delete|head)\b)))""",
+    r"""(?<![\w$.])(['"]?)method\1\s*(?:[,}]|:\s*(?!['"`](?!(?:get|post|put|patch|delete|head|options)\b)))""",
     re.IGNORECASE,
 )
+_QUOTED_KEY_RE = re.compile(r"""^\[\s*['"](\w+)['"]\s*\]""")  # `['method']: 'PUT'`
 #: The callee names that read as an HTTP wrapper rather than navigation/util.
 HTTP_NAME_RE = re.compile(r"(?i)fetch|request|http|api|ajax|rest|rpc")
 _NAME_RE = re.compile(r"[A-Za-z_$][\w$]*")
@@ -57,7 +58,7 @@ def _named_method(content: str, options: str, at: int) -> tuple[str, int] | None
         held = (_held(content, name, at)[0] for name in _NAME_RE.findall(options))
         return ("", at) if any(map(_NAMES_A_METHOD_RE.search, (options, *held))) else None
     for entry in reversed(option_entries([options])):
-        entry = entry.strip()
+        entry = _QUOTED_KEY_RE.sub(r"\1", entry.strip())
         if entry.startswith("..."):
             found = _named_method(content, *_held(content, entry[3:], at))
             if found is not None:
