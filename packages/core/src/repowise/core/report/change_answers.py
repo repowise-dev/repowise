@@ -11,7 +11,7 @@ reviewers are counted.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 
 #: The questions completeness is judged on; review is reported on its own,
 #: since git alone never records it.
@@ -34,9 +34,10 @@ class EntryContext:
     #: ``{sha: (agent, model)}`` for the agent-marked commits of the period.
     agents: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     attribution: bool = True
+    stored_origins: dict[str, str | None] = field(default_factory=dict)
 
 
-def _known(item: dict[str, Any] | None) -> bool:
+def _known(item: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
     return item is not None and item.get("status") != "unknown"
 
 
@@ -146,12 +147,51 @@ def _tests_text(value: dict[str, Any]) -> str:
     return "; ".join(said)
 
 
-def tests(item: dict[str, Any] | None) -> dict[str, Any]:
+def _no_source_text(record: dict[str, Any], context: EntryContext) -> str:
+    from repowise.core.analysis.test_selection import is_documentation
+    from repowise.core.code_origin import origins_of
+    from repowise.core.support_paths import CONFIG_EXTENSIONS, DOC_EXTENSIONS, classification_token
+
+    text = "no source file changed"
+    paths = [f["path"] for f in record.get("files") or () if f.get("path")]
+    if not paths or len(paths) != record["files_changed"]:
+        return text
+
+    kinds = set()
+    for path, origin in origins_of(paths, context.stored_origins).items():
+        token = classification_token(path)
+        if origin == "test":
+            kinds.add("test")
+        elif origin == "docs_example" and is_documentation(path):
+            kinds.add("doc")
+        elif context.stored_origins.get(path) is not None:
+            return text
+        # Without a stored origin, even README.md defaults to "production".
+        elif origin in ("production", "tooling") and token in CONFIG_EXTENSIONS:
+            kinds.add("config")
+        elif origin == "production" and (token in DOC_EXTENSIONS or is_documentation(path)):
+            kinds.add("doc")
+        else:
+            return text
+    labels = {"test": "test files", "doc": "documentation", "config": "config files"}
+    names = [label for kind, label in labels.items() if kind in kinds]
+    only = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+    return f"{text} (only {only})"
+
+
+def tests(
+    item: dict[str, Any] | None, record: dict[str, Any], context: EntryContext
+) -> dict[str, Any]:
     if not _known(item):
         return unknown(_reason(item, "no coverage map or graph answer for the changed files"))
-    value = item.get("value") if isinstance(item.get("value"), dict) else {}
     if not item.get("details"):
-        return {"status": "known", "basis": item["basis"], "text": "no changed source file"}
+        return {
+            "status": "not_applicable",
+            "basis": "measured",
+            "text": _no_source_text(record, context),
+        }
+    raw = item.get("value")
+    value = raw if isinstance(raw, dict) else {}
     return {
         "status": "known",
         "basis": item["basis"],
@@ -302,19 +342,22 @@ def _components(items: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _checklist(evidence: dict[str, Any], kept: bool) -> dict[str, Any]:
+def _checklist(evidence: dict[str, Any], kept: bool, test_answer: dict[str, Any]) -> dict[str, Any]:
     counts = {"ok": 0, "attention": 0, "unknown": 0}
+    items = []
     for item in evidence.get("items") or ():
-        counts[item["status"] if item["status"] in ("ok", "attention") else "unknown"] += 1
+        kind, status, basis = item["kind"], item["status"], item["basis"]
+        if kind == "reaching_tests" and test_answer["status"] == "not_applicable":
+            status, basis = test_answer["status"], test_answer["basis"]
+        key = status if status in ("ok", "attention", "not_applicable") else "unknown"
+        counts[key] = counts.get(key, 0) + 1
+        items.append({"kind": kind, "status": status, "basis": basis})
     return {
         "kept": kept,
         **counts,
         "generated_at": evidence.get("generated_at"),
         "index_commit": evidence.get("index_commit"),
-        "items": [
-            {"kind": i["kind"], "status": i["status"], "basis": i["basis"]}
-            for i in evidence.get("items") or ()
-        ],
+        "items": items,
     }
 
 
@@ -325,7 +368,7 @@ def _answers(
     answers = {
         "accountable": accountable(items, context.declared),
         "review": review(record["metadata"]),
-        "tests": tests(items.get("reaching_tests")),
+        "tests": tests(items.get("reaching_tests"), record, context),
         "policy": policy_verdict(context.policy, context.policy_error, evidence),
         "provenance": provenance(items.get("provenance"), record["commits"], context),
         "outcome": outcome(items.get("outcomes")),
@@ -361,8 +404,8 @@ def entry(
         # Known and empty: every file is outside every component.
         "components_known": _known(items.get("components_touched")),
         **answers,
-        "complete": all(answers[k]["status"] == "known" for k in ANSWERS),
-        "checklist": _checklist(evidence, kept),
+        "complete": all(answers[k]["status"] in ("known", "not_applicable") for k in ANSWERS),
+        "checklist": _checklist(evidence, kept, answers["tests"]),
     }
 
 

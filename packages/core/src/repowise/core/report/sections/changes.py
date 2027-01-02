@@ -55,6 +55,7 @@ async def _period(ctx: ReportContext) -> dict[str, Any]:
 
 
 async def _read_period(ctx: ReportContext) -> dict[str, Any]:
+    from repowise.core.analysis.test_reach.db import stored_origins
     from repowise.core.attribution import attribution_enabled
     from repowise.core.changes.period import period_evidence
     from repowise.core.changes.record import change_record
@@ -65,17 +66,24 @@ async def _read_period(ctx: ReportContext) -> dict[str, Any]:
     on = attribution_enabled(ctx.repo_root)
     request = await _request(ctx)
     pairs = []
+    paths: set[str] = set()
     async for row, evidence in period_evidence(
         ctx.session, ctx.repository_id, ctx.repo_root, request
     ):
-        pairs.append((change_record(row, attribution=on), evidence and evidence.to_dict()))
+        record = change_record(row, attribution=on)
+        pairs.append((record, evidence and evidence.to_dict()))
+        reach = evidence and evidence.item("reaching_tests")
+        if reach and not reach.details:
+            paths.update(f["path"] for f in record["files"] if f.get("path"))
     wanted = {s for rec, _ in pairs for s in rec["commits"]}
+    origins = await stored_origins(ctx.session, ctx.repository_id, sorted(paths)) if paths else {}
     context = EntryContext(
         policy=policy,
         policy_error=policy_error,
         declared=team_directories.get().load(ctx.repo_root),
         agents=await _agents(ctx, wanted) if on else {},
         attribution=on,
+        stored_origins=origins,
     )
     return {
         "entries": [entry(rec, ev, context) for rec, ev in pairs],
@@ -210,10 +218,10 @@ def _checklist_line(cl: dict[str, Any]) -> str:
     attention = f"{cl['attention']} attention"
     if kinds:
         attention += f" ({', '.join(kinds)})"
-    return (
-        f"{cl['ok']} ok, {attention}, {cl['unknown']} unknown; "
-        f"built {cl['generated_at']}"
-    )
+    counts = f"{cl['ok']} ok, {attention}, {cl['unknown']} unknown"
+    if cl.get("not_applicable"):
+        counts += f", {cl['not_applicable']} not applicable"
+    return f"{counts}; built {cl['generated_at']}"
 
 
 def _change_lines(e: dict[str, Any]) -> dict[str, str]:
@@ -329,19 +337,29 @@ def _checklists_check(entries: list[dict[str, Any]]) -> dict[str, Any]:
     complete = sum(e["complete"] for e in entries)
     not_kept = sum(not e["checklist"]["kept"] for e in entries)
     known = _known_counts(entries)
+    skipped = sum(e["tests"]["status"] == "not_applicable" for e in entries)
+    data = {"complete": complete, "changes": n, "known": known, "not_kept": not_kept}
+    details = {k: f"{k} known: {known[k]} of {n}" for k in ANSWERS}
+    questions = "every applicable question" if skipped else "every question"
+    if skipped:
+        data["tests_not_applicable"] = skipped
+        details["tests"] = (
+            f"tests known: {known['tests']} of {n - skipped} applicable ({skipped} not applicable)"
+            if skipped < n
+            else f"tests: {skipped} not applicable"
+        )
+    if not_kept:
+        details["not_kept"] = f"no checklist kept: {not_kept} (built only without --no-build)"
     return check(
         "checklists",
         reason=(
-            f"{complete} of {n} change(s) answer every question; {n - complete} with at "
+            f"{complete} of {n} change(s) answer {questions}; {n - complete} with at "
             "least one unknown answer, which is missing evidence, not a failure"
         ),
-        details=[
-            *(f"{k} known: {known[k]} of {n}" for k in ANSWERS),
-            *([f"no checklist kept: {not_kept} (built only without --no-build)"] if not_kept else []),
-        ],
+        details=details.values(),
         method="accountable team, reaching tests, policy and outcome read from each checklist",
         basis="measured",
-        data={"complete": complete, "changes": n, "known": known, "not_kept": not_kept},
+        data=data,
     )
 
 
@@ -575,6 +593,15 @@ def _snapshot_reason(ctx: ReportContext) -> str:
     )
 
 
+def _tests_method(entries: list[dict[str, Any]]) -> tuple[str, str, str]:
+    bases = {e["tests"]["basis"] for e in entries if e["tests"]["status"] == "known"}
+    if bases:
+        return "tests", _STATED["tests"], "measured" if "measured" in bases else "inferred"
+    if entries and all(e["tests"]["status"] == "not_applicable" for e in entries):
+        return "tests", "Test reach does not apply because no source file changed.", "measured"
+    return "tests", "Test reach is unknown for every change where it applies.", "unresolved"
+
+
 async def _collect_method(ctx: ReportContext) -> list[dict[str, Any]]:
     period = await _period(ctx)
     entries = period["entries"]
@@ -582,8 +609,7 @@ async def _collect_method(ctx: ReportContext) -> list[dict[str, Any]]:
         ("period", _period_reason(period["request"]), "measured"),
         ("review", _review_reason(period["metadata_source"]),
          "declared" if any(e["review"]["status"] == "known" for e in entries) else "unresolved"),
-        ("tests", _STATED["tests"],
-         "measured" if any(e["tests"].get("measured") for e in entries) else "inferred"),
+        _tests_method(entries),
         ("policy", _policy_reason(period), "unresolved" if period["policy_error"] else "declared"),
         ("accountability", _STATED["accountability"], "declared"),
         ("provenance", _STATED["provenance"], "measured" if period["attribution"] else "unresolved"),
