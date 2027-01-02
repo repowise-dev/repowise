@@ -16,6 +16,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 
+from ...ingestion.extractors.imports.ts_js import _string_value
 from ...ingestion.sfc_source import prepare_source
 from .load_time_calls import _parse
 
@@ -37,6 +38,8 @@ _SHOWN_BY = frozenset(
         "nested_identifier",
         "nested_type_identifier",
         "if_statement",
+        "while_statement",
+        "do_statement",
         "unary_expression",
         "namespace_import",
         "import_require_clause",
@@ -116,13 +119,17 @@ def _required(name: Node) -> str:
     if call is None or call.type != "call_expression" or call.child_by_field_name("function") != name:
         return ""
     args = call.child_by_field_name("arguments")
-    first = args.named_children[0] if args is not None and args.named_children else None
-    return first.text[1:-1].decode() if first is not None and first.type == "string" else ""
+    given = [arg for arg in args.named_children if arg.type != "comment"] if args is not None else []
+    return (_string_value(given[0], "") or "") if given else ""
 
 
-def _is_handed_on(module: Node, modules: dict[str, set[str]]) -> bool:
-    """Whether the expression *module* is used other than by a written name of it."""
-    node, user = module, module.parent
+def _is_handed_on(module: Node, modules: dict[str, set[str]], value: Node | None = None) -> bool:
+    """Whether the expression *module* is used other than by a written name of it.
+
+    *value* is the expression around it that may give it on: ``ready && module``.
+    """
+    node = value or module
+    user = node.parent
     while user is not None and user.type in _WRAPPERS:
         node, user = user, user.parent
     if user is None or user.type in _SHOWN_BY:
@@ -133,44 +140,45 @@ def _is_handed_on(module: Node, modules: dict[str, set[str]]) -> bool:
         # A name alone is an expression of a component's markup: ``:api="acts"``.
         return module.type == "identifier"
     if user.type == "binary_expression":
-        return _operator_gives(user, node)
+        return _operator_gives(user, node) and (
+            user.child_by_field_name("operator").type == "in"
+            or _is_handed_on(module, modules, user)
+        )
     if user.type == "subscript_expression":
         index = user.child_by_field_name("index")
-        return index is None or index.type != "string"
+        # An escape (``'st\x61rt'``) hides the name from a search for it.
+        return index is None or index.type != "string" or b"\\" in index.text
     if user.type == "variable_declarator":
         given = user.child_by_field_name("name")
-        return given != node and not (
-            _takes_written_names(given, modules) and not _is_exported(user)
-        )
+        return given != node and not _takes_written_names(given, modules)
     return True
-
-
-def _is_exported(declarator: Node) -> bool:
-    statement = declarator.parent.parent if declarator.parent is not None else None
-    return statement is not None and statement.type == "export_statement"
 
 
 def _operator_gives(expression: Node, module: Node) -> bool:
     """Whether *expression* may have *module* as its value, or look in it for any name."""
-    operator = expression.child_by_field_name("operator")
+    operator = expression.child_by_field_name("operator").type
     left = expression.child_by_field_name("left")
-    if operator is None or left is None or operator.type in ("||", "??"):
-        return True
-    if operator.type == "&&":
+    if operator == "&&":
         return left != module
-    return operator.type == "in" and left.type != "string"
+    return operator in ("||", "??") or (operator == "in" and left.type != "string")
 
 
 def _takes_written_names(given: Node | None, modules: dict[str, set[str]]) -> bool:
     """Whether a declaration of *given* takes written names, or a name followed here."""
     if given is None or given.type != "object_pattern":
-        return given is not None and given.type == "identifier" and given.text.decode() in modules
+        return given is not None and given.text.decode() in modules and not _is_exported(given)
     return not any(
         part.type == "rest_pattern"
         or ((key := part.child_by_field_name("key")) is not None
         and key.type == "computed_property_name")
         for part in given.named_children
     )
+
+
+def _is_exported(name: Node) -> bool:
+    """Whether *name* is declared by ``export const name = ..``."""
+    statement = name.parent.parent.parent
+    return statement is not None and statement.type == "export_statement"
 
 
 __all__ = ["js_handed_on"]
