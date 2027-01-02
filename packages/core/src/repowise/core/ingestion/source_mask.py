@@ -18,6 +18,33 @@ _JS_LIKE = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cts", ".cj
 # enough to stop a ``/\\)/`` corrupting a parenthesis scan.
 _REGEX_PRECEDERS = frozenset("(,=:[!&|?{};+-*%~^<>")
 
+# ``return!/x/`` is the minified form of ``return !/x/``: unary NOT, not a
+# TypeScript non-null assertion. Other keywords that introduce an expression
+# read the same way; a name that can end an expression (``x!``, ``this!``) does not.
+_UNARY_BANG_KEYWORDS = frozenset(
+    {
+        "await",
+        "case",
+        "delete",
+        "do",
+        "else",
+        "in",
+        "instanceof",
+        "new",
+        "return",
+        "throw",
+        "typeof",
+        "void",
+        "yield",
+    }
+)
+
+# A statement body may start with unary ``!`` after the condition's ``)``.
+_CONTROL_CONDITION_KEYWORDS = frozenset({"if", "while", "for", "with"})
+
+# ``$`` / ``_`` and ECMAScript IdentifierPart ZWNJ / ZWJ, which ``str.isalnum()`` rejects.
+_JS_IDENT_CONT = "$_\u200c\u200d"
+
 # A ``<`` after one of these opens a JSX tag, where a tag name follows it: the characters of
 # ``_REGEX_PRECEDERS`` that no comparison follows.
 _TAG_PRECEDERS = frozenset("(,=:[!&|?{};>}")
@@ -108,6 +135,115 @@ def _opens_tag(text: str, i: int, prev_sig: str) -> bool:
     return not (k and text[k - 1] == ".")
 
 
+def _ident_part(ch: str) -> bool:
+    """Whether *ch* can continue a JS/TS identifier, including ZWNJ / ZWJ."""
+    return ch.isalnum() or ch in _JS_IDENT_CONT
+
+
+def _skip_js_trivia(text: str, j: int) -> int:
+    """Move *j* back past whitespace and JS comments immediately before it."""
+    while j:
+        if text[j - 1].isspace():
+            j -= 1
+            continue
+        if j >= 2 and text[j - 2 : j] == "*/":
+            start = text.rfind("/*", 0, j - 2)
+            if start < 0:
+                break
+            j = start
+            continue
+        line_start = text.rfind("\n", 0, j) + 1
+        comment = text.find("//", line_start, j)
+        if comment >= 0:
+            j = comment
+            continue
+        break
+    return j
+
+
+def _matching_open_paren(text: str, close: int) -> int:
+    """Index of the ``(`` matching the ``)`` at *close*, or -1."""
+    depth = 1
+    i = close
+    while i:
+        i -= 1
+        ch = text[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if not depth:
+                return i
+    return -1
+
+
+def _closes_control_condition(text: str, close: int) -> bool:
+    """Whether the ``)`` at *close* ends an ``if`` / ``while`` / ``for`` / ``with`` condition.
+
+    ``if (ok)!/x/`` is unary. ``(x)!``, ``fn()!`` and ``obj.if()!`` stay postfix:
+    the token before ``(`` is not a bare control keyword.
+    """
+    open_i = _matching_open_paren(text, close)
+    if open_i < 0:
+        return False
+    end = _skip_js_trivia(text, open_i)
+    start = end
+    while start and _ident_part(text[start - 1]):
+        start -= 1
+    if text[start:end] not in _CONTROL_CONDITION_KEYWORDS:
+        return False
+    start = _skip_js_trivia(text, start)
+    return not (start and text[start - 1] in ".#")
+
+
+def _postfix_update(text: str, i: int, sign: str) -> bool:
+    """Whether the ``/`` at *i* follows postfix ``++`` or ``--`` (*sign* is that character).
+
+    ``i++ / 2`` divides. ``a + /x/`` and ``a+ +/x/`` stay regexes: the two signs of a
+    postfix update are consecutive, and a value (an identifier, ``)`` or ``]``) stands
+    immediately before them. Prefix ``++ /x/`` keeps the existing regex reading.
+    Comments (``i++ /* gap */ / 2``) separate tokens like whitespace; ZWNJ / ZWJ
+    may end the preceding name.
+    """
+    j = _skip_js_trivia(text, i)
+    if j < 2 or text[j - 1] != sign or text[j - 2] != sign:
+        return False
+    k = _skip_js_trivia(text, j - 2)
+    return bool(k) and (_ident_part(text[k - 1]) or text[k - 1] in ")]")
+
+
+def _postfix_bang(text: str, i: int) -> bool:
+    """Whether the ``/`` at *i* follows TypeScript's postfix non-null ``!``.
+
+    ``x! / 2``, ``arr[0]! / 2`` and ``fn()! / 2`` divide. ``!/x/`` and ``return!/x/``
+    do not: that ``!`` is unary NOT, including the minified form with no space
+    after ``return``. ``this.return!`` and ``this.#return!`` name a member, so they
+    are postfix. ``if (ok) !/x/`` is unary: the ``)`` closes a control-statement
+    condition, not a grouped value.
+    """
+    j = _skip_js_trivia(text, i)
+    if not j or text[j - 1] != "!":
+        return False
+    k = _skip_js_trivia(text, j - 1)
+    if not k:
+        return False
+    prev = text[k - 1]
+    if prev == ")":
+        return not _closes_control_condition(text, k - 1)
+    if prev == "]":
+        return True
+    if not _ident_part(prev):
+        return False
+    start = k - 1
+    while start and _ident_part(text[start - 1]):
+        start -= 1
+    word = text[start:k]
+    if word not in _UNARY_BANG_KEYWORDS:
+        return True
+    start = _skip_js_trivia(text, start)
+    return bool(start) and text[start - 1] in ".#"
+
+
 def _opens_regex(text: str, i: int, prev_sig: str, in_tag: bool) -> bool:
     """Whether the ``/`` at *i* opens a regex literal.
 
@@ -115,10 +251,18 @@ def _opens_regex(text: str, i: int, prev_sig: str, in_tag: bool) -> bool:
     braced attribute (``<A b={x} />``). Both follow a character that precedes a regex. *in_tag* is
     true where the scan is inside a tag, outside the braces of its attributes; without it a
     ``}`` before ``/>`` is a block or an object that ends a line, and the ``/`` opens a regex.
+
+    Postfix ``++`` / ``--`` and TypeScript's non-null ``!`` end an expression, so a ``/``
+    after them divides (``i++ / 2``, ``x! / 2``). A unary ``!`` still opens a regex
+    (``!/x/``, ``return !/x/``, ``return!/x/``).
     """
     if i and text[i - 1] == "<":
         return False
     if in_tag and prev_sig == "}" and text[i + 1 : i + 2] == ">":
+        return False
+    if prev_sig in "+-" and _postfix_update(text, i, prev_sig):
+        return False
+    if prev_sig == "!" and _postfix_bang(text, i):
         return False
     return prev_sig in _REGEX_PRECEDERS
 
