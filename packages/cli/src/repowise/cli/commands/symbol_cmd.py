@@ -140,6 +140,8 @@ def symbol_command(
 
 
 def _render(projected: dict) -> None:
+    from rich.markup import escape
+
     from repowise.cli.helpers import console
 
     if projected.get("kind") == "omission":
@@ -154,13 +156,11 @@ def _render(projected: dict) -> None:
         )
         _echo_lines(projected.get("content") or "")
         if projected.get("note"):
-            console.print(f"[dim]{_ta.as_cli_prose(str(projected['note']))}[/dim]")
+            console.print(f"[dim]{escape(_ta.as_cli_prose(str(projected['note'])))}[/dim]")
         return
 
     if projected.get("kind") == "file":
         # A bare file path: the names to pass back, not a body.
-        from rich.markup import escape
-
         names = projected.get("symbols") or []
         # Escaped: a route path like "app/[id]/page.tsx" is not markup.
         console.print(
@@ -170,7 +170,7 @@ def _render(projected: dict) -> None:
         if projected.get("symbols_total"):
             console.print(f"[dim]{len(names)} of {projected['symbols_total']} shown.[/dim]")
         if projected.get("note"):
-            console.print(f"[dim]{_ta.as_cli_prose(str(projected['note']))}[/dim]")
+            console.print(f"[dim]{escape(_ta.as_cli_prose(str(projected['note'])))}[/dim]")
         return
 
     candidates = projected.get("candidates") or []
@@ -209,7 +209,9 @@ def _render_body(console, body: dict) -> None:
     for line in body.get("fallback_lines") or []:
         _echo_lines(str(line))
     if body.get("note"):
-        console.print(f"[dim]{_ta.as_cli_prose(str(body['note']))}[/dim]")
+        from rich.markup import escape
+
+        console.print(f"[dim]{escape(_ta.as_cli_prose(str(body['note'])))}[/dim]")
     if body.get("truncated"):
         continuation = body.get("continuation")
         if continuation:
