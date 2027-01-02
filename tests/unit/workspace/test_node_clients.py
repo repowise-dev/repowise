@@ -182,6 +182,19 @@ class TestInstances:
             ("axios", "GET", "/shop/api/orders", "API"),
         }
 
+    def test_a_barrel_followed_client_keeps_its_imported_setting(self, tmp_path: Path) -> None:
+        files = {
+            "package.json": "{}",
+            "src/config/env.ts": "const ENDPOINT = process.env.API ?? '';\nexport { ENDPOINT };\n",
+            "src/config/index.ts": "export { ENDPOINT } from './env';\n",
+            "src/lib/client.ts": self._CLIENT.replace("'./", "'@/"),
+            "src/lib/index.ts": "export { default as client } from './client';\n",
+            "src/orders.ts": "import { client } from '@/lib';\nclient.get('/orders');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/shop/api/orders", "API"),
+        }
+
     def test_two_apps_with_one_client_module_each_read_their_own_setting(
         self, tmp_path: Path
     ) -> None:
@@ -269,6 +282,155 @@ class TestInstances:
             },
         )
         assert _calls(repo) == {("axios", "GET", "/d/users", "")}
+
+    def test_an_instance_re_exported_by_a_barrel_is_followed(self, tmp_path: Path) -> None:
+        client = (
+            "import axios from 'axios';\nexport const api = axios.create({ baseURL: '/v2' });\n"
+        )
+        files = {
+            "web/client.ts": client,
+            "web/index.ts": "export { api } from './client';\n",
+            "web/aliased.ts": "export { api as client } from './client';\n",
+            "web/star.ts": "export * from './client';\n",
+            "web/direct.ts": "import { api } from './client';\napi.get('/direct');\n",
+            "web/use-named.ts": "import { api } from './index';\napi.get('/named');\n",
+            "web/use-alias.ts": "import { client } from './aliased';\nclient.get('/aliased');\n",
+            "web/use-star.ts": "import { api } from './star';\napi.get('/star');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/v2/direct", ""),
+            ("axios", "GET", "/v2/named", ""),
+            ("axios", "GET", "/v2/aliased", ""),
+            ("axios", "GET", "/v2/star", ""),
+        }
+
+    @pytest.mark.parametrize(
+        "inactive",
+        [
+            "// {}",
+            "/* {} */",
+            'export const text = "{}";',
+            "export const text = `{}`;",
+            "export const text = '{}';",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("live_export", "disabled_export"),
+        [
+            ("export { api } from './client';", "export { api } from './old';"),
+            ("export * from './client';", "export * from './old';"),
+            ("export * from './client';", "export { api } from './old';"),
+            ("export * from './client';", "export const api = { get() {} };"),
+            ("export * from './client';", "export { other as api };"),
+        ],
+    )
+    def test_inactive_barrel_exports_do_not_change_client_resolution(
+        self, tmp_path: Path, inactive: str, live_export: str, disabled_export: str
+    ) -> None:
+        make = "import axios from 'axios';\nexport const api = axios.create({{ baseURL: '{}' }});\n"
+        files = {
+            "web/client.ts": make.format("/v2"),
+            "web/old.ts": make.format("/v1"),
+            "web/index.ts": live_export
+            + "\n"
+            + inactive.format(
+                disabled_export.replace("'", '"')
+                if inactive == "export const text = '{}';"
+                else disabled_export
+            )
+            + "\n",
+            "web/use.ts": "import { api } from './index';\napi.get('/orders');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/v2/orders", "")}
+
+    def test_a_package_index_barrel_reaches_the_instance_with_the_bare_spec(
+        self, tmp_path: Path
+    ) -> None:
+        files = {
+            "src/api/client.ts": (
+                "import axios from 'axios';\nexport const api = axios.create({ baseURL: '/api' });\n"
+            ),
+            "src/api/index.ts": "export { api as client } from './client';\n",
+            "src/pages/use.ts": "import { client } from '@/api';\nclient.get('/users');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/api/users", "")}
+
+    def test_a_diamond_star_reexport_resolves_to_its_one_origin(self, tmp_path: Path) -> None:
+        client = (
+            "import axios from 'axios';\nexport const api = axios.create({ baseURL: '/v2' });\n"
+        )
+        files = {
+            "web/shared.ts": client,
+            "web/b.ts": "export { api } from './shared';\n",
+            "web/c.ts": "export { api } from './shared';\n",
+            "web/index.ts": "export * from './b';\nexport * from './c';\n",
+            "web/use.ts": "import { api } from './index';\napi.get('/users');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/v2/users", "")}
+
+    def test_a_local_non_client_export_shadows_a_star_reexport(self, tmp_path: Path) -> None:
+        files = {
+            "web/client.ts": (
+                "import axios from 'axios';\n"
+                "export const api = axios.create({ baseURL: '/v2' });\n"
+                "export const other = axios.create({ baseURL: '/v3' });\n"
+            ),
+            "web/index.ts": (
+                "export const api = { get() { return null; } };\nexport * from './client';\n"
+            ),
+            "web/use-local.ts": "import { api } from './index';\napi.get('/users');\n",
+            "web/use-star.ts": "import { other } from './index';\nother.get('/other');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/v3/other", "")}
+
+    @pytest.mark.parametrize("star", ["", "export * from './shared';\n"])
+    @pytest.mark.parametrize(
+        "local_export",
+        ["export const api = x.build();", "const local = x.build();\nexport { local as api };"],
+    )
+    def test_a_non_client_export_does_not_shadow_another_files_client(
+        self, tmp_path: Path, star: str, local_export: str
+    ) -> None:
+        files = {
+            "a/client.ts": (
+                "import axios from 'axios';\n"
+                "export const api = axios.create({ baseURL: '/api/v2' });\n"
+            ),
+            "a/use.ts": "import { api } from './client';\napi.get('/users');\n",
+            "b/client.ts": "import x from 'y';\n" + star + local_export + "\n",
+            "b/shared.ts": (
+                "import axios from 'axios';\n"
+                "export const api = axios.create({ baseURL: '/old' });\n"
+            ),
+            "b/use.ts": "import { api } from './client';\napi.get('/not-http');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/api/v2/users", "")}
+
+    def test_a_local_client_still_shadows_a_star_reexport(self, tmp_path: Path) -> None:
+        files = {
+            "web/shared.ts": (
+                "import axios from 'axios';\n"
+                "export const api = axios.create({ baseURL: '/old' });\n"
+            ),
+            "web/index.ts": (
+                "import axios from 'axios';\nexport * from './shared';\n"
+                "export const api = axios.create({ baseURL: '/new' });\n"
+            ),
+            "web/use.ts": "import { api } from './index';\napi.get('/users');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/new/users", "")}
+
+    def test_star_reexports_of_one_name_from_two_modules_are_ambiguous(
+        self, tmp_path: Path
+    ) -> None:
+        make = "import axios from 'axios';\nexport const api = axios.create({{ baseURL: '{}' }});\n"
+        files = {
+            "a/client.ts": make.format("/a"),
+            "b/client.ts": make.format("/b"),
+            "index.ts": "export * from './a/client';\nexport * from './b/client';\n",
+            "use.ts": "import { api } from './index';\napi.get('/users');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == set()
 
     def test_a_relative_path_without_a_base_and_non_calls_are_skipped(self, tmp_path: Path) -> None:
         text = (
