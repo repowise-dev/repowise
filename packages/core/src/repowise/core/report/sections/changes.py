@@ -54,8 +54,22 @@ async def _period(ctx: ReportContext) -> dict[str, Any]:
     return got
 
 
-async def _read_period(ctx: ReportContext) -> dict[str, Any]:
+def _no_source_paths(record: dict[str, Any], evidence: Any) -> list[str]:
+    reach = evidence.item("reaching_tests") if evidence else None
+    if not reach or reach.details:
+        return []
+    return [f["path"] for f in record["files"] if f.get("path")]
+
+
+async def _load_stored_origins(ctx: ReportContext, paths: set[str]) -> dict[str, str | None]:
+    if not paths:
+        return {}
     from repowise.core.analysis.test_reach.db import stored_origins
+
+    return await stored_origins(ctx.session, ctx.repository_id, sorted(paths))
+
+
+async def _read_period(ctx: ReportContext) -> dict[str, Any]:
     from repowise.core.attribution import attribution_enabled
     from repowise.core.changes.period import period_evidence
     from repowise.core.changes.record import change_record
@@ -72,18 +86,15 @@ async def _read_period(ctx: ReportContext) -> dict[str, Any]:
     ):
         record = change_record(row, attribution=on)
         pairs.append((record, evidence and evidence.to_dict()))
-        reach = evidence and evidence.item("reaching_tests")
-        if reach and not reach.details:
-            paths.update(f["path"] for f in record["files"] if f.get("path"))
+        paths.update(_no_source_paths(record, evidence))
     wanted = {s for rec, _ in pairs for s in rec["commits"]}
-    origins = await stored_origins(ctx.session, ctx.repository_id, sorted(paths)) if paths else {}
     context = EntryContext(
         policy=policy,
         policy_error=policy_error,
         declared=team_directories.get().load(ctx.repo_root),
         agents=await _agents(ctx, wanted) if on else {},
         attribution=on,
-        stored_origins=origins,
+        stored_origins=await _load_stored_origins(ctx, paths),
     )
     return {
         "entries": [entry(rec, ev, context) for rec, ev in pairs],

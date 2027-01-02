@@ -147,36 +147,55 @@ def _tests_text(value: dict[str, Any]) -> str:
     return "; ".join(said)
 
 
-def _no_source_text(record: dict[str, Any], context: EntryContext) -> str:
+def _unindexed_non_source_kind(path: str, origin: str) -> str | None:
     from repowise.core.analysis.test_selection import is_documentation
-    from repowise.core.code_origin import origins_of
     from repowise.core.support_paths import CONFIG_EXTENSIONS, DOC_EXTENSIONS, classification_token
+
+    token = classification_token(path)
+    if origin in ("production", "tooling") and token in CONFIG_EXTENSIONS:
+        return "config"
+    if origin != "production":
+        return None
+    if token in DOC_EXTENSIONS or is_documentation(path):
+        return "doc"
+    return None
+
+
+def _non_source_kind(path: str, origin: str, stored_origin: str | None) -> str | None:
+    from repowise.core.analysis.test_selection import is_documentation
+
+    if origin == "test":
+        return "test"
+    if origin == "docs_example" and is_documentation(path):
+        return "doc"
+    if stored_origin is not None:
+        return None
+    # Without a stored origin, even README.md defaults to "production".
+    return _unindexed_non_source_kind(path, origin)
+
+
+def _format_non_source_kinds(kinds: set[str]) -> str:
+    labels = {"test": "test files", "doc": "documentation", "config": "config files"}
+    names = [label for kind, label in labels.items() if kind in kinds]
+    only = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+    return f"no source file changed (only {only})"
+
+
+def _no_source_text(record: dict[str, Any], context: EntryContext) -> str:
+    from repowise.core.code_origin import origins_of
 
     text = "no source file changed"
     paths = [f["path"] for f in record.get("files") or () if f.get("path")]
     if not paths or len(paths) != record["files_changed"]:
         return text
 
-    kinds = set()
+    kinds: set[str] = set()
     for path, origin in origins_of(paths, context.stored_origins).items():
-        token = classification_token(path)
-        if origin == "test":
-            kinds.add("test")
-        elif origin == "docs_example" and is_documentation(path):
-            kinds.add("doc")
-        elif context.stored_origins.get(path) is not None:
+        kind = _non_source_kind(path, origin, context.stored_origins.get(path))
+        if kind is None:
             return text
-        # Without a stored origin, even README.md defaults to "production".
-        elif origin in ("production", "tooling") and token in CONFIG_EXTENSIONS:
-            kinds.add("config")
-        elif origin == "production" and (token in DOC_EXTENSIONS or is_documentation(path)):
-            kinds.add("doc")
-        else:
-            return text
-    labels = {"test": "test files", "doc": "documentation", "config": "config files"}
-    names = [label for kind, label in labels.items() if kind in kinds]
-    only = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
-    return f"{text} (only {only})"
+        kinds.add(kind)
+    return _format_non_source_kinds(kinds)
 
 
 def tests(
